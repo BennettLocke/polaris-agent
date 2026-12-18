@@ -1,0 +1,10 @@
+id: purchase_notify
+title: 进货通知
+description: 按厂家独立生成整件进货明细
+version: "1.0.0"
+framework: "0.1"
+mode: simulation
+event: purchase.required
+handler: purchase
+tools: []
+enabled: true

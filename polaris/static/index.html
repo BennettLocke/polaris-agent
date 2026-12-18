@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>北极星 · 本机工作台</title>
+  <link rel="icon" href="/static/star.svg">
+  <link rel="stylesheet" href="/static/main.css">
+  <script defer src="/static/main.js"></script>
+</head>
+<body>
+  <aside>
+    <div class="brand"><img width="39" src="/static/star.svg" alt=""><div><b>北极星</b><small>POLARIS</small></div></div>
+    <div class="label">管理面板</div>
+    <nav id="nav"></nav>
+    <div class="station" id="station">正在连接本机…</div>
+  </aside>
+  <main>
+    <header>
+      <h1 id="heading">运行工作台</h1>
+      <span class="chip env">模拟环境</span>
+      <span class="space"></span><span id="health">连接中</span>
+      <button id="pause" data-set="pause" disabled>暂停演练</button>
+    </header>
+    <div id="page" aria-live="polite"></div>
+  </main>
+  <dialog id="detail"></dialog>
+  <dialog id="auth"><form id="login"><h2>访问本机工作台</h2><label>访问码 <input id="token" type="password" required autocomplete="off"></label><button class="primary">登录</button><p id="authErr"></p></form></dialog>
+  <div role="status" id="notice" hidden></div>
+</body>
+</html>

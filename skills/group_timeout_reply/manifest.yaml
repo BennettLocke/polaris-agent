@@ -1,0 +1,10 @@
+id: group_timeout_reply
+title: 群聊超时补答
+description: 同事接手或回复后自动撤销
+version: "1.0.0"
+framework: "0.1"
+mode: simulation
+event: timer.expired
+handler: timeout
+tools: []
+enabled: true

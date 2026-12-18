@@ -1,0 +1,10 @@
+id: customer_reply
+title: 客服简答
+description: 本人真实 @ 与千牛简单问候
+version: "1.0.0"
+framework: "0.1"
+mode: simulation
+event: customer.message
+handler: reply
+tools: ["inventory"]
+enabled: true
