@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pymysql
+import updates
 from flask import Flask, abort, g, jsonify, request
 
 ORIGIN = "https://ai.513sjbz.com"
@@ -166,8 +167,9 @@ def create_app(file=None, authorize=web_admin):
     app.config["MAX_CONTENT_LENGTH"] = 8192
     if file:
         with transaction(file) as q:
-            for item in SCHEMA:
+            for item in SCHEMA + updates.SCHEMA:
                 q(item)
+    updates.register(app, file, transaction, require, audit)
 
     @app.before_request
     def limit():

@@ -22,6 +22,7 @@ secrets/
 artifacts/
 *.key
 *.pem
+*.dpapi
 *.bak
 *.zip
 *.png

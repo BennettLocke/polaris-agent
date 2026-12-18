@@ -53,6 +53,12 @@ def main():
     )
     env.pop("MIMO_API_KEY", None)
     env["PATH"] = str(BASE / "MinGit/cmd") + os.pathsep + env["PATH"]
+    supervisor = BASE / "updater" / "bootstrap.py"
+    command = (
+        [str(BASE / "updater/.venv/Scripts/python.exe"), "-I", "-B", str(supervisor)]
+        if supervisor.is_file()
+        else [sys.executable, str(REPO / "station.py"), "start"]
+    )
     with (BASE / "logs/station.log").open("a", encoding="utf-8") as log:
         print(
             datetime.datetime.now().isoformat(timespec="seconds"),
@@ -61,7 +67,7 @@ def main():
             flush=True,
         )
         return subprocess.run(
-            [sys.executable, str(REPO / "station.py"), "start"],
+            command,
             env=env,
             cwd=REPO,
             stdin=subprocess.DEVNULL,

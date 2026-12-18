@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import secrets
 import sqlite3
@@ -188,6 +189,11 @@ def create_app(root, shutdown=None):
     @app.get("/api/state")
     def state(request: Request):
         data = engine.state()
+        try:
+            journal = json.loads((root.parent / "update-state.json").read_text("utf8"))
+            data["upgrade"] = {key: journal.get(key) for key in ("phase", "reason", "stamp")}
+        except (OSError, ValueError, AttributeError):
+            data["upgrade"] = None
         if request.state.role == "viewer":
             data["audit"] = []
             for t in data["tasks"]:

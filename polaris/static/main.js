@@ -105,10 +105,12 @@ function skills(){
   }).join('')}</div>`;
 }
 function system(){
+  const stages={download:"正在验证发布包",verified:"已验签",backup:"正在备份",switching:"切换中",checking:"正在自检",done:"版本切换成功",failed:"未切换，保留原版",reverted:"已恢复原版"};
+  const update=s.upgrade?stages[s.upgrade.phase]:"";
   return `<section class="card"><div class="title"><h2>设备与版本</h2><div class="wrap"><button id="download">导出诊断</button><button data-set="backup">备份本机数据</button></div></div>
   <div class="pane facts">${Object.entries({'设备编号':s.station,'构建版本':'v'+s.version+' · '+s.build,'当前身份':s.role==='viewer'?'只读':s.auth?'管理员':'本机操作员','定时器':s.scheduler?'正在运行':'已中断','桌面渠道':'未接入 · 仅模拟','ERP':'虚构订单与库存','最近心跳':time(s.heartbeat),'拟答联调':s.model_ready?'MiMo · 手动测试':'未配置 · 离线演练','任务队列':(s.queue.queued||0)+' 等待 / '+(s.queue.retry||0)+' 重试','知识库':'内外部隔离样本','待查故障':(s.queue.failed||0)+' 条'}).map(([k,v])=>`<div><small>${k}</small>${esc(v)}</div>`).join('')}</div>
-   </section>
-   <section class="card logs"><div class="title"><h2>故障与权限演练</h2><span class="muted">只使用虚构样例</span></div>
+    <p class="muted">版本管理 · ${esc(update||"等待管理员发布")}　仅接受已签名的运行包。更新和回退请在网站“桌面智能体”中确认。</p></section>
+    <section class="card logs"><div class="title"><h2>故障与权限演练</h2><span class="muted">只使用虚构样例</span></div>
    <div class="pane"><div class="wrap">${demo('fault','模拟库存超时')}${demo('knowledge','外部查包装')}${demo('deny','外部查内部资料')}${s.model_ready?setting('probe','测试一次 MiMo（消耗额度）'):''}
     ${s.paused?setting('reset','备份并重置演练'):''}</div>
     ${s.metrics.length?`<p>上次联调 · ${esc(s.metrics[0].model)} · ${esc(s.metrics[0].outcome)} · ${s.metrics[0].elapsed_ms} ms</p>`:''}

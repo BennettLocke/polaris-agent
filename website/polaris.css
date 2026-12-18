@@ -22,3 +22,7 @@
 .pl-main .pl-record{grid-template-columns:1fr auto}.pl-main button{min-height:38px;padding:0 10px}
 .pl-main .pl-record small{line-height:1.55}.pl-main h2{font-size:16px}.pl-main .pl-line{gap:7px}
 }
+.pl-main .pl-versions h3{margin-bottom:0}
+.pl-main .pl-versions select{border:1px solid var(--sj-border);border-radius:8px;height:36px;background:var(--sj-surface);padding:0 8px;color:inherit;font:inherit;max-width:100%}
+.pl-main .pl-deploy{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 12px;border-top:1px solid var(--sj-border);padding:10px 0;font-size:13px}
+.pl-main .pl-deploy small{margin:0}.pl-main .pl-deploy b{font-weight:550}

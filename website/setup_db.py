@@ -1,4 +1,4 @@
-"""Provision only the four named control tables from the site environment."""
+"""Provision the control tables on a new installation."""
 
 import json
 import os
@@ -36,6 +36,6 @@ with console.transaction() as q:
     ).fetchall()
     if existing:
         sys.exit("Unexpected existing tables")
-    for statement in console.SCHEMA:
+    for statement in console.SCHEMA + console.updates.SCHEMA:
         q(statement + " ENGINE=InnoDB DEFAULT CHARSET=utf8mb4")
-    print("Control tables ready", len(console.SCHEMA))
+    print("Control tables ready", len(console.SCHEMA + console.updates.SCHEMA))

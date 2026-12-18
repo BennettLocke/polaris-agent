@@ -15,7 +15,55 @@ async function api<T>(path:string,body?:object):Promise<T>{
   return res.json();
 }
 
-function DevicePanel({device:d,history,now,save,active}:{device:Device;history:Change[];now:number;save:(path:string,body:object)=>Promise<void>;active:boolean}){
+type Build={build:string;version:string;sha256:string;size:number};
+type Runtime={station:string;active:string;previous:string;seen:number;busy:string};
+type Deployment={job:string;station:string;actor:number;origin:string;target:string;action:string;phase:string;reason:string;changed:number};
+type Catalog={stations:Runtime[];releases:Build[];history:Deployment[];now:number};
+const phases:Record<string,string>={queued:"等待设备接收",download:"下载并验签",verified:"已验签，正在备份和切换",backup:"正在备份",switching:"正在切换",checking:"正在检查服务",done:"已完成",failed:"未完成",reverted:"已自动恢复原版"};
+const reasons:Record<string,string>={network:"下载失败",signature:"签名不符",integrity:"文件校验失败",environment:"依赖不兼容或磁盘空间不足",preflight:"运行或数据检查失败",busy:"服务忙",backup:"备份未通过",state:"当前版本已变更",health:"启动检查未通过",interrupted:"切换意外中断",expired:"排队超时",cancelled:"管理员取消",authorization:"授权确认失败"};
+function Versions({station,info,disabled,save}:{station:string;info:Catalog|null;disabled:boolean;save:(path:string,body:object)=>Promise<void>}){
+  const [pick,setPick]=useState("");
+  const r=info?.stations.find(v=>v.station===station);
+  if(!info||!r)return <p>更新服务暂未连接，客服规则可单独管理。</p>;
+  const find=(id:string)=>info.releases.find(b=>b.build===id);
+  const label=(id:string)=>find(id)?"v"+find(id)?.version:id.slice(0,10);
+  const current=find(r.active);
+  const previous=find(r.previous);
+  const compare=(a:Build,b:Build)=>a.version.localeCompare(b.version,"en",{numeric:true});
+  const choices=current?info.releases.filter(b=>compare(b,current)>0).sort((a,b)=>compare(b,a)):[];
+  const target=choices.find(b=>b.build===pick)??choices[0];
+  const back=current&&previous&&compare(previous,current)<0?previous:undefined;
+  const jobs=info.history.filter(j=>j.station===station);
+  const busy=jobs.find(j=>j.job===r.busy);
+  const offline=info.now-r.seen>45;
+  const blocked=disabled||offline||!!r.busy;
+  function submit(action:"update"|"rollback",to:Build){
+    if(!r||blocked)return;
+    const verb=action==="update"?"在线更新":"回退";
+    if(window.confirm("站点 "+station+" · "+verb+"\n"+label(r.active)+" → v"+to.version+"（"+to.build.slice(0,10)+"）\n将短暂停止接收、备份并检查服务。保留当前数据和规则。确认继续？"))
+      void save("deploy",{station,action,active:r.active,target:to.build});
+  }
+  return <section className="pl-versions">
+    <div className="pl-line"><h3>版本管理</h3><span className={offline||r.busy?"pl-warn":"pl-green"} role="status">{offline?"更新服务离线":r.busy?phases[busy?.phase||"queued"]:"更新服务在线"}</span></div>
+    <p>运行中 <b>{label(r.active)}</b> · {r.active.slice(0,10)}　上次连接 {when(r.seen)}</p>
+    <div className="pl-line">
+      {target?<div className="pl-line"><select aria-label="选择目标版本" value={target.build} disabled={blocked} onChange={e=>setPick(e.target.value)}>
+        {choices.map(c=><option key={c.build} value={c.build}>v{c.version} · {c.build.slice(0,10)}</option>)}
+      </select><button className="pl-primary" disabled={blocked} onClick={()=>submit("update",target)}>在线更新</button></div>
+      :<p>{current?"已是最新发布版本":"未找到当前版本的签名包，暂不可切换"}</p>}
+      {back&&<button className="pl-danger" disabled={blocked} onClick={()=>submit("rollback",back)}>回退到 v{back.version}</button>}
+      {busy?.phase==="queued"&&<button disabled={disabled} onClick={()=>void save("cancel-deploy",{station,job:busy.job})}>取消排队</button>}
+    </div>
+    <p>设备验签后短暂停机并备份，启动检查失败时自动恢复。回退仅切换程序，保留最新数据。</p>
+    {jobs.slice(0,4).map(j=><div key={j.job} className="pl-deploy">
+      <span>{j.action==="rollback"?"回退":"更新"}　{label(j.origin)} → {label(j.target)}</span>
+      <small>{when(j.changed)} · 管理员 #{j.actor}</small>
+      <b>{phases[j.phase]}{j.reason?" · "+(reasons[j.reason]||"请检查设备"):""}</b>
+    </div>)}
+  </section>;
+}
+
+function DevicePanel({device:d,history,now,save,active,info}:{device:Device;history:Change[];now:number;save:(path:string,body:object)=>Promise<void>;active:boolean;info:Catalog|null}){
   const [draft,setDraft]=useState<{value:string;base:number}|null>(null);
   const minutes=draft?.value??String(d.minutes);
   const base=draft?.base??d.revision;
@@ -43,6 +91,8 @@ function DevicePanel({device:d,history,now,save,active}:{device:Device;history:C
     <p>最近心跳 {when(d.seen)}　·　规则回执 {when(d.applied_at)}</p>
     <p>模拟会话等待 {d.waiting} 条　·　待确认预览 {d.previews} 条　·　企业微信和千牛均未连接</p>
     <div className="pl-divider"/>
+    <Versions station={d.station} info={info} disabled={active||!online} save={save}/>
+    <div className="pl-divider"/>
     <h3>客服规则</h3>
     <div className="pl-line"><label>无人接待时等待 <input aria-label="等待分钟" type="number" min="1" max="120" value={minutes} onChange={e=>setDraft({value:e.target.value,base})}/> 分钟</label>
       <button className="pl-primary" disabled={active||!valid||stale||!dirty} onClick={()=>change(+minutes,paused)}>发布规则</button></div>
@@ -59,6 +109,7 @@ function DevicePanel({device:d,history,now,save,active}:{device:Device;history:C
 
 export function PolarisPage(){
  const [data,setData]=useState<Summary|null>(null);
+ const [info,setInfo]=useState<Catalog|null>(null);
  const [error,setError]=useState("");
  const [busy,setBusy]=useState(false);
  const [code,setCode]=useState("");
@@ -69,7 +120,10 @@ export function PolarisPage(){
     async function read(){
       try{const s=await api<Summary>("overview");if(live){setData(s);setError("")}}
       catch(e){if(live)setError(e instanceof Error?e.message:"请求失败")}
-      finally{if(live) timer=window.setTimeout(read,6000)}
+      if(!live)return;
+      try{const versions=await api<Catalog>("releases");if(live)setInfo(versions)}
+      catch{if(live)setInfo(null)}
+      if(live) timer=window.setTimeout(read,5000);
     }
     void read();
     return ()=>{live=false;window.clearTimeout(timer)};
@@ -91,6 +145,6 @@ export function PolarisPage(){
    <button onClick={()=>setRefresh(n=>n+1)}><RefreshCw size={15}/>刷新</button>
    <button className="pl-primary" disabled={busy||!!error} onClick={()=>void save("codes",{})}><Link2 size={16}/>配对设备</button></div></div>
    {code&&<div className="pl-card"><b>5 分钟内在 B 电脑输入一次性配对码</b><div className="pl-line"><code>{code}</code><button onClick={()=>setCode("")}>隐藏</button></div></div>}
-   {error?<div className="pl-card pl-alert" role="alert">{error}</div>:!data?<p>正在读取设备…</p>:devices?.length?devices.map(d=><DevicePanel key={d.station+"-"+(stamp[d.station]||0)} device={d} active={busy} save={save} now={data.now} history={data.history.filter(h=>h.station===d.station)}/>):<div className="pl-card">尚未连接设备，请先生成配对码。</div>}
+   {error?<div className="pl-card pl-alert" role="alert">{error}</div>:!data?<p>正在读取设备…</p>:devices?.length?devices.map(d=><DevicePanel key={d.station+"-"+(stamp[d.station]||0)} device={d} info={info} active={busy} save={save} now={data.now} history={data.history.filter(h=>h.station===d.station)}/>):<div className="pl-card">尚未连接设备，请先生成配对码。</div>}
  </main>;
 }

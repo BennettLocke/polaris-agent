@@ -1,0 +1,2 @@
+cryptography==51.0.1
+certifi==2026.11.20
