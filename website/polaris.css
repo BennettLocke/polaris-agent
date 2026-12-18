@@ -1,0 +1,24 @@
+.pl-main{max-width:1020px;width:100%;min-width:0;margin:0 auto;padding:24px;display:grid;gap:16px;align-content:start;color:var(--sj-foreground);font-size:14px}
+.pl-main .pl-card{min-width:0;border-radius:14px;background:var(--sj-surface);border:1px solid var(--sj-border);padding:24px;box-shadow:0 1px 2px #10182808}
+.pl-main h2,.pl-main h3,.pl-main button{display:inline-flex;align-items:center;gap:8px;margin:0}
+.pl-main h2{font-size:18px;font-weight:640}.pl-main h3{font-size:15px;margin-bottom:15px}
+.pl-main p,.pl-main small,.pl-main summary{font-size:13px;color:var(--sj-muted);margin:8px 0;line-height:1.6}
+.pl-main button,.pl-main input{border:1px solid var(--sj-border);background:white;color:inherit;border-radius:8px;height:36px;padding:0 14px;font:inherit}
+.pl-main button,.pl-main summary{cursor:pointer}.pl-main button:hover{filter:brightness(.95)}.pl-main button:disabled{opacity:.45;cursor:not-allowed}
+.pl-main input{width:82px;text-align:center;margin:0 5px;font-size:16px}
+.pl-main .pl-primary{background:var(--sj-button-primary);color:white;border-color:transparent}
+.pl-main .pl-danger{color:#ad2e24}
+.pl-main .pl-line{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:10px}
+.pl-main .pl-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:18px;padding:20px;margin:18px 0;background:var(--sj-surface-subtle);border-radius:10px}
+.pl-main .pl-grid strong{display:block;margin-top:6px;font-weight:600}
+.pl-main .pl-green,.pl-main .pl-warn{font-size:13px;padding:4px 10px;border-radius:24px;color:#166534;background:#dcfce7}
+.pl-main .pl-warn,.pl-main .pl-alert{background:#fff7ed;color:#9a3412}.pl-main .pl-alert{padding:10px;border-radius:8px}
+.pl-main .pl-divider{border-top:1px solid var(--sj-border);margin:22px 0}
+.pl-main .pl-record{display:grid;grid-template-columns:1fr 1.3fr 2.2fr 116px;gap:8px;align-items:center;padding:8px 0;border-top:1px solid var(--sj-border)}
+.pl-main .pl-record b{font-weight:550}.pl-main details{margin-top:14px}.pl-main code{font-size:18px;letter-spacing:2px}
+@media(max-width:780px){
+.pl-main{padding:12px;gap:12px;font-size:13px}.pl-main .pl-card{padding:15px}
+.pl-main .pl-grid{grid-template-columns:1fr 1fr;padding:14px;gap:12px}
+.pl-main .pl-record{grid-template-columns:1fr auto}.pl-main button{min-height:38px;padding:0 10px}
+.pl-main .pl-record small{line-height:1.55}.pl-main h2{font-size:16px}.pl-main .pl-line{gap:7px}
+}

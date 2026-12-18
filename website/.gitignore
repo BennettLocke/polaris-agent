@@ -1,0 +1,8 @@
+private/
+backup/
+stage/
+runtime/
+*.tgz
+database
+*.sqlite
+*.db
