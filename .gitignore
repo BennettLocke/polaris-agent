@@ -31,3 +31,8 @@ node_modules/
 .vscode/
 *.egg-info/
 parlant-data/
+
+RELEASE
+operations.jsonl
+active.json
+backups/

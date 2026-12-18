@@ -1,0 +1,2 @@
+target: INTERNAL
+template: "销售单 {order_id} 已创建，请核对配货安排。"

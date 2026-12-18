@@ -4,7 +4,7 @@ import secrets
 import sqlite3
 import subprocess
 from contextlib import asynccontextmanager, suppress
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Literal
 from uuid import uuid4
@@ -15,14 +15,18 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import __version__
+from . import __version__, maintenance
 from .engine import Polaris
 from .fixtures import ORDER, question
+from .model import MiMo
 from .tools import ROOT
 
 SITE = Path(__file__).parent / "static"
 SCENARIOS = {
     "customer": question(),
+    "fault": question("查故障商品", "owner", True),
+    "knowledge": question("查询包装说明", "owner", True),
+    "deny": question("查询内部资料", "owner", True),
     "supplement": question("要300套"),
     "staff": question("我来处理", "staff"),
     "mention": question("帮查红色库存", "owner", True),
@@ -34,6 +38,8 @@ SCENARIOS = {
 
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+    channel: str | None = None
+    mode: str | None = None
     active: bool | None = None
     skill: str | None = None
     at: str | None = None
@@ -42,6 +48,9 @@ class Settings(BaseModel):
 
 
 def revision():
+    tag = ROOT / "RELEASE"
+    if tag.is_file():
+        return tag.read_text("ascii").strip()[:10]
     try:
         return subprocess.check_output(
             ["git", "rev-parse", "--short=10", "HEAD"],
@@ -67,10 +76,11 @@ def create_app(root, shutdown=None):
                 (root / "stop.request").unlink()
                 shutdown()
                 return
-            stamp = datetime.now()
+            app.state.heartbeat = engine.now()
+            stamp = datetime.now(timezone(timedelta(hours=8)))
             await asyncio.to_thread(engine.tick)
             await asyncio.to_thread(
-                engine.daily, stamp.strftime("%Y-%m-%d"), stamp.strftime("%H:%M")
+                engine.scheduled, stamp.strftime("%Y-%m-%d"), stamp.strftime("%H:%M")
             )
             await asyncio.sleep(2)
 
@@ -90,6 +100,7 @@ def create_app(root, shutdown=None):
             if shutdown:
                 (root / "stop.request").unlink(missing_ok=True)
             engine = Polaris(root)
+            app.state.heartbeat = engine.now()
             job = asyncio.create_task(scheduler())
             app.state.job = job
             try:
@@ -143,8 +154,17 @@ def create_app(root, shutdown=None):
 
     @app.get("/api/state")
     def state(request: Request):
+        data = engine.state()
+        if request.state.role == "viewer":
+            data["audit"] = []
+            for t in data["tasks"]:
+                t.update(text="", evidence="", order_id="", reason="只读诊断，正文已隐藏")
         return {
-            **engine.state(),
+            **data,
+            "heartbeat": app.state.heartbeat,
+            "model_ready": bool(
+                os.getenv("POLARIS_MIMO_ENABLE") == "1" and os.getenv("MIMO_API_KEY")
+            ),
             "role": request.state.role,
             "version": __version__,
             "build": build,
@@ -162,6 +182,10 @@ def create_app(root, shutdown=None):
                 body = ORDER if name == "order" else {**ORDER, "order_id": "S-" + key[:6].upper()}
                 message = engine.dispatch(
                     "purchase.required", "E-018" if name == "order" else key, body
+                )
+            elif name == "sale":
+                message = engine.dispatch(
+                    "sales.created", key, {"order_id": "S-" + key[:6].upper()}
                 )
             elif name == "cancel":
                 message = engine.dispatch("sales.cancelled", key, {"order_id": ORDER["order_id"]})
@@ -183,7 +207,10 @@ def create_app(root, shutdown=None):
             return {"message": message}
 
     @app.post("/api/tasks/{task_id}/{action}")
-    def task(task_id: int, action: Literal["approve", "dismiss"]):
+    def task(task_id: int, action: Literal["approve", "dismiss", "reconcile"]):
+        if action == "reconcile":
+            engine.reconcile(task_id)
+            return {"message": "已核对历史模拟回读，未再次发送"}
         if action == "approve":
             engine.approve(task_id)
             return {"message": "已记录本地回执，未对外发送"}
@@ -194,6 +221,8 @@ def create_app(root, shutdown=None):
     def settings(action: str, config: Settings):
         arguments = config.model_dump(exclude_none=True)
         commands = {
+            "mode": (engine.set_mode, ["mode"]),
+            "channel": (engine.channel, ["channel", "active"]),
             "timeout": (engine.set_timeout, ["minutes"]),
             "digest": (engine.configure_digest, ["at", "target"]),
             "rollback": (engine.rollback_digest, []),
@@ -217,17 +246,30 @@ def create_app(root, shutdown=None):
 
     @app.get("/api/diagnostic")
     def diagnostic():
-        data = engine.state()
-        return {
-            "station": data["station"],
-            "version": __version__,
-            "build": build,
-            "paused": data["paused"],
-            "scheduler": not app.state.job.done(),
-            "tasks": len(data["tasks"]),
-            "receipts": data["outbox_count"],
-            "enabled": data["enabled"],
-        }
+        return maintenance.diagnostic(engine, build, app.state.heartbeat, not app.state.job.done())
+
+    @app.get("/api/tasks/{task_id}/trace")
+    def task_trace(task_id: int, request: Request):
+        info = maintenance.trace(engine, task_id)
+        if request.state.role == "viewer":
+            info.update(writeback=None, contact=None)
+        return info
+
+    @app.post("/api/replay/{task_id}")
+    def replay(task_id: int):
+        return maintenance.replay(engine, task_id)
+
+    @app.post("/api/reset")
+    def reset(data: dict):
+        return maintenance.reset(engine, data.get("station"))
+
+    @app.post("/api/probe")
+    def probe():
+        provider = (
+            MiMo(os.getenv("MIMO_API_KEY")) if os.getenv("POLARIS_MIMO_ENABLE") == "1" else None
+        )
+        result = engine.probe(provider)
+        return {**result, "message": result["draft"] or "模型联调 · " + result["outcome"]}
 
     app.mount("/static", StaticFiles(directory=SITE), name="static")
     return app

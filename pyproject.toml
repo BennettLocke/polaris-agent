@@ -1,6 +1,6 @@
 [project]
 name = "polaris-client"
-version = "0.1.0"
+version = "0.2.0"
 description = "北极星桌面智能体 · 隔离演练环境"
 requires-python = ">=3.12,<3.15"
 dependencies = [

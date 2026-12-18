@@ -1,25 +1,17 @@
 import hashlib
-import json
-import re
 import time
 from datetime import date
 
 from langgraph.graph import END, START, StateGraph
 
-from .actions import Controls
 from .events import EVENTS, Frame
+from .queue import GREETING, INVENTORY, QUESTION, SENSITIVE, Inbox
 from .store import BINDINGS, TARGETS
 
-SENSITIVE = re.compile(
-    "成本|利润|底价|报价|最低|密码|密钥|绑定|订单|退款|投诉|地址|电话|修改|删除|发货|今天|交期|定制|多少钱|价格|转账"
-)
-QUESTION = re.compile("有货|现货|库存|能否|能不能|怎么|请问|[吗呢？?]|在不在")
-GREETING = {"在吗", "在吗？", "在吗?", "你好", "您好", "你好呀", "在不在"}
 
-
-class Polaris(Controls):
-    def __init__(self, root, now=time.time):
-        super().__init__(root, now)
+class Polaris(Inbox):
+    def __init__(self, root, now=time.time, inventory_provider=None):
+        super().__init__(root, now, inventory_provider)
         builder = StateGraph(Frame)
         for step in ("validate", "route", "execute", "record"):
             builder.add_node(step, getattr(self, step))
@@ -32,31 +24,21 @@ class Polaris(Controls):
         builder.add_edge("record", END)
         self.graph = builder.compile()
 
-    def dispatch(self, kind, key, body):
-        if not re.fullmatch(r"[a-zA-Z0-9_.:-]{1,100}", key) or kind not in EVENTS:
-            raise ValueError("事件编号或类型不合法")
-        with self.transaction():
-            result = self.graph.invoke({"kind": kind, "key": key, "body": body})
-            return result["reason"]
+    def probe(self, provider):
+        from .model import run_probe
+
+        return run_probe(self, provider)
 
     def validate(self, state):
-        kind, key = state["kind"], state["key"]
-        event = EVENTS[kind].model_validate(state["body"])
-        digest = hashlib.sha256(json.dumps(event.model_dump(), sort_keys=True).encode()).hexdigest()
-        old = self.sql("SELECT * FROM events WHERE id=?", (key,)).fetchone()
-        if old:
-            if old["digest"] != digest or old["kind"] != kind:
-                raise ValueError("事件编号已被其他内容占用")
-            return {"replay": True, "reason": "重复投递，已跳过"}
-        return {"event": event, "replay": False, "digest": digest}
+        event = EVENTS[state["kind"]].model_validate(state["body"])
+        self.step(state["key"], "校验", state["kind"])
+        return {"event": event, "replay": False}
 
     def route(self, state):
         flags = self.get("enabled")
-        return {
-            "skills": [
-                s.id for s in self.tools.skills.values() if s.event == state["kind"] and flags[s.id]
-            ]
-        }
+        skills = [k for k in state["skills"] if flags.get(k)]
+        self.step(state["key"], "匹配技能", ", ".join(skills) or "无匹配")
+        return {"skills": skills}
 
     def execute(self, state):
         event = state["event"]
@@ -66,6 +48,7 @@ class Polaris(Controls):
         if self.get("paused"):
             return {"reason": "已暂停，不积压新任务"}
         handlers = {
+            "notice": self.notice,
             "purchase": self.purchase,
             "reply": self.reply,
             "timeout": self.timeout,
@@ -123,6 +106,18 @@ class Polaris(Controls):
             ),
         )
 
+    def notice(self, state, event, skill):
+        cfg = skill.notice
+        self.propose(
+            state,
+            skill,
+            cfg.target,
+            cfg.template.replace("{order_id}", event.order_id),
+            "内部通知 · 已登记模板",
+            order_id=event.order_id,
+        )
+        return "已生成内部提醒"
+
     def cancel(self, order_id):
         self.sql("INSERT OR REPLACE INTO orders VALUES(?,0,'',1)", (order_id,))
         self.revoke("销售单已取消", order_id=order_id)
@@ -161,7 +156,7 @@ class Polaris(Controls):
                 for r in lines
             )
             sent = self.sql(
-                "SELECT 1 FROM tasks WHERE order_id=? AND supplier=? AND status IN ('simulated','review')",
+                "SELECT 1 FROM tasks WHERE order_id=? AND supplier=? AND (status IN ('simulated','review') OR EXISTS(SELECT 1 FROM approvals WHERE task=tasks.id))",
                 (oid, supplier),
             ).fetchone()
             reason = "按厂家拆分，缺口向上取整" if target else "厂家未绑定，禁止自动选择群"
@@ -180,7 +175,11 @@ class Polaris(Controls):
             )
         return f"{oid} · 生成 {len(groups)} 份厂家任务"
 
-    def stop_conversation(self, room, reason):
+    def stop_conversation(self, room, key, reason):
+        self.sql(
+            "UPDATE jobs SET status='stopped' WHERE room=? AND status IN ('queued','retry') AND rowid<(SELECT rowid FROM jobs WHERE id=?)",
+            (room, key),
+        )
         self.sql("DELETE FROM pending WHERE room=?", (room,))
         for skill in self.tools.skills.values():
             if skill.handler in ("reply", "timeout"):
@@ -195,15 +194,15 @@ class Polaris(Controls):
         if room in self.get("takeover"):
             return "人工接管中"
         if event.sender in ("staff", "self"):
-            self.stop_conversation(room, "员工已回复")
+            self.stop_conversation(room, state["key"], "员工已回复")
             return "员工已回复，取消等待和旧建议"
         if event.channel == "qianniu":
             if event.sender != "customer":
                 return "忽略未知身份"
-            self.stop_conversation(room, "买家有新消息")
+            self.stop_conversation(room, state["key"], "买家有新消息")
             return None
         if event.sender == "owner" and event.mention:
-            self.stop_conversation(room, "本人已提及")
+            self.stop_conversation(room, state["key"], "本人已提及")
             return None
         if room != "G-C" or event.sender != "customer" or event.mention or "@" in event.text:
             return "不符合授权提及或客户群条件"
@@ -215,7 +214,7 @@ class Polaris(Controls):
             return "追问已合并，保留首次截止时间"
         if not QUESTION.search(event.text) and not risky:
             return "无需答复，保持静默"
-        self.stop_conversation(room, "客户有新问题")
+        self.stop_conversation(room, state["key"], "客户有新问题")
         self.sql(
             "INSERT INTO pending VALUES (?,?,?,?)",
             (room, self.now() + 60 * self.get("timeout"), state["key"], risky),
@@ -223,18 +222,35 @@ class Polaris(Controls):
         return "已开始等待员工答复"
 
     def reply(self, state, event, skill):
-        if event.text.strip() in GREETING:
-            text, reason = "您好，在的，请问需要哪款包装？", "匹配已审核的问候语"
-        elif (
+        if (
             event.sender == "owner"
             and event.mention
-            and event.text.strip() in {"帮查红色库存", "山水红盒有货吗", "查山水红盒库存"}
+            and event.text in {"查询包装说明", "查询内部资料"}
         ):
-            result = self.tools.call(skill.id, "inventory", "BX01")
+            lookup = self.tools.knowledge(
+                "包装说明" if event.text == "查询包装说明" else "仓库流程",
+                "internal" if event.room in {"INTERNAL", "MANAGEMENT"} else "external",
+            )
+            self.propose(
+                state,
+                skill,
+                event.room,
+                lookup.message if lookup.status == "available" else "",
+                "知识样例 v1 · " + lookup.status,
+                review=lookup.status != "available",
+            )
+            return "知识查询 · " + lookup.status
+        if event.text.strip() in GREETING:
+            text, reason = "您好，在的，请问需要哪款包装？", "匹配已审核的问候语"
+        elif event.sender == "owner" and event.mention and event.text.strip() in INVENTORY:
+            sku = INVENTORY[event.text.strip()]
+            result = self.tools.call(skill.id, "inventory", sku)
+            self.step(state["key"], "库存查询", result.status)
             if result.status not in ("available", "empty"):
+                self.sql("UPDATE jobs SET error=? WHERE id=?", (result.status, state["key"]))
                 self.propose(state, skill, event.room, "", result.message, review=True)
                 return "库存无法核实，转人工"
-            text, reason = result.message, "本人真实提及 · 模拟库存 BX01"
+            text, reason = result.message, f"本人真实提及 · 模拟库存 {sku}"
         else:
             self.propose(state, skill, event.room, "", "超出简答范围，需人工核对", review=True)
             return "超出简答范围，转人工"
@@ -251,7 +267,15 @@ class Polaris(Controls):
         if event.room in self.get("takeover"):
             return "已接管"
         if row["risky"]:
-            self.propose(state, skill, event.room, "", "问题涉及需人工核实的信息", review=True)
+            self.propose(
+                state,
+                skill,
+                event.room,
+                "",
+                "问题涉及需人工核实的信息",
+                review=True,
+                evidence=row["source"],
+            )
             return "到期转人工"
         self.propose(
             state,
@@ -265,6 +289,7 @@ class Polaris(Controls):
 
     def tick(self, epoch=None):
         with self.lock:
+            self.drain(self.now() if epoch is None else epoch)
             due = self.rows(
                 "SELECT * FROM pending WHERE deadline<=?", (self.now() if epoch is None else epoch,)
             )
@@ -274,6 +299,10 @@ class Polaris(Controls):
                     "timer:" + hashlib.sha256(row["source"].encode()).hexdigest(),
                     {"room": row["room"], "deadline": row["deadline"]},
                 )
+
+    def scheduled(self, day, at):
+        if date.fromisoformat(day).weekday() < 5:
+            return self.daily(day, at)
 
     def daily(self, day, at):
         date.fromisoformat(day)

@@ -133,3 +133,10 @@ pre{font:inherit;line-height:1.85;white-space:pre-wrap;background:#f1f7f6;paddin
  .audit span{grid-column:1/-1}
  #notice{width:90%;text-align:center}
 }
+
+.channel-controls{margin-bottom:20px}
+#traceSteps{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+#traceSteps small{margin:6px 0 12px}
+#traceSteps div{border-left:2px solid #bfddd7;padding:3px 9px}
+#traceSteps time{margin-right:7px}
+@media(max-width:550px){.facts{grid-template-columns:repeat(2,minmax(0,1fr));overflow-wrap:anywhere}.channel-controls .space{display:none}.skillList{grid-template-columns:minmax(0,1fr)}}

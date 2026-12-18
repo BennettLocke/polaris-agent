@@ -1,0 +1,10 @@
+id: internal_notify
+title: 内部开单提醒
+description: 只在内部群展示模拟单号
+version: "1.0.0"
+framework: "0.1"
+mode: simulation
+event: sales.created
+handler: notice
+tools: []
+enabled: false

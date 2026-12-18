@@ -1,6 +1,6 @@
 id: stock_warning
 title: 每日缺货汇总
-description: 按本机时间汇总到内部模拟群
+description: 周一至周五按北京时间汇总到内部模拟群
 version: "1.0.0"
 framework: "0.1"
 mode: simulation

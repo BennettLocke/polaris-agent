@@ -58,6 +58,7 @@ class Schedule(Input):
 
 
 EVENTS = {
+    "sales.created": Cancellation,
     "purchase.required": Purchase,
     "sales.cancelled": Cancellation,
     "customer.message": Message,
