@@ -215,6 +215,8 @@ class Polaris(Inbox):
         if not QUESTION.search(event.text) and not risky:
             return "无需答复，保持静默"
         self.stop_conversation(room, state["key"], "客户有新问题")
+        # Only the single simulated room G-C starts a timer in this release.
+        self.put("wait_revision", self.get("cloud_revision"))
         self.sql(
             "INSERT INTO pending VALUES (?,?,?,?)",
             (room, self.now() + 60 * self.get("timeout"), state["key"], risky),

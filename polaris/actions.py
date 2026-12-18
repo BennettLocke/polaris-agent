@@ -52,15 +52,22 @@ class Controls(Store):
             self.log("恢复渠道" if active else "暂停渠道", channel)
 
     def pause(self, paused):
+        if type(paused) is not bool:
+            raise ValueError("请指定暂停状态")
         with self.transaction():
-            self.put("paused", paused)
-            if paused:
-                self.revoke("已全局暂停")
-                self.sql(
-                    "UPDATE jobs SET status='stopped' WHERE status IN ('queued','retry') AND kind!='sales.cancelled'"
-                )
-                self.sql("DELETE FROM pending")
-            self.log("暂停" if paused else "恢复", "全局演练")
+            self.put("local_pause", paused)
+            self.refresh_pause()
+            self.log("本机暂停" if paused else "本机解除暂停", "全局演练")
+
+    def refresh_pause(self):
+        active = self.get("local_pause") or self.get("cloud_pause")
+        self.put("paused", active)
+        if active:
+            self.revoke("已全局暂停")
+            self.sql(
+                "UPDATE jobs SET status='stopped' WHERE status IN ('queued','retry') AND kind!='sales.cancelled'"
+            )
+            self.sql("DELETE FROM pending")
 
     def takeover(self, room, active):
         if room not in TARGETS:
@@ -114,6 +121,8 @@ class Controls(Store):
         if type(minutes) is not int or not 1 <= minutes <= 120:
             raise ValueError("请设定 1 到 120 分钟")
         with self.transaction():
+            if self.get("cloud_revision"):
+                raise ValueError("已由网站管理，请在桌面智能体的客服规则中修改")
             self.put("timeout", minutes)
             self.log("调整新问题的等待时间", f"{minutes} 分钟")
 

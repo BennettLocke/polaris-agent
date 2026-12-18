@@ -97,7 +97,7 @@ function skills(){
     const id=esc(item.id),on=s.enabled[id];
     return `<section class="card"><div class="title"><h2>${esc(item.title)}</h2><button role="switch" aria-checked="${on}" data-enable="${id}" class="switch">${on?'已启用':'已停用'}</button></div>
     <div class="pane"><p>${esc(item.description)}</p><code>${id} · v${esc(item.version)}</code>
-    ${id==='group_timeout_reply'?`<hr><div class="wrap"><label>新问题等待 <input type="number" id="minutes" min="1" max="120" value="${s.timeout}"> 分钟</label>${setting('timeout','保存')}</div>`:''}
+    ${id==='group_timeout_reply'&&s.cloud_revision?`<hr>网站托管 · 第 ${s.cloud_revision} 版 · ${s.timeout} 分钟 · ${esc(s.cloud)}`:id==='group_timeout_reply'?`<hr><div class="wrap"><label>新问题等待 <input type="number" id="minutes" min="1" max="120" value="${s.timeout}"> 分钟</label>${setting('timeout','保存')}</div>`:''}
     ${id==='stock_warning'?`<hr><div class="wrap"><input aria-label="汇总时间" type="time" id="at" value="${s.digest.time}"><select aria-label="内部群" id="target">${Object.entries(s.internal).map(([k,v])=>`<option value="${k}" ${k===s.digest.target?'selected':''}>${v}</option>`).join('')}</select>${setting('digest','保存')}${s.previous?setting('rollback','回退'):''}${demo('daily','模拟今日到点')}</div>`:''}
     ${item.handler==='notice'?`<hr><p>${esc(item.notice.template)}</p>${demo('sale','模拟销售单创建')}`:''}
     ${id==='purchase_notify'?`<hr><div class="wrap">${setting('bind',s.bindings.B?'解绑乙厂群':'恢复乙厂群')}${demo('cancel','取消 S-018')}</div>`:''}
@@ -155,8 +155,8 @@ function render(){
   $('nav').innerHTML=Object.entries(pages).map(([key,label])=>`<button data-page="${key}" class="${key===current?'active':''}">${icon(key)}${label}</button>`).join('');
   $('health').textContent=s.paused?'已暂停':s.scheduler?'服务在线':'计时异常';
   $('health').className=s.paused||!s.scheduler?'warning':'';
-  $('pause').innerHTML=s.paused?icon('play')+'恢复演练':icon('pause')+'暂停演练';
-  $('page').innerHTML=(s.paused?'<p class="banner">演练已暂停。恢复后不会补发旧任务。</p>':'')+({home,tasks,skills,system}[current])();
+  $('pause').innerHTML=s.local_pause?icon('play')+'恢复演练':icon('pause')+'暂停演练';
+  $('page').innerHTML=(s.paused?`<p class="banner">${s.cloud_pause?"网站已暂停，请由网站管理员恢复。":""}${s.local_pause?"本机暂停中。":""}恢复后不会补发旧任务。</p>`:'')+({home,tasks,skills,system}[current])();
   if(current==='tasks'){
     listTasks();
     $('search').oninput=e=>{query=e.target.value;listTasks()};
@@ -214,7 +214,7 @@ document.addEventListener('click',async e=>{
           if(!confirm('将备份并清空本机演练任务和记录，保留技能与设备设置。确定继续？'))return;
           path='reset';body.station=s.station;break;
         case 'bind':body.active=!s.bindings.B;break;
-        case 'pause':body.active=!s.paused;break;
+        case 'pause':body.active=!s.local_pause;break;
         case 'takeover':body.active=!s.takeover.includes('G-C');break;
         case 'timeout':body.minutes=Number($('minutes').value);break;
         case 'digest':body={at:$('at').value,target:$('target').value};break;

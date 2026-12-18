@@ -83,6 +83,10 @@ class Store:
         with self.transaction():
             settings = {
                 "paused": False,
+                "local_pause": False,
+                "cloud_pause": False,
+                "cloud_revision": 0,
+                "wait_revision": 0,
                 "channels": {"wecom": True, "qianniu": True},
                 "mode": "assist",
                 "takeover": [],
@@ -95,6 +99,8 @@ class Store:
             }
             for key, value in settings.items():
                 self.sql("INSERT OR IGNORE INTO settings VALUES (?,?)", (key, json.dumps(value)))
+            if self.get("paused") and not self.get("cloud_pause"):
+                self.put("local_pause", True)
             enabled = self.get("enabled")
             for name, skill in self.tools.skills.items():
                 enabled.setdefault(name, skill.enabled)
@@ -152,7 +158,7 @@ class Store:
                     row["status"]: row["n"]
                     for row in self.sql("SELECT status,count(*) n FROM jobs GROUP BY status")
                 },
-                "pending": self.rows("SELECT room, deadline FROM pending"),
+                "pending": self.rows("SELECT room, deadline, ? AS revision FROM pending", (config["wait_revision"],)),
                 "audit": self.rows("SELECT * FROM audit ORDER BY id DESC LIMIT 50"),
                 "outbox_count": self.sql("SELECT count(*) FROM receipts").fetchone()[0],
                 "skills": [s.model_dump() for s in self.tools.skills.values()],
@@ -211,6 +217,7 @@ class Store:
             source.backup(backup)
             with backup:
                 backup.execute("UPDATE settings SET value='true' WHERE key='paused'")
+                backup.execute("UPDATE settings SET value='true' WHERE key='local_pause'")
                 backup.execute(
                     "UPDATE settings SET value=? WHERE key='station'",
                     (json.dumps(uuid4().hex[:8]),),

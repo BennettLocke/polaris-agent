@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from . import __version__, maintenance
+from .cloud import Link
 from .engine import Polaris
 from .fixtures import ORDER, question
 from .model import MiMo
@@ -67,6 +68,7 @@ def create_app(root, shutdown=None):
     root = Path(root)
     admin = os.getenv("POLARIS_ADMIN_TOKEN")
     viewer = os.getenv("POLARIS_VIEW_TOKEN")
+    desktop = os.getenv("POLARIS_DESKTOP_TOKEN")
     if viewer and (not admin or viewer == admin):
         raise RuntimeError("只读账号需要独立的管理凭据")
 
@@ -100,6 +102,8 @@ def create_app(root, shutdown=None):
             if shutdown:
                 (root / "stop.request").unlink(missing_ok=True)
             engine = Polaris(root)
+            app.state.link = Link(engine)
+            sync_job = asyncio.create_task(app.state.link.run())
             app.state.heartbeat = engine.now()
             job = asyncio.create_task(scheduler())
             app.state.job = job
@@ -107,7 +111,10 @@ def create_app(root, shutdown=None):
                 yield
             finally:
                 job.cancel()
+                sync_job.cancel()
                 try:
+                    with suppress(asyncio.CancelledError):
+                        await sync_job
                     with suppress(asyncio.CancelledError):
                         await job
                 finally:
@@ -122,7 +129,11 @@ def create_app(root, shutdown=None):
         if request.url.path.startswith("/api/"):
             key = request.headers.get("authorization", "").removeprefix("Bearer ").encode()
             role = "operator"
-            if admin and not secrets.compare_digest(key, admin.encode()):
+            if desktop and secrets.compare_digest(key, desktop.encode()):
+                if request.url.path != "/api/desktop":
+                    return JSONResponse({"detail": "桌面权限不足"}, 403)
+                role = "desktop"
+            elif admin and not secrets.compare_digest(key, admin.encode()):
                 if not viewer or not secrets.compare_digest(key, viewer.encode()):
                     return JSONResponse({"detail": "请输入本机访问码"}, 401)
                 role = "viewer"
@@ -130,7 +141,7 @@ def create_app(root, shutdown=None):
             if request.method != "GET":
                 origin = request.headers.get("origin")
                 if (
-                    role != "operator"
+                    role not in ("operator", "desktop")
                     or request.headers.get("x-polaris") != "1"
                     or (origin and origin != f"http://{request.headers['host']}")
                 ):
@@ -152,6 +163,28 @@ def create_app(root, shutdown=None):
     def home():
         return FileResponse(SITE / "index.html")
 
+    @app.post("/api/desktop")
+    def desktop_action(data: dict, request: Request):
+        if request.state.role != "desktop" and not admin:
+            raise HTTPException(403, "需要本机认证")
+        command, value = data.get("action"), data.get("value")
+        link = app.state.link
+        if (
+            command == "ping"
+            and value in ("online", "locked", "closed")
+            and request.state.role == "desktop"
+        ):
+            link.screen, link.observed = value, engine.now()
+        elif command == "pause" and type(value) is bool:
+            engine.pause(value)
+        elif command == "takeover" and type(value) is bool:
+            engine.takeover("G-C", value)
+        elif command == "pair" and isinstance(value, str):
+            link.pair(value.strip().upper())
+        elif command != "status":
+            raise HTTPException(400, "未知的桌面操作")
+        return link.details()
+
     @app.get("/api/state")
     def state(request: Request):
         data = engine.state()
@@ -161,6 +194,7 @@ def create_app(root, shutdown=None):
                 t.update(text="", evidence="", order_id="", reason="只读诊断，正文已隐藏")
         return {
             **data,
+            "cloud": app.state.link.state,
             "heartbeat": app.state.heartbeat,
             "model_ready": bool(
                 os.getenv("POLARIS_MIMO_ENABLE") == "1" and os.getenv("MIMO_API_KEY")
