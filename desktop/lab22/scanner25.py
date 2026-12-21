@@ -1,6 +1,7 @@
 """B only. List OCR is a hint. Only group search results or the members pane prove a group."""
 import collections
 import hashlib
+import json
 import re
 import time
 import threading
@@ -19,25 +20,31 @@ def red(px):
     b,g,r=px.astype(np.int16).transpose(2,0,1)
     return (r>205)&(r-g>70)&(r-b>70)
 
+def external_start(a,selected):
+    # On Windows, subpixel text rendering leaves green/blue specks on regular
+    # characters. Only a contiguous badge background after the name counts.
+    b,g,r=a.astype(np.int16).transpose(2,0,1)
+    bg=((r>91)&(r<149)&(g-r>48)&(b>237)&(g>152) if selected else
+        (g-r>13)&(g-b>5)&(b>180)&(r>165))
+    starts=np.flatnonzero(bg.sum(0)>=4)
+    ink=(r>166) if selected else (a.min(2)<166)
+    for part in np.split(starts,np.where(np.diff(starts)>3)[0]+1):
+        if (len(part)>13 and 18<part[-1]-part[0]<39 and part[0]>18
+                and not ink[:,part[-1]+6:].any()):
+            return int(part[0])
+    return None
+
 def read_label(px,box,ocr):
     a=box.crop(px)
     if a.size==0:return "",False
     blue,green,r=a.astype(np.int16).transpose(2,0,1)
     selected=(blue-r>80).mean()>.4
     ink=(r>166) if selected else (a.min(2)<166)
-    # External label is painted in green. Do not treat the tag as part of a name.
-    tag=(green-r>36)&(green-blue>12)
-    if selected:
-        tag=(blue>230)&(r>112)&(r<207)&(green>159)
     cols=np.flatnonzero(ink.any(0))
     if not len(cols) or cols[0]>14:return "",False
-    external=False
-    starts=np.flatnonzero(tag.sum(0)>=(8 if selected else 2))
-    if len(starts) and starts[0]>18 and starts[-1]-starts[0]>12:
-        cut=int(starts[0])
-        if tag[:,cut:].sum()>20:
-            external=True
-            cols=cols[cols<cut-1]
+    cut=external_start(a,selected)
+    external=cut is not None
+    if external:cols=cols[cols<cut-1]
     if not len(cols):return "",False
     end=int(cols[-1])
     if end<10 or end>=a.shape[1]-3:return "",False
@@ -45,7 +52,6 @@ def read_label(px,box,ocr):
     words=ocr.read(px,Box(box.left,box.top,stop,box.bottom),single_line=True)
     if len(words)!=1 or words[0].score<.87:return "",external
     name=words[0].text.strip()
-    if name.endswith("外部") and external:name=name[:-2].strip()
     if not group_name(name) or name in BUILTINS:return "",external
     return name,external
 
@@ -95,10 +101,13 @@ def list_rows(px,geo,ocr,cache,on_badge=None):
         box=Box(b.left+70,top+10,b.right-5,top+pitch//2+1)
         if box.width<68:continue
         key=w.token(box.crop(px))
-        if key not in cache:
+        now=time.monotonic()
+        if key not in cache or cache[key][2]<=now:
             if len(cache)>=240:cache.clear()
-            cache[key]=read_label(px,box,ocr)
-        name,ext=cache[key]
+            name,ext=read_label(px,box,ocr)
+            # A missed label must not poison that avatar's entry indefinitely.
+            cache[key]=(name,ext,now+(120 if name else 18))
+        name,ext,_=cache[key]
         if unread and name and on_badge and top+56<=b.bottom:
             on_badge(name,Box(b.right-75,top+32,b.right-4,top+57))
         rows.append((name,unread,ext))
@@ -149,6 +158,10 @@ class Finder:
         self.visit_report={}
         self.current=""
         self.probe=""
+        self.attempts={}
+        self.last_scan=0
+        self.debug=collections.deque(maxlen=24)
+        self.metrics={}
         # One read-only calibration at idle checks the actual WeCom dropdown
         # before an unseen room relies on it. No result click is allowed.
         self.calibrated=False
@@ -156,7 +169,7 @@ class Finder:
         self.flags={}
         self.page=0
         self.pages=0
-        self.sweep_at=time.monotonic()+55
+        self.sweep_at=time.monotonic()+15
         self.epoch={}
         self.last_frame={}
         self.last_key=""
@@ -167,6 +180,28 @@ class Finder:
         self.stamp_cache={}
         self.scanned_window=None
         self.clear_at={}
+
+    def record(self,stage,**counts):
+        # No labels, queries, screenshots or messages in maintenance telemetry.
+        if not hasattr(self.q,"folder"):return
+        if stage:
+            self.debug.append(dict(at=int(time.time()),stage=stage,**counts))
+        try:
+            tmp=self.q.folder/"discovery293.tmp"
+            tmp.write_text(json.dumps(dict(at=int(time.time()),scan=self.metrics,
+                                           recent=list(self.debug))),"utf8")
+            tmp.replace(self.q.folder/"discovery293.json")
+        except OSError:pass
+
+    def retry(self,name,now):
+        # Reserve a retry before interacting with the desktop. A missing popup
+        # or a foreground change can prevent Q from ever reaching Python.
+        count=self.attempts.get(name,0)+1
+        self.attempts[name]=count
+        _,badge,likely=self.probes[name]
+        delays=(16,40,100,240) if badge else (25,90,300,600) if likely else (90,600,1800)
+        self.cool[name]=now+delays[min(count-1,len(delays)-1)]
+        self.record("probe",attempt=count,badge=bool(badge),likely=bool(likely),length=len(name))
 
     def sync(self):
         s=self.q.schedule
@@ -181,7 +216,22 @@ class Finder:
         if not s.get("monitor"):
             self.first_badges.clear()
             self.clear_at.clear()
+            self.last_scan=0
             return
+        if self.q.current():return
+        if not self.last_scan or now-self.last_scan>45:
+            # Reacquire the sidebar after startup, screen lock or a lost feed.
+            # Keep session tails so recovery cannot turn old messages into new ones.
+            self.next_read=self.next_probe=0
+            self.sweep_at=now+15
+            self.cache.clear()
+            self.stamp_cache.clear()
+            for name in self.probes:
+                self.cool.pop(name,None)
+            self.attempts.clear()
+            self.probes.clear()
+            self.record("rescan")
+        self.last_scan=now
         if self.scanned_window!=s.get("window"):
             self.first_badges.clear()
             self.stamp_cache.clear()
@@ -217,13 +267,14 @@ class Finder:
         self.global_badge=main
         self.last_side=hashlib.sha256(str(rows).encode()).hexdigest()[:16]
         byname={n:g for g,n in self.names.items()}
-        other=skipped=visible=dots=0
+        other=skipped=visible=dots=unresolved=0
         self.flags={}
         for name,badge,external in rows:
             dots+=int(badge)
             if not name:
                 skipped+=1
                 other+=int(badge)
+                unresolved+=int(badge)
                 continue
             if not badge and name not in TARGETS:
                 if len(self.clear_at)>320:self.clear_at.clear()
@@ -234,23 +285,34 @@ class Finder:
                 self.flags[g]=badge
                 visible+=1
                 self.report.event(name,"列表",badge,"有未读" if badge else "")
-                if badge:self.hints[g]=now
+                if badge:
+                    if g not in self.hints:self.cool.pop(g,None)
+                    self.hints[g]=now
                 else:self.hints.pop(g,None)
             else:
                 other+=int(badge)
                 previous=self.probes.get(name)
                 changed=badge and not (previous and previous[1])
-                if changed and self.cool.get(name,0)>now+90:self.cool[name]=now+12
+                if changed:
+                    self.attempts.pop(name,None)
+                    self.cool.pop(name,None)
                 self.probes[name]=(now,badge,external or "群" in name)
         self.probes={n:x for n,x in self.probes.items() if now-x[0]<360 and n not in byname}
+        self.attempts={n:a for n,a in self.attempts.items() if n in self.probes}
         self.hints={k:v for k,v in self.hints.items() if now-v<240}
         self.report.stat(dict(visible=visible,other=other,dots=dots,total=main,page=abs(self.page),skipped=skipped))
+        self.metrics=dict(rows=len(rows),known=visible,unread=dots,unresolved=unresolved,
+                          external=sum(int(x[2]) for x in rows),pending=len(self.probes),
+                          unreadCandidates=sum(int(x[1]) for x in self.probes.values()),
+                          freshStamps=len(self.first_badges),page=self.page)
+        self.record("")
 
     def proved(self,name):
         self.calibrated=True
         if name in self.names.values():return
         hint=self.probes.get(name,(0,False,False))
         self.report.event(name,"群聊",hint[1],"有未读" if hint[1] else "")
+        self.record("proved",badge=bool(hint[1]),length=len(name))
         self.probes.pop(name,None)
         self.cool[name]=time.monotonic()+90
     def visited_group(self,g,status="已查看"):
@@ -315,10 +377,11 @@ class Finder:
                     return
             todo=[name for name,h in self.probes.items() if self.cool.get(name,0)<now]
             if todo:
-                n=max(todo,key=lambda k:(self.probes[k][1],self.probes[k][2],self.probes[k][0]))
+                n=max(todo,key=lambda k:(self.probes[k][1],-self.attempts.get(k,0),
+                                         self.probes[k][2],self.probes[k][0]))
                 self.probe=n
                 self.next_probe=now+15
-                self.cool[n]=now+(110 if self.probes[n][1] or self.probes[n][2] else 1800)
+                self.retry(n,now)
                 v.update(dest=PROBE,query=n)
                 return
         if now>=self.sweep_at:
@@ -355,6 +418,8 @@ class Finder:
             self.sessions.pop(g,None)
             return v,False
         if not policy or policy[1]=="忽略" or not out.get("proved25"):
+            if g in self.names:
+                self.report.event(self.names[g],"定位",False,"未确认群成员")
             self.sessions.pop(g,None)
             self.cool[g]=time.monotonic()+180
             v.update(dest=1)
@@ -378,6 +443,7 @@ class Finder:
                       and tail and not out["uncertain25"] and s.get("active")
                       and g in s.get("rooms",[]) and not s["rows"].get(str(g))
                       and (not last or last["marker"][0]!=marker[0] and last["tail"]!=tail))
+            self.record("baseline",room=g,rows=len(tail),fresh=seed,uncertain=bool(out["uncertain25"]))
             last=self.sessions[g]=dict(marker=marker,tail=[] if seed else tail,stable=0,seq=0,candidate="",sent=0,status="已建立基线",check=0)
         if last["tail"]!=tail:
             old=last["tail"]
@@ -434,22 +500,55 @@ def query_for(name):
         part+=c
     return part.strip()
 
+def group_header(px,reader):
+    if single(reader,px,Box(80,63,147,89),"群聊",.90):
+        return 76
+    # A contacts section can precede groups. Never infer a category from
+    # the icon, a query, or a member count by itself.
+    hits=reader.read(px,Box(81,63,135,330))
+    for word in hits:
+        if word.text.strip()!="群聊" or word.score<.94 or not 85<=word.box.left<=98:continue
+        y=int(word.box.center[1])
+        if 76<=y<=325 and single(reader,px,Box(81,y-13,147,y+13),"群聊",.93):
+            return y
+    return None
+
+def split_result(px,reader,y,name):
+    # The coloured external badge sometimes merges with the parentheses.
+    # Require a complete isolated label and a separate numeric count.
+    row=px[y-12:y+14,135:364]
+    cols=np.flatnonzero((row.min(2)<185).any(0))+135
+    if not len(cols) or not 138<=cols[0]<=146 or cols[-1]>=361:return False
+    pieces=np.split(cols,np.where(np.diff(cols)>6)[0]+1)
+    if len(pieces) not in (2,3):return False
+    words=[]
+    for part in pieces:
+        line=reader.read(px,Box(int(part[0])-4,y-14,int(part[-1])+4,y+15),single_line=True)
+        if len(line)!=1 or line[0].score<.91:return False
+        words.append(line[0].text.strip())
+    if words[0]!=name:return False
+    rest=words[1:]
+    if "外部" in rest:rest.remove("外部")
+    return len(rest)==1 and bool(re.fullmatch(r"[(（]\s*[1-9]\d{0,4}\s*[)）]",rest[0]))
+
 def confirmed_result(px,reader,name,selection):
     """Require a literal group category and full title followed by a member count."""
-    if not group_name(name) or not single(reader,px,Box(80,63,147,89),"群聊",.90):
+    header=group_header(px,reader)
+    if not group_name(name) or header is None:
         return "no_section",None
     for j in range(5):
-        y=121+64*j
+        y=header+45+64*j
+        if y+23>px.shape[0]:break
         line=reader.read(px,Box(134,y-21,365,y+23))
-        if not line:return "structure",None
         label="".join(x.text.strip() for x in sorted(line,key=lambda x:x.box.left))
         if "进入全局搜索" in label:return "no_match",None
-        if min(x.score for x in line)<.89 or any(abs(x.box.center[1]-y)>10 for x in line):return "name_count",None
         match=re.fullmatch(r"(.+?)\s*(?:外部\s*)?[(（]\s*([0-9]{1,5})\s*[)）](?:\s*外部)?",label)
-        if not match or int(match[2])<1:return "name_count",None
-        if match[1].strip()!=name:continue
-        # Reject a matching text buried inside a longer, clipped row.
-        if min(x.box.left for x in line)>155 or max(x.box.right for x in line)>=363:return "structure",None
+        if (match and int(match[2])>0 and min(x.score for x in line)>=.89
+                and all(abs(x.box.center[1]-y)<=10 for x in line)):
+            if match[1].strip()!=name:continue
+            if min(x.box.left for x in line)>155 or max(x.box.right for x in line)>=363:return "structure",None
+        elif not split_result(px,reader,y,name):
+            return "name_count",None
         selection["matches"]=1
         return "result",Box(142,y-10,167,y+11)
     return "no_match",None

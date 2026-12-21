@@ -371,7 +371,7 @@ sealed partial class Observer : StationDesktop {
                 Path.Combine(Lab.Root,"Notice22.exe"),StringComparison.OrdinalIgnoreCase))return;
             string target=Path.Combine(Path.GetDirectoryName(Lab.Root),@"Desktop\北极星.exe");
             var info=FileVersionInfo.GetVersionInfo(target);
-            if(info.ProductName!="Polaris-stable"||info.ProductVersion!="0.29.2"||Lab.Digest(target)!=go.sha)return;
+            if(info.ProductName!="Polaris-stable"||info.ProductVersion!="0.29.3"||Lab.Digest(target)!=go.sha)return;
             Safe();
             using(var child=Lab.Launch(target,"--tray")){
                 Lab.Log("recovery29",new{at=Lab.Now,action="migration-start",pid=child.Id});

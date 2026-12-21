@@ -436,6 +436,8 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         navigation=(g,dest)
         if f and (g>4 or dest>4):
             if not f.sync() or g not in f.names or g==dest:return {"state":"scope"}
+            if dest==PROBE and self.outbox.current():
+                return {"state":"not_group" if op=="Q" else "busy"}
             table=dict(f.names)
             if dest==PROBE and group_name(f.probe):table[PROBE]=f.probe
             if dest not in table or dest in f.catalog and f.catalog[dest][1]=="忽略":return {"state":"scope"}
@@ -448,6 +450,8 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         if op=="Q" and self.search_state.get("route")!=key:
             return {"state":"anchor"}
         answer=inspect(frame,self.ocr,op,3,self.search_state,panel,navigation)
+        if f and dest>4 and (op=="Q" or answer["state"] not in ("search_box","search_focus")):
+            f.record(op,room=dest,result=answer["state"])
         if op in ("S","F") and hasattr(self.outbox,"folder"):
             try:
                 diag=dict(stage=op,state=answer["state"],at=int(time.time()),x=answer.get("x",0),

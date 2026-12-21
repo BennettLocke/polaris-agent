@@ -1,0 +1,148 @@
+"""Discovery regression tests with fake OCR and a monotonic clock, no desktop I/O."""
+import importlib.util
+import json
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace as Obj
+
+import numpy as np
+import pytest
+
+from desktop.lab22 import contract22
+
+
+@dataclass
+class Box:
+    left: int
+    top: int
+    right: int
+    bottom: int
+
+    @property
+    def width(self):
+        return self.right - self.left
+
+    @property
+    def center(self):
+        return ((self.left + self.right) // 2, (self.top + self.bottom) // 2)
+
+    def crop(self, a):
+        return a[self.top:self.bottom, self.left:self.right]
+
+
+@pytest.fixture
+def sc(monkeypatch):
+    modules = {
+        "watch": Obj(token=lambda a: a.tobytes()), "contract22": contract22,
+        "inspect02": Obj(Box=Box, single=lambda *a: False, composer=None),
+        "adaptive": Obj(), "advice": Obj(staff_key=lambda name: name),
+    }
+    for key, obj in modules.items():
+        monkeypatch.setitem(sys.modules, key, obj)
+    path = Path(contract22.__file__).with_name("scanner25.py")
+    spec = importlib.util.spec_from_file_location("isolated_scanner", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    mod.clock = 1100
+    mod.time = Obj(monotonic=lambda: mod.clock, time=lambda: mod.clock)
+    return mod
+
+
+def finder(sc, folder):
+    q = Obj(report=sc.Reporter(), folder=folder, current=lambda: None)
+    q.schedule = dict(monitor=True, active=True, read=sc.clock, rooms=[], directory={},
+                      rows={}, window="night", shiftStart=500, now=1100)
+    return sc.Finder(q)
+
+
+@pytest.mark.parametrize("selected", [True, False])
+@pytest.mark.parametrize("badge", [True, False])
+def test_fringes_do_not_cut_the_label(sc, selected, badge):
+    px = np.full((24, 171, 3), (249, 145, 74) if selected else (247, 243, 240), np.uint8)
+    px[5:18, 5:97] = 255 if selected else 16
+    # Two unrelated edge pixels on widely separated characters used to
+    # count as one badge and truncate the title to its first character.
+    px[5:18, [23, 59]] = (250, 171, 121) if selected else (121, 189, 40)
+    if badge:
+        px[5:19, 102:130] = (250, 167, 109) if selected else (229, 238, 219)
+        px[7:16, 112:118] = 255 if selected else 70
+    def read(image, box, **kwargs):
+        assert 97 <= box.right <= 102
+        return [Obj(text="研发外部", score=1.)]
+    assert sc.read_label(px, Box(0, 0, 171, 24), Obj(read=read)) == ("研发外部", badge)
+
+
+def test_failed_ocr_cache_expires(sc, monkeypatch):
+    px = np.full((170, 320, 3), 248, np.uint8)
+    px[70:84, 108:122] = (77, 89, 255)
+    geo = Obj(listing=Box(60, 64, 306, 164))
+    cache = {}
+    samples = iter([("", False), ("研发组", True)])
+    monkeypatch.setattr(sc, "read_label", lambda *a: next(samples))
+    assert sc.list_rows(px, geo, None, cache)[0][0] == ("", True, False)
+    sc.clock += 10
+    assert not sc.list_rows(px, geo, None, cache)[0][0][0]
+    sc.clock += 10
+    assert sc.list_rows(px, geo, None, cache)[0][0] == ("研发组", True, True)
+
+
+def test_probe_retry_fairness_and_notice_preemption(sc, tmp_path):
+    f = finder(sc, tmp_path)
+    f.probes = {"待验证甲": (sc.clock, True, True), "待验证乙": (sc.clock, True, True)}
+    def choose():
+        f.q.schedule["read"] = sc.clock
+        offer = {"group": 1}
+        f.choose(offer)
+        return offer
+    f.q.current = lambda: {"room": 2, "kind": "进货"}
+    assert "dest" not in choose() and not f.attempts
+    f.q.current = lambda: None
+    assert choose()["query"] == "待验证甲"
+    assert "dest" not in choose()
+    sc.clock += 20
+    assert choose()["query"] == "待验证乙"
+    sc.clock += 20
+    assert choose()["query"] == "待验证甲"
+    assert f.cool["待验证甲"] == sc.clock + 40
+    assert not f.report.pending
+    log = json.loads((tmp_path/"discovery293.json").read_text("utf8"))
+    assert "待验证" not in str(log) and len(log["recent"]) == 3
+
+
+def test_recovery_reacquires_unread_but_keeps_baseline(sc, tmp_path, monkeypatch):
+    f = finder(sc, tmp_path)
+    f.sessions[7] = dict(tail=["original"])
+    f.probes["旧标签"] = (sc.clock, True, True)
+    f.cool["旧标签"] = sc.clock + 200
+    f.last_scan = sc.clock - 51
+    f.next_read = f.next_probe = sc.clock + 300
+    monkeypatch.setattr(sc, "list_rows", lambda *args: ([("隐藏群", True, True)], 1))
+    f.scan(None, None, None)
+    assert f.sessions[7]["tail"] == ["original"]
+    assert not f.first_badges and "旧标签" not in f.probes
+    offer = {"group": 2}
+    f.choose(offer)
+    assert offer["dest"] == sc.PROBE and offer["query"] == "隐藏群"
+    assert not f.report.pending
+
+
+def test_literal_section_and_count_required(sc, monkeypatch):
+    px = np.full((405, 390, 3), 255, np.uint8)
+    title = "开发交流"
+    field = Obj(text=title + "(5)", score=.99, box=Box(142, 110, 255, 132))
+    ocr = Obj(read=lambda *a, **k: [field])
+    assert sc.confirmed_result(px, ocr, title, {})[0] == "no_section"
+    monkeypatch.setattr(sc, "single", lambda *a: True)
+    assert sc.confirmed_result(px, ocr, title, {})[0] == "result"
+    for label in (title, title+"2(5)", title+"(0)", "讨论"+title+"(5)"):
+        field.text = label
+        assert sc.confirmed_result(px, ocr, title, {})[0] != "result"
+    field.text = title+"外部(5)"
+    assert sc.confirmed_result(px, ocr, title, {})[0] == "result"
+
+
+def test_old_badge_cannot_start_a_new_timer(sc):
+    for stamp in ("20:51", "昨天", "42分钟前", ""):
+        assert sc.badge_age(stamp, (21-8)*3600+31*60) is None
+    assert sc.badge_age("刚刚", 0) == 60
