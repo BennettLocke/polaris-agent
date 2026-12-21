@@ -323,6 +323,10 @@ def center_test(app,base,q):
     layout=SimpleNamespace(title=Box(316,19,620,54),listing=Box(60,64,306,898))
     field=search_box(px,layout)
     assert field.right-21==237
+    # The dense solid mask blocks the glyph detector. The native bar still
+    # identifies the search region, independently of recognition of the text.
+    assert search_bar(px,field) and recover_search(px,app.ocr,field)==""
+    px[41:45,114:207]=255
     assert search_bar(px,field) and recover_search(px,app.ocr,field)=="fixed"
     px[26:50,265:289]=255
     assert not search_bar(px,field) and not focused_search(px,field)
