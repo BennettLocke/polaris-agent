@@ -20,7 +20,12 @@ sealed partial class Observer : StationDesktop {
 #endif
     [DllImport("user32.dll")]static extern short GetAsyncKeyState(int n);
     static readonly string Self=Application.ExecutablePath;
+#if UNIFIED
+    static string Modules {get{return Service28.Modules;}}
+    bool delivering;
+#else
     static string Modules {get{return Path.Combine(Path.GetDirectoryName(Self),Path.GetFileNameWithoutExtension(Self));}}
+#endif
     readonly Process parent;
     readonly InputGuard guard=new InputGuard();
     readonly PreviewWait wait=new PreviewWait();
@@ -87,8 +92,12 @@ sealed partial class Observer : StationDesktop {
         Lab.Log("trace",new{p.at,p.pid,phase,p.issue,active,expected,hold,reads=totals.reads});
     }
     void Safe(){
-        if(parent.HasExited||!File.Exists(lease)||File.ReadAllText(lease)!=session||
-            File.Exists(Path.Combine(Lab.Run,"drain")))throw new OperationCanceledException();
+        if(parent.HasExited||!File.Exists(lease)||File.ReadAllText(lease)!=session)
+            throw new OperationCanceledException();
+#if UNIFIED
+        if(delivering)return;
+#endif
+        if(File.Exists(Path.Combine(Lab.Run,"drain")))throw new OperationCanceledException();
     }
     bool Front(){
         return bound!=null&&WeWindow.Unlocked()&&bound.Same()&&GetForegroundWindow()==bound.Handle;
@@ -373,7 +382,20 @@ sealed partial class Observer : StationDesktop {
                     if(v==null){await Task.Delay(phase=="confirm"?350:1200);continue;}
                     retries=0;
 #if LAB19
+#if UNIFIED
+                    if(!String.IsNullOrEmpty(v.ticket)&&Quiet()){
+                        // Finish the current transaction, including receipt, before a normal upgrade.
+                        Safe();
+                        delivering=true;
+                        try{if(await AutoReply(v))continue;}
+                        finally{
+                            delivering=false;
+                            if(File.Exists(Service28.Pending))throw new OperationCanceledException();
+                        }
+                    }
+#else
                     if(!String.IsNullOrEmpty(v.ticket)&&Quiet()&&await AutoReply(v))continue;
+#endif
 #endif
 #if LAB22
                     if(v.dest>=1&&(v.dest<=LastRoom||v.dest==250)&&v.dest!=active&&Quiet()){
@@ -405,9 +427,17 @@ sealed partial class Observer : StationDesktop {
         catch(Exception e){preview="";Update("blocked","需复核",e is InvalidOperationException?e.Message:e.GetType().Name);}
         finally{Lab.Terminate(reader);}
     }
+#if UNIFIED
+    internal static int RunEngine(string[] args){
+#else
     [STAThread]static int Main(string[] args){
+#endif
         if(args.Length==1&&args[0]=="--self-test"){
+#if UNIFIED
+            if(!Service28.Resources(false))return 10;
+#else
             if(!Valid())return 10;
+#endif
 #if LAB19
             if(!SendLedger.Test())return 29;
 #if LAB22
@@ -420,10 +450,14 @@ sealed partial class Observer : StationDesktop {
         SetProcessDPIAware();
         using(var p=Process.GetProcessById(int.Parse(args[1]))){
             if(p.SessionId!=Process.GetCurrentProcess().SessionId||
+#if UNIFIED
+               !String.Equals(p.MainModule.FileName,Self,StringComparison.OrdinalIgnoreCase))return 4;
+#else
 #if LAB22
                !String.Equals(p.MainModule.FileName,Path.Combine(Lab.Root,"Notice22.exe"),StringComparison.OrdinalIgnoreCase)&&
 #endif
                !String.Equals(p.MainModule.FileName,Path.Combine(Lab.Root,Manager),StringComparison.OrdinalIgnoreCase))return 4;
+#endif
             bool first;
             using(var mutex=new System.Threading.Mutex(true,@"Local\Polaris-Lab16-Desktop",out first)){
                 if(!first)return 5;

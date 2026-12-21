@@ -1,0 +1,183 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Reflection;
+
+sealed class Service28 : IDisposable {
+    internal string Status {get;private set;}
+    internal string Detail {get;private set;}
+    internal bool Running {get;private set;}
+    internal bool Stopping {get;private set;}
+    internal bool Available {get{
+#if QA28 && !PREVIEW
+        return Directory.Exists(Lab.Run);
+#elif PREVIEW
+        return false;
+#else
+        return Lab.Site && Directory.Exists(Lab.Run) && Directory.Exists(Lab.Control) &&
+            File.Exists(Path.GetFullPath(Path.Combine(Lab.Root,@"..\AutoIM\runtime\python.exe"))) &&
+            File.Exists(Path.GetFullPath(Path.Combine(Lab.Root,@"..\AutoIM\Reader15\https_preview.py")));
+#endif
+    }}
+    internal static int SelfTest(){
+#if PREVIEW
+        try{new PurchaseApi().Call();return 38;}catch(UnauthorizedAccessException){}
+        return typeof(Host).Assembly.GetType("Observer")==null?0:39;
+#else
+        return Observer.RunEngine(new[]{"--self-test"});
+#endif
+    }
+    internal Service28(){
+#if PREVIEW
+        Status="本机演练";Detail="使用离线样例，不连接业务网站，不接管企业微信。";
+#else
+        Status=Available?"等待启动":"管理模式";
+        Detail=Available?"首次使用请确认原值班程序已退出。":"此电脑可管理网站业务。执行通知需要已配置的 B 工位。";
+#endif
+    }
+    internal static bool Retry(int faults,bool uncertain){return !uncertain && faults<=2;}
+    internal static bool CanSwitch(bool clean,bool receiptPending){return clean&&!receiptPending;}
+#if !PREVIEW
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern uint SetThreadExecutionState(uint flags);
+    internal static readonly string Modules=Path.Combine(Host.Root,"reader",Package.Hash(System.Windows.Forms.Application.ExecutablePath));
+    internal static bool Resources(bool install){
+        if(install)Directory.CreateDirectory(Modules);
+        for(int i=0;i<Bundle.Names.Length;i++){
+            string name=Bundle.Names[i];
+            using(var stream=Assembly.GetExecutingAssembly().GetManifestResourceStream(name))
+            using(var h=System.Security.Cryptography.SHA256.Create()){
+                if(stream==null||BitConverter.ToString(h.ComputeHash(stream)).Replace("-","").ToLowerInvariant()!=Bundle.Hashes[i])return false;
+                if(install){
+                    string path=Path.Combine(Modules,name);
+                    if(!File.Exists(path)){
+                        stream.Position=0;
+                        using(var f=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None))stream.CopyTo(f);
+                    }
+                    if(Package.Hash(path)!=Bundle.Hashes[i])return false;
+                }
+            }
+        }
+        return true;
+    }
+    readonly string session=Guid.NewGuid().ToString("N");
+    readonly string lease=Path.Combine(Lab.Run,"armed"),drain=Path.Combine(Lab.Run,"drain");
+    readonly string enabled=Path.Combine(Host.Root,"worker.enabled");
+    internal bool Resume {get{return Available&&File.Exists(enabled);}}
+    Mutex owner;
+    Process worker;
+    int faults;
+    string last="";
+    readonly Stopwatch age=new Stopwatch();
+    internal void Start(bool resume){
+        if(!Available||Running||Stopping)return;
+        if(File.Exists(Path.Combine(Lab.Control,"stop-notices")))throw new InvalidOperationException("工位已停用");
+        bool first;
+        // Old and new managers both gate on creation of this named object.
+        // The handle may be disposed on the continuation after draining.
+#if QA28
+        owner=new Mutex(false,@"Local\PolarisQA-"+Host.Suffix,out first);
+#else
+        owner=new Mutex(false,@"Local\PolarisLab16",out first);
+#endif
+        if(!first){owner.Dispose();owner=null;throw new InvalidOperationException("已有旧版值班窗口，未接管");}
+        Running=true;
+        try{
+            if(File.Exists(Pending)){
+                if(resume)throw new InvalidOperationException("上次发送中断，须先核对回执再手动恢复");
+                File.Delete(Pending);
+            }
+            if(!Resources(true))throw new InvalidDataException("读取器校验失败");
+            if(File.Exists(drain))File.Delete(drain);
+            File.WriteAllText(lease,session);
+            File.WriteAllText(enabled,"enabled");
+#if !QA28
+            SetThreadExecutionState(0x80000003);
+#endif
+            faults=0;Launch();
+        }catch{Stop(true);throw;}
+    }
+    internal static string Pending {get{return Path.Combine(Host.Root,"delivery.pending");}}
+    void Launch(){
+        last="";
+        Status="启动中";Detail="正在核对企微窗口，F10 可紧急停止。";
+        worker=Lab.Launch(System.Windows.Forms.Application.ExecutablePath,"integration "+Lab.ProcessId+" "+Lab.Tick());
+        age.Restart();
+    }
+    void Release(){
+        if(owner==null)return;
+        if(worker!=null){worker.Dispose();worker=null;}
+        Running=false;
+#if !QA28
+        SetThreadExecutionState(0x80000000);
+#endif
+        try{
+            if(File.Exists(lease)&&File.ReadAllText(lease)==session)File.Delete(lease);
+            if(File.Exists(drain)&&File.ReadAllText(drain)==session)File.Delete(drain);
+        }finally{owner.Dispose();owner=null;}
+    }
+    internal void Stop(bool disable){
+        if(disable&&File.Exists(enabled))File.Delete(enabled);
+        if(!Running)return;
+        try{
+            if(File.Exists(lease))File.Delete(lease);
+            if(worker!=null&&!worker.HasExited&&!worker.WaitForExit(650)){worker.Kill();worker.WaitForExit(2000);}
+            Status="已停止";Detail="不会继续发信。如有未确认记录，请先核对。";
+        }finally{Release();}
+    }
+    internal async Task<bool> Drain(bool disable){
+        if(disable&&File.Exists(enabled))File.Delete(enabled);
+        if(!Running)return disable||!File.Exists(Pending);
+        if(Stopping)return false;
+        Stopping=true;
+        try{
+            Status="等待空闲";Detail="等待本次操作和回读结束，期间不领取下一条。";
+            File.WriteAllText(drain,session);
+            var watch=Stopwatch.StartNew();
+            while(Running&&!worker.HasExited&&watch.Elapsed.TotalSeconds<60)await Task.Delay(180);
+            if(!Running)return false;
+            if(!worker.HasExited){
+                if(File.Exists(drain)&&File.ReadAllText(drain)==session)File.Delete(drain);
+                Detail="未等到安全退出，取消切换。";return false;
+            }
+            var p=Lab.Get<Progress16>(Path.Combine(Lab.Run,"progress.json"));
+            bool ok=CanSwitch(worker.ExitCode==0&&p!=null&&p.pid==worker.Id&&p.phase=="drained",File.Exists(Pending));
+            Release();Status="已停止";
+            if(!ok){Stop(true);Detail="回读结果不明，未切换版本。请核对并手动恢复。";}
+            else Detail="已完成本次操作。";
+            return ok;
+        }finally{Stopping=false;}
+    }
+    internal void Pulse(){
+        if(!Running||Stopping)return;
+        if(File.Exists(Path.Combine(Lab.Control,"stop-notices"))){Stop(true);return;}
+        var p=Lab.Get<Progress16>(Path.Combine(Lab.Run,"progress.json"));
+        if(p!=null&&p.pid==worker.Id&&p.at!=last){
+            last=p.at;age.Restart();
+            Status=p.phase=="standby"?"等待企微":"运行中";
+            Detail=p.hint;
+        }
+        if(worker.HasExited||age.Elapsed.TotalSeconds>55){
+            bool stopped=worker.HasExited&&worker.ExitCode==0;
+            if(!worker.HasExited){worker.Kill();worker.WaitForExit(2500);}
+            if(stopped||!worker.HasExited||!Retry(++faults,File.Exists(Pending))){
+                Stop(true);Detail="执行异常或有未确认发送，已暂停，请核对通知记录。";return;
+            }
+            worker.Dispose();worker=null;
+            new Slots(Host.Root).Log("恢复执行器 "+faults);Launch();
+        }
+        Lab.Put("health.json",new{v=Build.Number,at=Lab.Now,session,armed=true,mode="integration",
+            phase="running",pid=Lab.ProcessId,worker=worker.Id,restarts=faults});
+    }
+    public void Dispose(){Stop(false);}
+#else
+    internal bool Resume {get{return false;}}
+    internal void Start(bool resume){throw new InvalidOperationException("演练版禁止接管企微");}
+    internal void Stop(bool disable){}
+    internal Task<bool> Drain(bool disable){return Task.FromResult(true);}
+    internal void Pulse(){}
+    public void Dispose(){}
+#endif
+}

@@ -55,6 +55,10 @@ static class PurchaseData {
 
 // Only the signed-in user's web permissions are used. No station secrets or persistent login.
 sealed class PurchaseApi {
+#if PREVIEW
+    internal Row Login(string name,string password){throw new UnauthorizedAccessException();}
+    internal Row Call(object body=null){throw new UnauthorizedAccessException();}
+#else
     const string Origin="https://ai.513sjbz.com";
     static PurchaseApi(){
         // Framework 4.x launchers can otherwise inherit the legacy TLS default.
@@ -105,4 +109,5 @@ sealed class PurchaseApi {
             }
         }
     }
+#endif
 }

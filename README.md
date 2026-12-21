@@ -1,5 +1,9 @@
 # 北极星桌面智能体
 
+**[统一客户端 v0.28.0 开发与运行手册](docs/desktop28.md)**
+
+在 Windows 上执行 `python -B desktop/app/build.py`，生成北极星和独立测试版。完整验证用 `python -B desktop/app/verify.py`。推送 master 只同步源码。B 现有试点程序保持独立，迁移与版本发布需按手册另行执行。
+
 **当前试点 [通知中心 v0.25.1 · 自动识别客户群](docs/lab251.md)**　[网站通知中心](https://ai.513sjbz.com/admin/polaris#purchase)和桌面端共用「群聊监控」。原三个测试群和通知中心保留原用途，其余已确认群聊自动进入客户群值班范围，私聊不打开。每晚按[值班管理](docs/lab241.md)执行，进货范围不变。
 
 **[北极星知识库 v0.21.1](docs/lab21.md)**　登录[网站后台 → 桌面智能体 → 知识库](https://ai.513sjbz.com/admin/polaris#knowledge)统一维护。A 的快捷方式打开同一页面。B 继续同步通过审核的知识库，当前进货版本不会向客户发送回答。

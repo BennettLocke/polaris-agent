@@ -149,6 +149,9 @@ sealed partial class Observer {
             var editor=FocusedControl();
             using(var b=bound.Paint(3))Require(Same(b),"changed");
             if(!CurrentSource(v)||!ledger.Take(active,v.ticket))return false;
+#if UNIFIED
+            File.WriteAllText(Service28.Pending,"reserved");
+#endif
             typed=true;Audit(v,"reserved");
 #if LAB22
             if(v.reply.Contains("\n"))await PasteNotice(editor,v.reply);
@@ -184,6 +187,9 @@ sealed partial class Observer {
                     var check=await Call('V',active,0,b);
                     if(check.state=="received"&&check.group==active&&check.ticket==v.ticket){
                         ledger.Cool();Audit(v,"confirmed");
+#if UNIFIED
+                        File.Delete(Service28.Pending);
+#endif
                         Update("sent","已自动发送，本群右侧气泡已核对");return true;
                     }
                     Require(check.state=="busy"||check.state=="missing","V-"+check.state);

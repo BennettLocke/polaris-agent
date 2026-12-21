@@ -93,7 +93,11 @@ sealed partial class PurchaseDesk:Form {
         L(head,"通知中心",21,3,144,42,17,true).ForeColor=Color.White;
         L(head,"进货限测试群   /   新群自动纳入值班",158,9,388,32,10).ForeColor=Color.FromArgb(143,222,213);
         line=L(head,"",23,41,631,29,10);line.ForeColor=Color.White;
+#if PREVIEW
+        L(head,"本机演练",683,21,120,35,10,true).ForeColor=Color.White;
+#else
         B(head,"网站后台 ↗",686,21,118,delegate{try{Process.Start("https://ai.513sjbz.com/admin/polaris#purchase");}catch{Tell("请用浏览器打开网站后台。",true);}});
+#endif
         login=B(head,"登录网站账号",815,21,139,SignIn,true);
         work.Bounds=new Rectangle(20,86,938,537);Controls.Add(work);
         L(work,"供应商",3,4,66,38,10,true);Box(work,vendors,74,10,188);
@@ -146,7 +150,9 @@ sealed partial class PurchaseDesk:Form {
         BuildCenter();
         BuildTools();BuildDuty();Build25();
         tip=L(this,"",22,626,IsB?772:934,34,9.5f);
+#if !UNIFIED
         if(IsB)B(this,"启动 B 进货",815,625,139,OpenWorker);
+#endif
         vendors.SelectedIndexChanged+=ChangedVendor;
         items.ItemCheck+=Checking;
         jobs.SelectedIndexChanged+=delegate{Gates();};
@@ -198,7 +204,11 @@ sealed partial class PurchaseDesk:Form {
         replay.Enabled=false;
     }
     void Gates(){
+#if PREVIEW
+        login.Text="离线测试版";login.Enabled=false;
+#else
         login.Enabled=!busy;
+#endif
         replay.Text=online?"确认回放到群":"离线预览中";
         refresh.Enabled=online;
         pause.Enabled=online&&!TrialActive;
@@ -969,6 +979,14 @@ sealed partial class PurchaseDesk:Form {
             Tell("已保存核对结果，不会重发。");
         });
     }
+#if UNIFIED
+    internal bool Editing {get{return busy||dirty||centerDirty||dutyDirty||changed25;}}
+    internal string Connection {get{return line.Text;}}
+    internal int PageCount {get{return tabs.TabCount;}}
+    internal bool SafeExample {get{return !online&&!replay.Enabled&&!save.Enabled&&!pause.Enabled;}}
+    internal void Visit(int page){tabs.SelectedIndex=page;}
+    internal void DisposeDesk(){tick.Dispose();api=null;Dispose();}
+#else
     internal void OpenWorker(){
         string exe=Path.Combine(Lab,"Notice22.exe");
         if(!IsB||!File.Exists(exe)){Tell("仅能在已安装进货模块的 B 工位启动。",true);return;}
@@ -980,4 +998,5 @@ sealed partial class PurchaseDesk:Form {
             Tell("请切回企微前台。B 的进货通知独立运行，F10 可停止。");
         }catch{Tell("未能启动 B 的常驻程序，请检查安装目录。",true);}
     }
+#endif
 }

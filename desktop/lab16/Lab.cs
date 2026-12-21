@@ -14,7 +14,11 @@ static class Lab {
 #else
     public const string Version="0.19.0";
 #endif
+#if QA28
+    public static readonly string Root=Path.Combine(Host.Root,"station");
+#else
     public static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),@"Polaris-B\Lab19");
+#endif
 #elif LAB18
     public const string Version="0.18.0";
     public static readonly string Root=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),@"Polaris-B\Lab18");
