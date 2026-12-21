@@ -141,6 +141,8 @@ def init(db):
        item INTEGER PRIMARY KEY, created INTEGER NOT NULL, mode TEXT NOT NULL,
        detail TEXT NOT NULL, job TEXT UNIQUE, reason TEXT NOT NULL, mark TEXT NOT NULL DEFAULT '未核对',
        marked INTEGER, reviewer INTEGER)""")
+    # Keep the existing UNIQUE job invariant. Secondary lines point at the same job here.
+    db.execute("CREATE TABLE IF NOT EXISTS joined29(item INTEGER PRIMARY KEY, job TEXT NOT NULL)")
     db.execute("CREATE INDEX IF NOT EXISTS run_time ON parallel_run(created)")
     db.execute("""CREATE TABLE IF NOT EXISTS templates22(
        revision INTEGER PRIMARY KEY, target INTEGER, created INTEGER, actor INTEGER, body TEXT)""")
@@ -307,6 +309,13 @@ def make(db, row, vs, seq, mode):
 
 
 def verify(db, job, transaction):
+    if job.get("batch29"):
+        keys=job.get("receipt_ids",[job["receipt_id"]])
+        rows={r["id"]:r for r in read(transaction,ids=keys)}
+        check(set(rows)==set(keys) and len(rows)==len(keys),"合并进货有明细已撤销")
+        current=merge(db,[rows[i] for i in keys],p.suppliers(transaction),int(job["ref"]))
+        check(current=={k:v for k,v in job.items() if k!="id"},"合并进货明细已改变")
+        return
     rows = read(transaction, ids=[job["receipt_id"]])
     check(len(rows) == 1, "进货已撤销或明细不存在")
     current = make(db, rows[0], p.suppliers(transaction), int(job["ref"]), job["origin"])
@@ -372,9 +381,22 @@ def replay(db, b, rows, vs, user):
     return dict(count=len(keys))
 
 
+def merge(db, rows, vs, seq):
+    jobs=[make(db,r,vs,seq,"自动") for r in rows]
+    head=dict(jobs[0],batch29=True)
+    if len(rows)==1:return head
+    check(all(j["vendor"]==head["vendor"] and j["room"]==head["room"] for j in jobs))
+    card=dict(head,items=[j["items"][0] for j in jobs],more=[j["receipt"] for j in jobs[1:]],
+              stamp=p.digest(rows),receipt_ids=[r["id"] for r in rows])
+    card["text"]=render(card)
+    return card
+
+
 def observe(db, rows, vs):
     routes = profiles(db)
-    batch = p.secrets.token_hex(8)
+    groups={}
+    batches={}
+    capable=p.cfg(db,"device",{}).get("cards29") is True
     for row in rows:
         # A missing route must stay held even when the ERP row is edited later.
         code="item-"+str(row["id"])
@@ -404,14 +426,41 @@ def observe(db, rows, vs):
             reason = str(e)
         if not job and mode=="自动" and not row.get("issue") and row["vendor"] in vs and p.clock()-row["ts"]<1800:
             p.center.register(db,"item-"+str(row["id"]),"商品资料异常",row)
-        insert(db, row, job, mode, 0, batch, reason)
+        if not job or not capable:
+            insert(db,row,job,mode,0,p.secrets.token_hex(8),reason)
+            continue
+        # One scan, one source and a tight confirmation window. No rolling merge with existing jobs.
+        bucket=next((k for k in batches if k[0]==row["origin"] and abs(row["ts"]-k[1])<=5),None)
+        if bucket is None:
+            bucket=(row["origin"],row["ts"])
+            batches[bucket]=p.secrets.token_hex(8)
+        key=(batches[bucket],row["vendor"],job["room"],row["warehouse"])
+        groups.setdefault(key,[]).append(row)
+    for (batch,*_),lines in groups.items():
+        lines.sort(key=lambda r:(r["ts"],r["id"]))
+        pos=0
+        while pos<len(lines):
+            seq=p.cfg(db,"seq",2200)+1
+            for n in range(min(4,len(lines)-pos),0,-1):
+                chunk=lines[pos:pos+n]
+                try:
+                    card=merge(db,chunk,vs,seq)
+                    break
+                except ValueError:
+                    if n==1:raise
+            insert(db,chunk[0],card,"自动",0,batch)
+            key=db.execute("SELECT job FROM parallel_run WHERE item=?",(chunk[0]["id"],)).fetchone()[0]
+            for extra in chunk[1:]:
+                insert(db,extra,None,"自动",0,batch)
+                db.execute("INSERT INTO joined29 VALUES(?,?)",(extra["id"],key))
+            pos+=n
 
 
 def day(db, date):
     start = int(datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=TZ).timestamp())
     rows = []
     query = """SELECT r.*,j.state,j.data,j.updated,j.reason jreason,j.grant_at
-        FROM parallel_run r LEFT JOIN jobs j ON j.id=r.job
+        FROM parallel_run r LEFT JOIN jobs j ON j.id=COALESCE(r.job,(SELECT job FROM joined29 WHERE item=r.item))
         WHERE r.created>=? AND r.created<? ORDER BY r.created DESC,r.item DESC"""
     for x in db.execute(query, (start, start + 86400)):
         detail = json.loads(x["detail"])

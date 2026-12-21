@@ -284,7 +284,7 @@ class ReplyRooms(Live):
             return {"state": "title"}
         px = frame.pixels
         text = offer[2]
-        state, entry, _ = composer(px, geo, self.ocr, "")
+        state, entry, _ = composer(px, geo, self.ocr, "",notice_draft=op=="D" and text.count("\n")==3)
         lines = text.split("\n")
         width = max(sum(10 if ch.isdigit() else 17 for ch in line) for line in lines)
         if entry is None or entry.width < width + 35 or (len(lines)>1 and entry.bottom-entry.top<100):

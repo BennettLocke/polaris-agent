@@ -99,6 +99,8 @@ def duty_text(task):
 
 
 def render(task):
+    if "more" in task:
+        return combined(task)
     if "duty" in task:
         return duty_text(task)
     if task.get("kind") in ("群定位","异常提醒"):
@@ -237,6 +239,31 @@ def notification(task):
     msg = "进货测试" + task["ref"] + "单" + sku + body + "请勿备货"
     check(len(msg) <= 39, "通知超过 39 字，请缩短模板或转人工")
     return msg
+
+
+def combined(task):
+    """Keep one four-line card. The three list positions refer to the same ERP line."""
+    extra=task["more"]
+    check(type(extra) is list and 1<=len(extra)<=3 and len(task["items"])==len(extra)+1)
+    check(task["kind"]=="进货" and type(task["room"]) is int and task["room"] in (1,2,3))
+    check(not any(k in task for k in ("event","alert","duty","trial","manual","original")))
+    lead=task["receipt"]
+    check(lead["template"].startswith(DEFAULT_TEMPLATE))
+    fields=[]
+    for item,r in zip(task["items"],[lead,*extra],strict=True):
+        check(all(r[k]==lead[k] for k in ("warehouse","vendor","template","note","arrival")))
+        single={k:v for k,v in task.items() if k!="more"}
+        single.update(items=[item],receipt=r)
+        fields.append(render(single).split("\n"))
+    titles,colors,amounts=([x[i].split("：",1)[1] for x in fields] for i in range(3))
+    check(not any("、" in x for x in titles+colors))
+    check(len(set(zip(titles,colors)))==len(fields),"同名同色明细单独发")
+    same=len(set(titles))==1
+    amounts=[c+a for c,a in zip(colors,amounts)] if same else amounts
+    rows=["商品："+(titles[0] if same else "、".join(titles)),"颜色："+"、".join(colors),
+          "进货："+"、".join(amounts),fields[0][3]]
+    check(all(len(x)<=32 for x in rows) and len("\n".join(rows))<=100,"合并行过长")
+    return "\n".join(rows)
 
 
 def internal(task):

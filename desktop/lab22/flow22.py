@@ -65,6 +65,7 @@ class Outbox:
             data = {"op": action}
             if action=="poll":
                 data.update(desk="unknown",current=0)
+                if getattr(self,"cards29",False):data["cards29"]=True
                 try:
                     path=self.folder/"progress.json"
                     if time.time()-path.stat().st_mtime<40:
@@ -97,6 +98,7 @@ class Outbox:
                 if batch and self.call("scan25",batch).get("ok"):
                     self.report.ack(batch)
                 reply = self.call("poll")
+                self.cards29=reply.get("cards29") is True
                 self.schedule=dict(reply.get("duty",{}),read=time.monotonic())
                 job = reply.get("job")
                 self.next = (time.monotonic(), validate(job)) if job else None
@@ -442,7 +444,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             return {"state":"scope"}
         key=(g,dest)
         if op=="S":
-            self.search_state={}
+            self.search_state={"owned":self.search_state.get("owned","")}
         if op=="Q" and self.search_state.get("route")!=key:
             return {"state":"anchor"}
         answer=inspect(frame,self.ocr,op,3,self.search_state,panel,navigation)
@@ -456,6 +458,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             f.cool[dest]=time.monotonic()+100
         if op=="F" and answer["state"]=="search_focus":
             self.search_state["route"]=key
+            self.search_state["owned"]=navigation[3] if len(navigation)==4 else TARGETS[dest-1]
         if op=="Q" and answer["state"] in ("no_match","multiple","name_count","structure","no_section","incomplete","query"):
             # Report failures before touching the conversation or its composer.
             current=self.outbox.current()

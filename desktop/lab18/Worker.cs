@@ -10,7 +10,7 @@ using System.Windows.Forms;
 
 sealed partial class Observer : StationDesktop {
 #if LAB22
-    const string Manager="Lab19.exe",Module="flow22.py",ModeLabel="通知中心 0.25.1 · 值班按网站规则执行";
+    const string Manager="Lab19.exe",Module="flow22.py",ModeLabel="北极星 0.29 · 值班按网站规则执行";
 #elif LAB21
     const string Manager="Lab19.exe",Module="flow21.py",ModeLabel="云知识库 0.21.1 · 三群自动回复";
 #elif LAB19
@@ -355,9 +355,36 @@ sealed partial class Observer : StationDesktop {
         Update("standby",ok?"空闲恢复企微，准备重新核对":"等待 Windows 允许企微返回前台",ok?"restoring":"background");
     }
 #endif
+#if LAB22 && !UNIFIED
+    // Last legacy release can open only the pinned, staged desktop application.
+    sealed class Upgrade29 {
+        public int pid;
+        public long until;
+        public string phase,session,sha;
+    }
+    void OpenDesktop29(){
+        try{
+            var go=Lab.Get<Upgrade29>(Path.Combine(Lab.Control,"handoff29.json"));
+            long now=(long)(DateTime.UtcNow-new DateTime(1970,1,1)).TotalSeconds;
+            if(!Lab.Site||go==null||go.pid!=parent.Id||go.session!=session||go.phase!="prepare"||
+                go.until<=now||go.until>now+1200||!String.Equals(parent.MainModule.FileName,
+                Path.Combine(Lab.Root,"Notice22.exe"),StringComparison.OrdinalIgnoreCase))return;
+            string target=Path.Combine(Path.GetDirectoryName(Lab.Root),@"Desktop\北极星.exe");
+            var info=FileVersionInfo.GetVersionInfo(target);
+            if(info.ProductName!="Polaris-stable"||info.ProductVersion!="0.29.1"||Lab.Digest(target)!=go.sha)return;
+            Safe();
+            using(var child=Lab.Launch(target,"--tray")){
+                Lab.Log("recovery29",new{at=Lab.Now,action="migration-start",pid=child.Id});
+            }
+        }catch(Exception ex){Lab.Log("recovery29",new{at=Lab.Now,action="migration-"+ex.GetType().Name});}
+    }
+#endif
     async Task Run(){
         try{
             Update("ready","准备三群档案");Launch();
+#if LAB22 && !UNIFIED
+            OpenDesktop29();
+#endif
             while(true){
                 bool recover=false;
                 try{

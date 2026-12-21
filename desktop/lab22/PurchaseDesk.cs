@@ -84,7 +84,7 @@ sealed partial class PurchaseDesk:Form {
     internal PurchaseDesk(Action block=null) {
         blockReader=block;
         SuspendLayout();
-        Text="北极星  ·  通知中心    v0.25.1";Font=new Font("Microsoft YaHei UI",10);BackColor=Bg;ForeColor=Ink;
+        Text="北极星  ·  通知中心";Font=new Font("Microsoft YaHei UI",10);BackColor=Bg;ForeColor=Ink;
         AutoScaleDimensions=new SizeF(96,96);AutoScaleMode=AutoScaleMode.Dpi;
         StartPosition=FormStartPosition.CenterScreen;FormBorderStyle=FormBorderStyle.FixedSingle;MaximizeBox=false;
         AutoScroll=true;

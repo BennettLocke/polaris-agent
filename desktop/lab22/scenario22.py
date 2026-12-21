@@ -120,6 +120,22 @@ def run(root):
     assert app.action(base.painted(f, task["text"], True), 2, "V")["state"] == "received"
     assert q.count == 4
     center_test(app,base,q)
+    # Isolated twin-colour delivery exercises the denser four-line editor.
+    pair=MockQueue()
+    duo=PurchaseRooms(base.w.LocalTextRecognizer(),root/"paired",base.Stock(),slot,channel=pair)
+    red=dict(task["receipt"],title="茶礼半斤",color="红色")
+    merged=dict(task,receipt=red,more=[dict(red,color="黄色")],
+                items=[["SJ1121","20","套"],["SJ1122","20","套"]])
+    merged["text"]=render(merged)
+    pair.job=merged
+    for _ in range(6):
+        gate,out=duo.sample(f,2)
+        if duo.commit(out).get("ticket"):break
+    assert duo.action(f,2,"E")["state"]=="blank"
+    assert duo.action(base.painted(f,merged["text"].replace("黄色1件","黄色2件")),2,"D")["state"]!="ready"
+    assert duo.action(base.painted(f,merged["text"]),2,"D")["state"]=="ready"
+    assert duo.action(base.painted(f,merged["text"],True),2,"V")["state"]=="received"
+    assert pair.count==1
     count=q.count-1
     duty_replay(app,base,q,sample)
     discovery_replay(app,base,q,sample)
@@ -296,7 +312,16 @@ def center_test(app,base,q):
     from PIL import Image,ImageDraw,ImageFont
     import numpy as np
     from contract22 import CENTER
-    from inspect02 import search_result
+    from inspect02 import search_result,search_bar,recover_search,Box
+    field=Box(108,22,258,54)
+    px=np.full((64,312,3),255,np.uint8)
+    assert recover_search(px,app.ocr,field)=="blank" and not search_bar(px,field)
+    px[33:45,114:207]=80
+    px[38,270:285]=px[31:46,277]=65
+    for i in range(8):px[34+i,233+i]=px[34+i,240-i]=100
+    assert search_bar(px,field) and recover_search(px,app.ocr,field)=="fixed"
+    px[26:50,265:289]=255
+    assert not search_bar(px,field)
     f=base.frame(2)
     im=Image.fromarray(f.pixels[:,:,::-1].copy())
     d=ImageDraw.Draw(im)

@@ -53,10 +53,11 @@ sealed partial class Observer {
             if(panel!=null)popup=Overlay(panel);
             var answer=await Call(op,active,dest,b,false,panel);
             CheckNow();
-            Require(answer.state==state,op+"-"+answer.state);
+            Require(answer.state==state||(op=='S'&&answer.state=="clear_fixed"),op+"-"+answer.state);
             Require(answer.group==active&&answer.dest==dest&&BoundsOf(answer.title)==head&&
                 BoundsOf(answer.entry)==entry,"identity");
             var box=BoundsOf(answer.guard);
+            if(answer.state=="clear_fixed")box=Rectangle.FromLTRB(answer.x-9,answer.y-9,answer.x+9,answer.y+9);
             using(var fresh=op=='Q'?new Bitmap(390,405):null)
             using(var now=bound.Paint(3)){
                 Require(Same(now),"changed");
@@ -130,9 +131,18 @@ sealed partial class Observer {
         try{
             Update("search",dest==250?"核对群聊分类，不打开私聊":"按完整群名搜索 "+GroupName(dest));
             var box=await SearchStep(dest,'S',"search_box");
-            Press(new Point(box.x,box.y),BoundsOf(box.guard),IntPtr.Zero);
+            if(box.state=="clear_fixed"){
+                var zone=BoundsOf(box.guard);
+                Require(box.y==38&&box.x==zone.Right-21&&box.x>=183&&box.x<chat.Left-50,"clear-position");
+                Press(new Point(box.x,box.y),zone,IntPtr.Zero);
+                await Task.Delay(660);
+                // F proves the search field is empty even when clearing kept the focus.
+                using(var fresh=bound.Paint(3))Require(Same(fresh),"changed");
+                Press(new Point(134,38),zone,IntPtr.Zero);
+            }else Press(new Point(box.x,box.y),BoundsOf(box.guard),IntPtr.Zero);
             await Task.Delay(650);
             await SearchStep(dest,'F',"search_focus");
+            if(box.state=="clear_fixed")Lab.Log("recovery29",new{at=Lab.Now,action="search-cleared",active,dest});
             var focus=FocusedControl();
             foreach(char ch in query){
                 CheckNow();
@@ -142,6 +152,7 @@ sealed partial class Observer {
             }
             await Task.Delay(1750);
             Frame hit;
+            popup=IntPtr.Zero;
             try{
                 hit=await SearchStep(dest,'Q',"result");
             }catch(InvalidOperationException err){
@@ -169,7 +180,7 @@ sealed partial class Observer {
             Update("switch","核对搜索结果标题 "+GroupName(dest));
         }catch(InvalidOperationException e){
             why=e.Message.Length<=35?e.Message:"search";
-            nextSearch=Now+18000;
+            nextSearch=Now+(why=="S-search"||why=="F-query_busy"?4500:12000);
             Update("defer","搜索未确认，请检查群名或搜索框。没有发送。",why);
         }finally{
             Lab.Log("search23",new{at=Lab.Now,active,dest,why,matches,chosen});

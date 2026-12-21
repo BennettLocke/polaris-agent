@@ -85,6 +85,58 @@ sealed partial class Observer {
         Require(guard.Pasted(before,when,Lab.Tick(),position,Cursor.Position,Now),"paste-input");
         CheckNow();
     }
+    string cleaned="";
+    async Task EditChord(IntPtr editor,ushort key,bool ctrl){
+        CheckNow();
+        var start=Cursor.Position;
+        uint tick=Lab.Tick(),when=unchecked((uint)Environment.TickCount);
+        var keys=ctrl?new[]{new Stroke(17,false,when),new Stroke(key,false,when),new Stroke(key,true,when),new Stroke(17,true,when)}
+                     :new[]{new Stroke(key,false,when),new Stroke(key,true,when)};
+        Require(editor==FocusedControl()&&GetAsyncKeyState(key)>=0&&tick==Lab.Tick()&&Front()&&tick!=when,"clean-focus");
+        Require(SendInput((uint)keys.Length,keys,Marshal.SizeOf(typeof(Stroke)))==keys.Length,"clean-input");
+        await Task.Delay(280);
+        Require(editor==FocusedControl()&&Front()&&guard.Pasted(tick,when,Lab.Tick(),start,Cursor.Position,Now),"clean-guard");
+        CheckNow();
+    }
+    async Task CleanNotice(Frame v){
+        if(v.group<1||v.group>4||!PurchaseFormat.Valid(v.reply)||!v.reply.Contains("\n")||
+            (v.group==4)!=PurchaseFormat.Internal(v.reply)||!System.Text.RegularExpressions.Regex.IsMatch(v.ticket??"","^[a-f0-9]{32}$")||
+            !ledger.Used(v.group,v.ticket)||cleaned==v.ticket)return;
+        CheckObserver();CheckNow();
+        Lab.Log("recovery29",new{at=Lab.Now,action="draft-check",g=v.group});
+        using(var b=bound.Paint(3)){
+            ChatSame(b);
+        }
+        Press(new System.Drawing.Point(entry.Left+28,entry.Top+16),entry,IntPtr.Zero);
+        await Task.Delay(300);CheckNow();
+        var editor=FocusedControl();
+        Require(editor==bound.Handle&&ControlClass(editor)=="WeWorkWindow","clean-window");
+        using(var b=bound.Paint(3))ChatSame(b);
+        await EditChord(editor,65,true);
+        uint before=GetClipboardSequenceNumber();
+        await EditChord(editor,67,true);
+        uint copied=GetClipboardSequenceNumber();
+        Require(copied!=0&&copied!=before,"clean-copy");
+        try{
+            if(!Clipboard.ContainsText()||Clipboard.ContainsFileDropList()||Clipboard.ContainsImage()||
+               Clipboard.GetText().Replace("\r\n","\n")!=v.reply){
+                cleaned=v.ticket;
+                Lab.Log("recovery29",new{at=Lab.Now,action="draft-mismatch",g=v.group});
+                return;
+            }
+            using(var b=bound.Paint(3))ChatSame(b);
+            CheckObserver();CheckNow();
+            Require(GetClipboardSequenceNumber()==copied,"clean-changed");
+            await EditChord(editor,46,false);
+            cleaned=v.ticket;
+            Lab.Log("recovery29",new{at=Lab.Now,action="draft-cleared",g=v.group,id=v.ticket.Substring(0,12)});
+#if UNIFIED
+            // No click was attempted. Keep the permanent per-task ledger.
+            if(System.IO.File.Exists(Service28.Pending))System.IO.File.Delete(Service28.Pending);
+#endif
+            Update("standby","已清除失效通知草稿，等待空输入框复核");
+        }finally{ReleaseNoticeText(copied);}
+    }
     // Paste a single verified block. Never type CR/LF or simulate the Enter key.
     async Task PasteNotice(IntPtr editor,string text){
         Require(PurchaseFormat.Valid(text)&&text.Contains("\n")&&editor!=IntPtr.Zero,"format");

@@ -4,6 +4,22 @@ using System.Text.RegularExpressions;
 // A four-line ERP notice is one paste. Keep the original single-line manual order format.
 static class PurchaseFormat {
     const string Field=@"[0-9A-Za-z.，。！、：·（）\-\u3400-\u9fff]";
+    const string Unit=@"[0-9]{1,6}(?:\.[0-9]{1,3})?(?:套|个|张|捆|斤|件|只|包|箱|袋|盒|条|本|卷|公斤|千克|克|米|瓶|对)";
+    static bool Combined(string s){
+        string[] row=s.Split('\n');
+        if(row.Length!=4||!Regex.IsMatch(row[0],@"\A商品："+Field+"+$")||
+           !Regex.IsMatch(row[1],@"\A颜色："+Field+"+$")||!row[2].StartsWith("进货：")||
+           !Regex.IsMatch(row[3],@"\A备注：送至"+Field+@"{1,16}（测试[0-9]{4}，请勿备货）\z"))return false;
+        var titles=row[0].Substring(3).Split('、');
+        var colors=row[1].Substring(3).Split('、');
+        var amounts=row[2].Substring(3).Split('、');
+        if(colors.Length<2||colors.Length>4||amounts.Length!=colors.Length||
+           (titles.Length!=1&&titles.Length!=colors.Length)||Array.Exists(titles,String.IsNullOrEmpty))return false;
+        for(int i=0;i<colors.Length;i++){
+            if(colors[i].Length==0||!Regex.IsMatch(amounts[i],@"\A"+(titles.Length==1?Regex.Escape(colors[i]):"")+Unit+@"\z"))return false;
+        }
+        return true;
+    }
     const string Form=@"\A商品："+Field+@"{1,20}\n颜色："+Field+
         @"{1,20}\n进货：[0-9]{1,6}(?:\.[0-9]{1,3})?(?:套|个|张|捆|斤|件|只|包|箱|袋|盒|条|本|卷|公斤|千克|克|米|瓶|对)\n备注：送至"+
         Field+@"{1,16}（测试[0-9]{4}，请勿备货）\z";
@@ -27,7 +43,7 @@ static class PurchaseFormat {
         if(String.IsNullOrEmpty(s)||s.Length>100)return false;
         if(s.IndexOf('\n')>=0){
             foreach(string row in s.Split('\n'))if(row.Length>32)return false;
-            return Regex.IsMatch(s,Form)||Internal(s);
+            return Regex.IsMatch(s,Form)||Combined(s)||Internal(s);
         }
         return s.Length<=39&&Regex.IsMatch(s,@"\A(进货|追加|更正|取消)测试[0-9]{4}单(原[0-9]{4}单)?SJ[0-9]{3,6}"+Field+@"+(请勿备货|仅核对勿备货)\z");
     }

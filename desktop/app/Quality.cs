@@ -30,10 +30,10 @@ static class Quality {
             }
             return 0;
         }
-        if(mode=="bad-start"&&Build.Number=="0.28.1")return 15;
+        if(mode=="bad-start"&&Build.Number=="0.29.1")return 15;
         Host.Ready(run);
-        if(mode=="crash"&&Build.Number=="0.28.1")return 16;
-        if(mode=="manual"&&Build.Number=="0.28.1"){
+        if(mode=="crash"&&Build.Number=="0.29.1")return 16;
+        if(mode=="manual"&&Build.Number=="0.29.1"){
             new Slots(Host.Root).Write(run+".next","base");return 42;
         }
         return 0;
@@ -91,7 +91,7 @@ static class Quality {
             string source=Path.Combine(dir,"dist","preview");
             string json=File.ReadAllText(Path.Combine(source,"latest.json"));
             var p=Package.Parse(json);
-            Assert(p.version=="0.28.1");
+            Assert(p.version=="0.29.1");
             var slots=new Slots(At("checks"));
             var stable=new Slots(Path.Combine(dir,"stable"));
             stable.Write("untouched","yes");
@@ -100,7 +100,7 @@ static class Quality {
             string exe=Path.Combine(source,p.sha+".exe");
             p.Check(exe);
             Deny(()=>Package.Parse(json.Replace("preview","stable")));
-            Deny(()=>Package.Parse(json.Replace("0.28.1","0.28.2")));
+            Deny(()=>Package.Parse(json.Replace("0.29.1","0.29.2")));
             Deny(()=>Package.Parse(json.Replace(p.sha,new string('a',64))));
             Deny(()=>Package.Parse(json.Replace(p.sha,"../outside")));
             Deny(()=>Package.Parse(json.Replace(p.signature,"Zg==")));

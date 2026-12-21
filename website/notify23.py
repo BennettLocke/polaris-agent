@@ -48,8 +48,20 @@ def event_job(job, kind, style, number, at):
     r=job["receipt"]
     from contract22 import notification
     # Use the same pack conversion as the supplier template even for legacy templates.
-    amount=notification(dict(job,receipt=dict(r,template=DEFAULT_TEMPLATE))).split("\n")[2].split("：",1)[1]
-    event=dict(type=kind,vendor=r["vendor"],title=r["title"],color=r["color"],
+    lines=[]
+    for item,rec in zip(job["items"],[r,*job.get("more",[])],strict=True):
+        amount=notification(dict(job,items=[item],receipt=dict(rec,template=DEFAULT_TEMPLATE))).split("\n")[2].split("：",1)[1]
+        lines.append((rec["title"],rec["color"],amount))
+    title,color,amount=lines[0]
+    if len(lines)>1:
+        same=len({x[0] for x in lines})==1
+        desc="、".join(("" if same else t)+c+a for t,c,a in lines)
+        title=title if same else "合并："
+        amount=lines[-1][2]
+        color=desc[:-len(amount)]
+        if len(title+desc)>29 or len(color)>20:
+            title,color,amount="本次进货","共",str(len(lines))+"条"
+    event=dict(type=kind,vendor=r["vendor"],title=title,color=color,
                amount=amount,warehouse=r["warehouse"],source=job["ref"],style=style,
                time=datetime.fromtimestamp(at,TZ).strftime("%H:%M"))
     out=dict(kind="内部通知",origin="内部",room=4,vendor=0,ref=str(number),event=event,
@@ -69,6 +81,27 @@ def append(db, job, batch, order, actor, until, now=None):
     return key
 
 
+def completed(db,parent):
+    # One receipt for the batch, even when limits required multiple supplier cards.
+    return list(db.execute("""SELECT * FROM jobs WHERE batch=? AND json_extract(data,'$.origin')='自动'
+        AND json_extract(data,'$.kind')='进货' ORDER BY rowid""",(parent["batch"],)))
+
+
+def summary(parts,style,number,at):
+    check(parts and all(x["state"] in ("confirmed","verified") for x in parts),"整批通知尚未完成")
+    jobs=[json.loads(x["data"]) for x in parts]
+    out=event_job(jobs[0],"sent",style,number,at)
+    if len(jobs)>1:
+        vendors={j["vendor"] for j in jobs}
+        stores={j["receipt"]["warehouse"] for j in jobs}
+        e=out["event"]
+        if len(vendors)>1:e["vendor"]="共"+str(len(vendors))+"家"
+        if len(stores)>1:e["warehouse"]="共"+str(len(stores))+"个仓库"
+        e.update(title="共"+str(sum(len(j["items"]) for j in jobs))+"项",color="，厂家通知",amount=str(len(jobs))+"条")
+        out["text"]=render(out)
+    return out
+
+
 def emit(db, parent, kind):
     job=json.loads(parent["data"])
     if "receipt" not in job or job["kind"]!="进货" or job["room"] not in (1,2,3):
@@ -78,11 +111,17 @@ def emit(db, parent, kind):
     cfg=config(db)
     if not cfg.get(kind if kind in ("posted","sent") else "issue"):
         return
+    parts=None
+    if kind=="sent" and job.get("origin")=="自动" and job.get("batch29"):
+        parts=completed(db,parent)
+        if not parts or any(x["state"] not in ("confirmed","verified") for x in parts):return
+        parent=parts[0]
     if db.execute("SELECT 1 FROM notice23 WHERE parent=? AND event=?",(parent["id"],kind)).fetchone():
         return
     now=p.clock()
     try:
-        child=event_job(job,kind,cfg["style"],p.cfg(db,"seq",2200)+1,now)
+        args=(cfg["style"],p.cfg(db,"seq",2200)+1,now)
+        child=summary(parts,*args) if parts else event_job(job,kind,*args)
         key=append(db,child,parent["batch"],parent["ord"],0,
             parent["until"] if job.get("trial") else now+1800,now)
         reason=""
@@ -144,7 +183,9 @@ def verify(db, row, task):
           (kind=="review" and link["state"]=="review") or
           (kind=="failed" and link["state"] in ("expired","unsent")) or
           (kind=="posted" and json.loads(link["data"]).get("origin")=="自动"),"原通知状态已改变")
-    expected=event_job(json.loads(link["data"]),kind,config(db)["style"],int(task["ref"]),row["created"])
+    original=json.loads(link["data"])
+    args=(config(db)["style"],int(task["ref"]),row["created"])
+    expected=summary(completed(db,link),*args) if kind=="sent" and original.get("batch29") else event_job(original,kind,*args)
     check(dict(expected,id=row["id"],config=task["config"])==task,"内部模板已改变")
 
 
@@ -205,6 +246,9 @@ def cases(db,offset=0):
 def job_detail(job):
     r=job.get("receipt",{})
     item=(job.get("items") or [["","",""]])[0]
+    if "more" in job:
+        return dict(id=None,ref=job["ref"],title="合并进货，请逐项核对",vendor=job["vendor"],
+                    qty=str(len(job["items"])),unit="条",color="",warehouse=r["warehouse"],pack=0,demo=False)
     return dict(id=job.get("receipt_id"),ref=job["ref"],title=r.get("title",job["kind"]),
                 vendor=job.get("vendor",0),qty=item[1],unit=item[2],color=r.get("color",""),
                 warehouse=r.get("warehouse",""),pack=r.get("pack",0),demo=bool(job.get("trial")))

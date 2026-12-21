@@ -22,8 +22,8 @@ def main():
         opts = ["-PublicKeyPath",str(pub),"-Vault",str(vault)]
         subprocess.run(cli+["init"]+opts,check=True)
         rev = "d"*40
-        entry = build("preview",root/"base",rev,key=pub,qa=True)
-        new = build("preview",root/"candidate",rev,"0.28.1",pub,True)
+        entry = build("preview",root/"base",rev,"0.29.0",key=pub,qa=True)
+        new = build("preview",root/"candidate",rev,"0.29.1",pub,True)
         subprocess.run(cli+["sign"]+opts+["-Channel","preview","-Exe",str(new),
                        "-Output",str(root/"dist"),"-Commit",rev],check=True)
         source = root/"dist/preview"
@@ -34,7 +34,7 @@ def main():
         bare=root/"qa.git"
         subprocess.run(["git","init","--bare","--quiet",str(bare)],check=True)
         manifest=source/"latest.json"
-        manifest.write_text(json.dumps(dict(package,version="0.28.0")),encoding="utf8")
+        manifest.write_text(json.dumps(dict(package,version="0.29.0")),encoding="utf8")
         upload(str(bare),root/"dist","preview",rev)
         manifest.write_text(json.dumps(package),encoding="utf8")
         upload(str(bare),root/"dist","preview",rev)
@@ -56,7 +56,7 @@ def main():
         def run(*args):
             return subprocess.run([str(entry),*args],env=env,timeout=85,
                                   creationflags=subprocess.CREATE_NO_WINDOW).returncode
-        stable = build("stable",root/"candidate",rev,"0.28.1",pub,True)
+        stable = build("stable",root/"candidate",rev,"0.29.1",pub,True)
         rc=subprocess.run([str(stable),"--service-check"],env=env,timeout=50,
                           creationflags=subprocess.CREATE_NO_WINDOW).returncode
         print((root/"stable/service-report").read_text(),flush=True)
@@ -78,7 +78,7 @@ def main():
         shutil.copyfile(new,data/(sha+".exe"))
         launches=data/"launches"
         pointer=data/"versions.json"
-        old,up="0.28.0","0.28.1"
+        old,up="0.29.0","0.29.1"
         (data/"scenario").write_text("tray")
         assert run()==0 and (data/"tray-ok").read_text()=="yes"
         print("tray OK",flush=True)

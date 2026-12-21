@@ -10,7 +10,7 @@ using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using Timer=System.Windows.Forms.Timer;
 
-sealed class Console28 : Form {
+sealed partial class Console28 : Form {
     static readonly Color Ink=Color.FromArgb(17,46,61),Brand=Color.FromArgb(0,112,104),
         Slate=Color.FromArgb(79,104,117),Paper=Color.FromArgb(241,246,247),Tint=Color.FromArgb(218,241,237);
     readonly PurchaseDesk desk=new PurchaseDesk();
@@ -25,7 +25,7 @@ sealed class Console28 : Form {
     Label current,detail,site,info,history,dry;
     Button task,undo;
     CheckBox startup;
-    bool closing,transition,hotkey;
+    bool closing,transition,hotkey,migrating;
     const string RunKey=@"Software\Microsoft\Windows\CurrentVersion\Run",StartupName="PolarisDesktop28";
     [DllImport("user32.dll")]static extern bool RegisterHotKey(IntPtr h,int id,uint mods,uint key);
     [DllImport("user32.dll")]static extern bool UnregisterHotKey(IntPtr h,int id);
@@ -121,7 +121,7 @@ sealed class Console28 : Form {
     }
     void PaintState(){
         current.Text=service.Status;detail.Text=service.Detail;site.Text=desk.Connection;
-        task.Enabled=service.Available&&!transition&&!service.Stopping;
+        task.Enabled=service.Available&&!transition&&!service.Stopping&&!migrating;
         task.BackColor=task.Enabled?Brand:Paper;
         task.Text=service.Running?"安全停止":service.Available?"启动通知和值班":"未接管企微";
     }
@@ -195,7 +195,7 @@ sealed class Console28 : Form {
         }
     }
     async void Upgrade(bool local,bool back){
-        if(transition||service.Stopping)return;
+        if(transition||service.Stopping||migrating)return;
         if(desk.Editing){info.Text="请先完成当前操作并保存修改。";return;}
         transition=true;
         try{
@@ -251,7 +251,7 @@ sealed class Console28 : Form {
     }
     void BringBack(){Show();WindowState=FormWindowState.Normal;Activate();}
     async void Exit(){
-        if(transition||service.Stopping)return;
+        if(transition||service.Stopping||migrating)return;
         if(desk.Editing){
             BringBack();
             if(!Confirm("有未保存的修改或未完成的操作。退出会放弃本地修改，已提交的请求请稍后核对。仍要退出吗？"))return;
@@ -270,7 +270,7 @@ sealed class Console28 : Form {
         if(!hotkey)throw new InvalidOperationException("F10 被占用，请先关闭旧版值班窗口。");
     }
     async void Toggle(){
-        if(transition||service.Stopping)return;
+        if(transition||service.Stopping||migrating)return;
         try{
             if(service.Running){await service.Drain(true);return;}
             if(!service.Available||!Confirm("已核对旧版已退出、草稿和历史发送结果。按现有网站规则启动真实通知和值班？"))return;
@@ -298,7 +298,10 @@ sealed class Console28 : Form {
             startup.CheckedChanged+=SetBoot;
         }
         if(trayStart)Hide();
-        if(service.Resume){
+#if !PREVIEW && !QA28
+        if(service.Available)StationStart();
+#endif
+        if(service.Resume&&!migrating){
             try{EnsureStopKey();service.Start(true);}
             catch(Exception ex){new Slots(Host.Root).Log(ex is InvalidOperationException?ex.Message:"执行器未恢复，请核实工位环境");}
         }
@@ -306,6 +309,9 @@ sealed class Console28 : Form {
     }
     void Tick(object sender,EventArgs e){
         if(opener.WaitOne(0))BringBack();
+#if !PREVIEW && !QA28
+        if(service.Available)StationTick();
+#endif
         service.Pulse();PaintState();
         if(!service.Running&&hotkey){UnregisterHotKey(Handle,10);hotkey=false;}
     }

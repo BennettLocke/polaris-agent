@@ -96,7 +96,7 @@ sealed class Service28 : IDisposable {
 #if !QA28
             SetThreadExecutionState(0x80000003);
 #endif
-            faults=0;Launch();
+            misses=lastGroup=0;lastSwitch=0;faults=0;live.Restart();logged=-1;lastReading=good=0;degraded=samples=peak=0;Launch();
         }catch{Stop(true);throw;}
     }
     internal static string Pending {get{return Path.Combine(Host.Root,"delivery.pending");}}
@@ -110,6 +110,8 @@ sealed class Service28 : IDisposable {
         if(owner==null)return;
         if(worker!=null){worker.Dispose();worker=null;}
         Running=false;
+        try{Lab.Put("health.json",new{v=Build.Number,at=Lab.Now,session,armed=false,phase="stopped",pid=Lab.ProcessId,worker=0});}
+        catch(IOException){}
 #if !QA28
         SetThreadExecutionState(0x80000000);
 #endif
@@ -150,6 +152,43 @@ sealed class Service28 : IDisposable {
             return ok;
         }finally{Stopping=false;}
     }
+    readonly Stopwatch live=new Stopwatch();
+    long logged=-1,good=0,lastReading=0;
+    int samples=0,degraded=0,peak=0,misses=0,lastGroup=0;
+    string watched="";
+    long lastSwitch;
+    sealed class Link29 { public long at; public string state; }
+    void Monitor(Progress16 p){
+        long seconds=live.ElapsedMilliseconds/1000;
+        bool fresh=p!=null&&p.pid==worker.Id;
+        string phase=fresh?p.phase:"starting",issue=fresh?p.issue:"";
+        var network=Lab.Get<Link29>(Path.Combine(Lab.Run,"purchase22.json"));
+        long now=(long)(DateTime.UtcNow-new DateTime(1970,1,1)).TotalSeconds;
+        string wire=network==null||now-network.at>18?"stale":network.state;
+        int mb=(int)(worker.WorkingSet64/1048576);
+        peak=Math.Max(peak,mb);
+        if(fresh&&p.dry!=lastReading){lastReading=p.dry;good=seconds;}
+        if(fresh&&p.at!=watched){
+            watched=p.at;
+            if(p.target>0&&p.target!=lastGroup){
+                lastGroup=p.target;lastSwitch=seconds;misses=0;
+            }
+            if(phase=="defer"&&!String.IsNullOrEmpty(issue)&&issue!="input")misses++;
+        }
+        bool slow=seconds-good>=75||age.Elapsed.TotalSeconds>40||misses>=2;
+        bool fault=slow||wire=="offline"||wire=="stale"||phase=="recover";
+        int pending=Directory.GetFiles(Lab.Run,"receipt22-*").Length;
+        if(logged<0||seconds-logged>=60){
+            logged=seconds;samples++;if(fault)degraded++;
+            Lab.Log("stability29",new{at=Lab.Now,session,seconds,phase,issue,wire,reads=lastReading,mb,peak,
+                restarts=faults,pending,fault,samples,degraded,misses,secondsSinceSwitch=seconds-lastSwitch});
+        }
+        if(slow)Status="巡检等待中";
+        Lab.Put("health.json",new{v=Build.Number,at=Lab.Now,session,armed=true,mode="integration",
+            version=Path.GetFileName(Modules),phase="running",pid=Lab.ProcessId,worker=worker.Id,restarts=faults,
+            uptime=seconds,age=age.ElapsedMilliseconds/1000,observed=phase,issue,wire,mem=mb,peak,reads=lastReading,
+            secondsSinceRead=seconds-good,secondsSinceSwitch=seconds-lastSwitch,misses,pending,fault,samples,degraded});
+    }
     internal void Pulse(){
         if(!Running||Stopping)return;
         if(File.Exists(Path.Combine(Lab.Control,"stop-notices"))){Stop(true);return;}
@@ -168,8 +207,8 @@ sealed class Service28 : IDisposable {
             worker.Dispose();worker=null;
             new Slots(Host.Root).Log("恢复执行器 "+faults);Launch();
         }
-        Lab.Put("health.json",new{v=Build.Number,at=Lab.Now,session,armed=true,mode="integration",
-            phase="running",pid=Lab.ProcessId,worker=worker.Id,restarts=faults});
+        try{Monitor(p);}
+        catch(IOException){}catch(InvalidOperationException){}catch(System.ComponentModel.Win32Exception){}
     }
     public void Dispose(){Stop(false);}
 #else

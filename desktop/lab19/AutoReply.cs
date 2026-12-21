@@ -133,6 +133,9 @@ sealed partial class Observer {
            ||ledger.Used(active,v.ticket)||ledger.Cooling())return false;
 #endif
         bool typed=false,submitted=false;
+#if LAB22
+        bool revoked=false;
+#endif
         try{
 #if LAB22
             // Retry only the preflight, never a message or a send click.
@@ -200,8 +203,16 @@ sealed partial class Observer {
         catch(InvalidOperationException e){
             preview="";
             Audit(v,submitted?"uncertain":typed?"draft-stop":"defer",e.Message.Length<=32?e.Message:"guard");
+#if LAB22
+            if(!submitted&&typed&&(e.Message=="D-revoked"||e.Message=="D-size"||e.Message=="D-draft")&&v.source==5&&v.reply.Contains("\n")){
+                revoked=true;
+            }
+#endif
             Update("guarded",submitted?"结果待核对，不再发送":typed?"草稿已保留，不再发送":"画面变化，暂缓发送");
         }
+#if LAB22
+        if(revoked)await CleanNotice(v);
+#endif
         await Task.Delay(1400);
         return true;
     }

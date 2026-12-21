@@ -51,7 +51,7 @@ for item in man:item.pop('session',None)
 metrics=measure(root/'run') if full else {}
 print(json.dumps(dict(health=h,progress=p,age=age,groups=read('run/counters.json'),steps=tail('trace',120),
     reads=tail('reads',50),manager=man,metrics=metrics,errors=tail('diagnostics',12),
-    notices=read('run/purchase22.json') if slot=='Lab19' and len(h.get('version') or '')==64 and all(c in '0123456789abcdef' for c in h['version']) and (root/'versions'/h['version']/'flow22.py').is_file() else {},
+    notices=read('run/purchase22.json') if slot=='Lab19' and ((h.get('v') or '').startswith('0.29.') or len(h.get('version') or '')==64 and all(c in '0123456789abcdef' for c in h['version']) and (root/'versions'/h['version']/'flow22.py').is_file()) else {},
     delivery=tail('delivery',200),inputs=tail('input',12),scenarios=read('results/regress.json'),erp=read('results/erp.json')),ensure_ascii=True))
 """
 

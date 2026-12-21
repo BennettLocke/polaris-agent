@@ -15,7 +15,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "desktop/lab19"))
 from policy_source import policy
 
-VERSION = "0.28.0"
+VERSION = "0.29.1"
 SOURCES = [
     "lab19/flow19", "lab19/scenario19", "lab18/flow18", "lab18/scenario18",
     "sendtest/inspect02", "lab17/reader17", "lab21/knowledge21", "lab21/flow21",
@@ -23,7 +23,7 @@ SOURCES = [
     "lab22/scenario22", "lab22/scanner25",
 ]
 COMMON = ["lab22/Purchase" + x for x in ["Api","Format","Desk","Check"]] + [
-    "app/Gitee", "app/Packages", "app/Host", "app/Console", "app/Service",
+    "app/Gitee", "app/Packages", "app/Host", "app/Console", "app/Service", "app/Station29",
 ]
 ENGINE = ["lab22/PurchasePaste", "lab22/NoticeSearch", "lab16/Lab", "lab18/Guard18",
           "sendtest/StationDesktop", "lab18/Worker", "lab19/AutoReply", "wecom/Window", "wecom/Guard"]
@@ -65,7 +65,7 @@ def build(channel, out, revision, number=VERSION, key=HERE / "publisher.xml", qa
     exe = folder / ("北极星.exe" if channel == "stable" else "北极星测试版.exe")
     csc = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     options = [str(csc), "/nologo", "/codepage:65001", "/optimize+", "/target:winexe",
-               "/main:Host", "/define:UNIFIED", "/nowarn:0649", "/out:" + str(exe)]
+               "/main:Host", "/r:Microsoft.CSharp.dll", "/define:UNIFIED", "/nowarn:0649", "/out:" + str(exe)]
     icon=folder/"polaris.ico"
     write_icon(icon,channel=="preview")
     options.append("/win32icon:"+str(icon))

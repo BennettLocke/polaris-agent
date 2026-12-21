@@ -736,6 +736,67 @@ class Purchases(unittest.TestCase):
         self.assertFalse(any(c["retry"] for c in s["center"]["cases"]))
         self.assertTrue(s["paused"])
 
+    def grouped29(self,warehouse="百鑫仓库"):
+        self.setup_pilot()
+        self.assertTrue(self.post("center23",revision=0,sent=True,issue=True,posted=False,style="厂家优先").json["ok"])
+        self.rows=[dict(row,origin="开单补货",code="SJ112"+str(i+1),title="【茶礼】半斤",color=color,qty="20",
+                        warehouse=warehouse if i else "百鑫仓库")
+                   for i,(row,color) in enumerate(zip(self.rows,("红色","黄色")))]
+        self.poll29=lambda:self.b(desk="ready",current=2,cards29=True).json
+        self.assertTrue(self.poll29()["ok"])
+        self.run_scan()
+        self.run_scan()
+        return self.poll29()["job"]
+
+    def test_same_supplier_one_receipt_each_line(self):
+        job=self.grouped29()
+        self.assertEqual(len(self.get()["jobs"]),1)
+        self.assertEqual(job["text"],"商品：茶礼半斤\n颜色：红色、黄色\n进货：红色1件、黄色1件\n备注：送至百鑫（测试2201，请勿备货）")
+        self.assertEqual(self.b().json["reason"],"upgrade")
+        for op in ("take","submit","confirmed","confirmed"):self.assertTrue(self.b(op,job).json["ok"])
+        self.run_scan()
+        self.assertEqual([r["state"] for r in self.post("report").json["rows"]],["confirmed","confirmed"])
+        self.assertEqual(self.post("simulate",ids=[12]).status_code,400)
+        jobs=self.get()["jobs"]
+        self.assertEqual(len(jobs),2)
+        self.assertIn("茶礼半斤红色1件、黄色1件",jobs[0]["data"]["text"])
+        with patch.object(p,"clock",return_value=p.clock()+35):
+            card=self.poll29()["job"]
+            self.assertEqual(card["room"],4)
+            for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,card).json["ok"])
+        self.assertEqual(len(self.get()["jobs"]),2)
+
+    def test_changed_secondary_line_blocks_entire_card(self):
+        job=self.grouped29()
+        self.assertTrue(self.b("take",job).json["ok"])
+        self.rows[-1]["color"]="蓝色"
+        self.assertFalse(self.b("submit",job).json["ok"])
+        self.assertNotIn("通知已发送",str(self.get()["jobs"]))
+        self.assertEqual(self.get()["jobs"][-1]["grant_at"],0)
+
+    def test_multiple_rooms_or_warehouses_complete_together(self):
+        job=self.grouped29("北区仓库")
+        self.assertNotIn("more",job)
+        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,job).json["ok"])
+        self.assertEqual(len(self.get()["jobs"]),2)
+        with patch.object(p,"clock",return_value=p.clock()+35):
+            job2=self.poll29()["job"]
+            for op in ("take","submit","confirmed","confirmed"):self.assertTrue(self.b(op,job2).json["ok"])
+        self.assertEqual(len(self.get()["jobs"]),3)
+        self.assertIn("厂家通知2条",self.get()["jobs"][0]["data"]["text"])
+        with patch.object(p,"clock",return_value=p.clock()+70):
+            self.assertEqual(self.poll29()["job"]["room"],4)
+
+    def test_no_half_written_job_close_to_expiry(self):
+        job=self.grouped29()
+        near=self.rows[0]["ts"]+1797
+        with console.transaction(self.path) as q:
+            q("UPDATE polaris_device SET seen=? WHERE station=?",near,self.sid)
+        with patch.object(p,"clock",return_value=near):
+            self.assertEqual(self.b("take",job).json["reason"],"expired")
+            self.assertEqual(self.get()["jobs"][-1]["state"],"expired")
+            self.assertEqual(self.get()["jobs"][-1]["grant_at"],0)
+
     def test_parallel_scan_once_per_receipt(self):
         self.setup_pilot()
         self.rows.append(dict(self.rows[0], id=10))

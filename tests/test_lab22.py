@@ -111,7 +111,10 @@ def test_only_purchase_worker_pastes_a_validated_multiline_block():
     worker = (root / "lab19/AutoReply.cs").read_text("utf8")
     assert paste.startswith("#if LAB22\n") and paste.count("0x0302") == 1
     assert all(k not in paste for k in ("VK_RETURN", "SendKeys", "keybd_event"))
-    assert paste.count("SendInput(") == 2 and "SendInput(4,chord," in paste
+    assert paste.count("SendInput(") == 3 and "SendInput(4,chord," in paste
+    assert "ledger.Used(v.group,v.ticket)" in paste
+    assert paste.index("await EditChord(editor,65,true)") < paste.index("await EditChord(editor,67,true)") < paste.index('Clipboard.GetText().Replace') < paste.index('await EditChord(editor,46,false)')
+    assert "!submitted&&typed" in worker and 'e.Message=="D-revoked"' in worker
     assert "new[]{17,86,86,17}" in paste and "new uint[]{0,0,2,2}" in paste
     assert 'type=="WeWorkWindow" && editor==bound.Handle' in paste
     assert "before==Lab.Tick() && Front()" in paste

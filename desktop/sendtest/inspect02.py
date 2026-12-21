@@ -60,14 +60,20 @@ def fixed_line(reader, px, entry, marker, xx, yy):
     return len(words)==1 and words[0].score >= .96 and words[0].text.strip()==marker
 
 
-def composer(px, geo, reader, marker):
+def composer(px, geo, reader, marker, *, notice_draft=False):
     height = len(px)
     left, right, top = geo.chat.left-2, geo.chat.right+1, geo.chat.bottom+1
     if height-top < 133 or right-left < 390:
         return 'size', None, None
     entry = Box(left+21, top+35, right-21, height-49)
     body = entry.crop(px)
-    if not body.size or np.mean(body.min(2) > 248) < .94:
+    if not body.size:
+        return 'composer', None, None
+    white=np.mean(body.min(2)>248)
+    if white<.94:
+        # Dense multiline drafts must still pass exact_lines and button guards.
+        # Never relax the empty-editor requirement before taking a job.
+        if notice_draft and white>=.82:return 'draft',entry,None
         return 'composer', None, None
     yy, xx = np.nonzero(body.min(2) < 235)
     if not len(xx) or (max(xx) < 21 and max(xx)-min(xx) <= 2 and max(yy) < 37):
@@ -191,6 +197,48 @@ def search_result(px, reader, target, names=NAMES, selection=None):
     return 'result', hits[0]
 
 
+def search_bar(px,query):
+    # Dedicated 96 DPI desktop. Locate the X by the native add button
+    # even when an interrupted query was truncated or occluded by a caret.
+    right=query.right
+    if query.left!=108 or right<223 or right+36>=px.shape[1]:return False
+    strip=px[26:50,82:right-6].min(2)
+    plus=px[26:50,right+7:right+31].min(2)
+    return bool((strip>=205).mean()>.58 and (plus>=205).mean()>.72
+                and (plus[10:15,4:20]<181).sum()>=8 and (plus[4:20,10:15]<181).sum()>=8)
+
+
+def recover_search(px,reader,query,owned=""):
+    # A notification or change of conversation can interrupt S -> F -> Q.
+    # A focused blank field has only a thin caret. The dedicated station can clear a native search X.
+    field=Box(query.left,26,query.right-31,49)
+    a=field.crop(px)
+    if a.size==0 or float((a.min(2)>=215).mean())<.62:
+        return ""
+    ink=a.min(2)<207
+    vertical=np.flatnonzero(ink.sum(0)>=18)
+    if len(vertical)==1:
+        ink[:,vertical[0]]=False
+    if not ink.any():
+        return "blank"
+    # A residual fixed route must also show the native clear button.
+    icon=Box(query.right-31,29,query.right-11,47).crop(px)
+    y,x=np.nonzero(icon.min(2)<185)
+    if not 8<=len(x)<=75 or not 5<=np.ptp(x)<=13 or not 5<=np.ptp(y)<=13:
+        return ""
+    cross=(np.minimum(abs(x-10-(y-9)),abs(x-10+(y-9)))<=2).mean()
+    if cross<.78 or abs(x.mean()-10)>3 or abs(y.mean()-9)>3:return ""
+    # A probe can leave a clipped name. The physical cross on the dedicated
+    # station is sufficient without reconstructing the clipped query text.
+    if cross>.9 and len(x)>=12 and abs(x.mean()-10)<2 and abs(y.mean()-9)<2 and np.ptp(x)>=6 and np.ptp(y)>=6:
+        return "fixed"
+    names=NAMES+("北极星通知中心",)+((owned,) if owned else ())
+    words=reader.read(px,field,single_line=True)
+    if len(words)==1 and words[0].score>=.95 and words[0].text.strip() in names:
+        return "fixed"
+    return ""
+
+
 def inspect(frame, reader, op, step, session=None, popup=None, navigation=None):
     if not 0 <= step < len(ROUTE) or not op or len(op)!=1 or op not in ('LSFQEDVK' if globals().get('LAB16') else 'LSFQEDV'):
         return dict(state='route')
@@ -249,13 +297,19 @@ def inspect(frame, reader, op, step, session=None, popup=None, navigation=None):
             return dict(state='narrow')
         if op == 'S':
             if not single(reader, px, query, '搜索', .85):
-                return dict(state='search')
+                recovery=recover_search(px,reader,query,(session or {}).get("owned","")) if navigation else ""
+                if recovery=="fixed" or (navigation and recovery!="blank" and search_bar(px,query)):
+                    return point("clear_fixed",query,(query.right-21,38))
+                if recovery!="blank":
+                    return dict(state='search')
             return point('search_box', query, (134, 38))
         if op == 'F':
             field = Box(82, 26, geo.listing.right-60, 49).crop(px)
             if np.mean(field.min(2) >= 249) < .65:
                 return dict(state='no_focus')
             labels = reader.read(px, query)
+            if navigation and recover_search(px,reader,query)!="blank" and not (len(labels)==1 and labels[0].text.strip()=="搜索"):
+                return dict(state="query_busy")
             if labels and not (len(labels) == 1 and labels[0].text.strip() == '搜索'):
                 return dict(state='query_busy')
             if session is not None:

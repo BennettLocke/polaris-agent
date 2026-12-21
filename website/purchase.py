@@ -416,7 +416,7 @@ def device(db, b, lookup):
             check(b["desk"] in duty.HEALTH and type(b.get("current")) is int and 0<=b["current"]<=204)
             put(db,"desk24",dict(status=b["desk"],room=b["current"],at=current))
         center.recovered(db)
-        put(db, "device", dict(version=b["worker"], at=current, station=b["station"]))
+        put(db, "device", dict(version=b["worker"], at=current, station=b["station"],cards29=b.get("cards29") is True))
     else:
         row = db.execute("SELECT * FROM jobs WHERE id=?", (b["id"],)).fetchone()
         check(row, "任务不存在")
@@ -470,6 +470,12 @@ def device(db, b, lookup):
             or (op == "submit" and state == "reserved" and current - row["updated"] <= 22),
             "过期或已锁定",
         )
+    if "more" in task and op=="poll" and not b.get("cards29"):
+        return dict(ok=False,reason="upgrade")
+    # Never start pasting a notice when it cannot finish its reservation safely.
+    if op in ("take","submit") and row["until"]<=current+(25 if op=="take" and "duty" not in task else 0):
+        transition(db,row,"expired","发送前剩余时间不足，未点击发送")
+        return dict(ok=False,reason="expired")
     try:
         check(
             row["until"] > current
@@ -489,7 +495,7 @@ def device(db, b, lookup):
         transition(db, row, "review", "原单、有效期或群配置有变化")
         return dict(ok=False)
     if op == "poll":
-        keys = {"id", "kind", "items", "ref", "original", "format", "room", "text", "receipt","event","trial","alert","manual","duty"}
+        keys = {"id", "kind", "items", "ref", "original", "format", "room", "text", "receipt","more","event","trial","alert","manual","duty"}
         return dict(
             ok=True, job=dict({k: v for k, v in task.items() if k in keys}, tag=digest(task))
         )
@@ -589,7 +595,7 @@ def register(app, file, transaction, require):
             == (
                 {"op","worker","station","scan","events"} if b["op"]=="scan25"
                 else ({"op","worker","station","room","anchor","window"}|({"revision"} if type(b.get("room")) is int and b["room"]>4 else set())) if b["op"].startswith("duty")
-                else {"op","worker","station","desk","current"} if b["op"]=="poll" and "desk" in b
+                else ({"op","worker","station","desk","current"} | ({"cards29"} if b.get("cards29") is True else set())) if b["op"]=="poll" and "desk" in b
                 else {"op", "worker", "station"} if b["op"] == "poll"
                 else {"op", "worker", "station", "room", "id", "tag"}
             )
@@ -609,7 +615,7 @@ def register(app, file, transaction, require):
         try:
             with store(path) as db:
                 result=device(db,b,lookup)
-                if b["op"]=="poll": result["duty"]=duty.state(db,True)
+                if b["op"]=="poll": result.update(duty=duty.state(db,True),cards29=True)
                 return jsonify(result)
         except (ValueError, KeyError, TypeError):
             return jsonify(ok=False), 409
