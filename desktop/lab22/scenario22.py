@@ -312,16 +312,22 @@ def center_test(app,base,q):
     from PIL import Image,ImageDraw,ImageFont
     import numpy as np
     from contract22 import CENTER
-    from inspect02 import search_result,search_bar,recover_search,Box
+    from inspect02 import search_result,search_bar,recover_search,search_box,focused_search,Box
     field=Box(108,22,258,54)
     px=np.full((64,312,3),255,np.uint8)
     assert recover_search(px,app.ocr,field)=="blank" and not search_bar(px,field)
     px[33:45,114:207]=80
     px[38,270:285]=px[31:46,277]=65
     for i in range(8):px[34+i,233+i]=px[34+i,240-i]=100
+    from types import SimpleNamespace
+    layout=SimpleNamespace(title=Box(316,19,620,54),listing=Box(60,64,306,898))
+    field=search_box(px,layout)
+    assert field.right-21==237
     assert search_bar(px,field) and recover_search(px,app.ocr,field)=="fixed"
     px[26:50,265:289]=255
-    assert not search_bar(px,field)
+    assert not search_bar(px,field) and not focused_search(px,field)
+    px[22,90:243]=[255,97,43]
+    assert focused_search(px,field)
     f=base.frame(2)
     im=Image.fromarray(f.pixels[:,:,::-1].copy())
     d=ImageDraw.Draw(im)

@@ -448,6 +448,12 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         if op=="Q" and self.search_state.get("route")!=key:
             return {"state":"anchor"}
         answer=inspect(frame,self.ocr,op,3,self.search_state,panel,navigation)
+        if op in ("S","F") and hasattr(self.outbox,"folder"):
+            try:
+                diag=dict(stage=op,state=answer["state"],at=int(time.time()),x=answer.get("x",0),
+                          width=frame.width,group=g,room=dest)
+                (self.outbox.folder/"search29.json").write_text(json.dumps(diag),"utf8")
+            except (OSError,ValueError,TypeError):pass
         if op=="Q" and dest==PROBE:
             if answer["state"]=="result":
                 f.proved(f.probe)

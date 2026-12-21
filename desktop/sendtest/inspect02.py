@@ -197,6 +197,32 @@ def search_result(px, reader, target, names=NAMES, selection=None):
     return 'result', hits[0]
 
 
+def search_box(px,geo):
+    # listing.right excludes the divider and its 3 px gutter. The add icon
+    # is 32 px left of the divider, the clear button a further 40 px left.
+    seam=geo.title.left-7
+    estimate=seam-72
+    if abs(geo.listing.right+3-seam)>2 or estimate<202:return None
+    candidates=[]
+    for delta in (0,-1,1,-2,2,-3,3,-4,4,-5,5):
+        right=estimate+delta+21
+        query=Box(108,22,right,54)
+        if search_bar(px,query):
+            plus=px[26:50,right+7:right+31].min(2)<181
+            rank=int(plus[4:20,12].sum())+int(plus[12,4:20].sum())
+            candidates.append((rank,-abs(delta),right))
+    return Box(108,22,max(candidates)[2] if candidates else estimate+21,54)
+
+
+def focused_search(px,query):
+    # Blue focus border and a white editor are independent of the query glyphs.
+    border=px[21:25,92:query.right-20]
+    area=px[26:50,82:query.right-6]
+    if not border.size or not area.size:return False
+    return bool((area.min(2)>236).mean()>.58 and
+                ((border[:,:,0]>187)&(border[:,:,2]<135)).mean(1).max()>.74)
+
+
 def search_bar(px,query):
     # Dedicated 96 DPI desktop. Locate the X by the native add button
     # even when an interrupted query was truncated or occluded by a caret.
@@ -219,6 +245,10 @@ def recover_search(px,reader,query,owned=""):
     vertical=np.flatnonzero(ink.sum(0)>=18)
     if len(vertical)==1:
         ink[:,vertical[0]]=False
+    if ink.any():
+        y0,x0=np.nonzero(ink)
+        if len(x0)<=48 and np.ptp(x0)<=1 and np.ptp(y0)>=12 and max(x0)<17:
+            return "blank"
     if not ink.any():
         return "blank"
     # A residual fixed route must also show the native clear button.
@@ -292,13 +322,13 @@ def inspect(frame, reader, op, step, session=None, popup=None, navigation=None):
         return point('label', Box(geo.listing.left+62, y-11, geo.listing.right, y+11), (x, y))
     if op in ('S','F','Q','K'):
         # At 96 logical DPI the main search field ends just before the plus button.
-        query = Box(108, 22, geo.listing.right-52, 54)
-        if query.width < 115:
+        query = search_box(px,geo) if navigation and op in ("S","F") else Box(108,22,geo.listing.right-52,54)
+        if query is None or query.width < 115:
             return dict(state='narrow')
         if op == 'S':
             if not single(reader, px, query, '搜索', .85):
                 recovery=recover_search(px,reader,query,(session or {}).get("owned","")) if navigation else ""
-                if recovery=="fixed" or (navigation and recovery!="blank" and search_bar(px,query)):
+                if recovery=="fixed" or (navigation and recovery!="blank" and (search_bar(px,query) or focused_search(px,query))):
                     return point("clear_fixed",query,(query.right-21,38))
                 if recovery!="blank":
                     return dict(state='search')
