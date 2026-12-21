@@ -1,0 +1,518 @@
+"""Receipt comparison and opt-in shadow delivery. ERP connections are read-only."""
+
+import json
+import re
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+from pathlib import Path
+import os
+
+import purchase as p
+from contract22 import DEFAULT_TEMPLATE, FIELDS, ROOMS, check, field, pattern, render
+
+TZ = timezone(timedelta(hours=8))
+BASE = {"template": DEFAULT_TEMPLATE, "arrival": "", "note": ""}
+MARKS = (
+    "正确",
+    "数量错误",
+    "商品或颜色错误",
+    "供应商错误",
+    "仓库错误",
+    "遗漏",
+    "重复",
+    "其他",
+    "未核对",
+)
+SQL = """SELECT i.id,d.doc_no AS doc,UNIX_TIMESTAMP(d.confirmed_at) AS ts,
+    IF(d.note LIKE '开单前自动补货%%','开单补货','单独进货') AS origin,
+    d.related_party_id AS party,i.sku_id,i.sku_no_snapshot AS code,i.title_snapshot AS title,
+    i.quantity AS qty,u.name AS unit,w.name AS warehouse,s.sku_no AS sku,s.color,
+    s.default_supplier_id AS sv,s.unit_id=i.unit_id AS same_unit,
+    s.status='active' AND s.deleted_at IS NULL AND a.status='active' AND a.deleted_at IS NULL AS usable,
+    a.id AS spu,a.default_supplier_id AS pv,a.product_type,a.series,a.title AS current_title,
+    s.purchase_policy='one_case' OR a.purchase_policy='one_case' AS bycase,
+    a.case_pack_qty AS pack,r.color AS saved_color,r.case_pack AS saved_pack,r.supplier_id AS posted,
+    r.state AS state
+    FROM stock_document_item i JOIN stock_document d ON d.id=i.stock_document_id
+    LEFT JOIN product_sku s ON s.id=i.sku_id LEFT JOIN product_spu a ON a.id=s.spu_id
+    LEFT JOIN product_unit u ON u.id=i.unit_id AND u.is_enabled=1
+    LEFT JOIN warehouse w ON w.id=d.warehouse_id AND w.is_enabled=1
+    LEFT JOIN supplier_receipt r ON r.item_id=i.id
+    WHERE d.direction='in' AND d.status='confirmed' AND d.confirmed_at IS NOT NULL
+    AND d.canceled_at IS NULL AND i.quantity>0 AND (d.doc_type='purchase_in'
+    OR (d.doc_type='other_enter' AND d.doc_no REGEXP '^IN[0-9]{17}$')) """
+
+
+def watermark(transaction):
+    with transaction() as q:
+        q("START TRANSACTION READ ONLY")
+        return int(q("SELECT COALESCE(MAX(id),0) AS n FROM stock_document_item").fetchone()["n"])
+
+
+def series(x):
+    if x["product_type"] == "gift_box":
+        m = re.match(r"^\s*【([^】]+)】", x.get("current_title") or x.get("title") or "")
+        key = (m[1] if m else x["series"] or "").strip()
+        if key:
+            return "gift:" + key
+    return "spu:" + str(x["spu"])
+
+
+def resolve(row, bindings, defaults):
+    key = series(row)
+    options = defaults.get(key, set())
+    principal = bindings.get(key) or (next(iter(options)) if len(options) == 1 else None)
+    ids = {int(v) for v in (principal, row["sv"], row["posted"], row["party"]) if v}
+    vendor = row["posted"] or principal or row["sv"] or row["party"] or 0
+    issue = ""
+    if (
+        len(ids) != 1
+        or (not bindings.get(key) and len(options) > 1)
+        or not (principal or row["posted"] or row["sv"])
+    ):
+        issue = "厂家归属有冲突或缺失"
+    if not (
+        row["usable"]
+        and row["code"] == row["sku"]
+        and row["same_unit"]
+        and row["unit"]
+        and row["warehouse"]
+        and row["product_type"] not in ("service", "shipping")
+    ):
+        issue = "商品、单位或仓库需核实"
+    if row["state"] not in (None, "posted", "pending") or (
+        row["saved_color"] and row["saved_color"] != row["color"]
+    ):
+        issue = "账单状态或颜色有变化"
+    qty = Decimal(row["qty"])
+    size = Decimal(row["saved_pack"] or row["pack"] or 0)
+    pack = 0
+    if row["bycase"] and size > 1 and size == int(size) and qty % size == 0:
+        pack = int(size)
+    return dict(
+        id=int(row["id"]),
+        doc=row["doc"],
+        ts=int(row["ts"]),
+        origin=row["origin"],
+        vendor=int(vendor),
+        code=row["code"],
+        title=row["title"] or "",
+        color=row["saved_color"] or row["color"] or "默认颜色",
+        qty=format(qty.normalize(), "f"),
+        unit=row["unit"] or "",
+        warehouse=row["warehouse"] or "",
+        pack=pack,
+        issue=issue,
+    )
+
+
+def read(transaction, *, ids=None, floor=None):
+    args = []
+    if ids is not None:
+        check(1 <= len(ids) <= 40 and all(type(x) is int for x in ids))
+        suffix = " AND i.id IN (" + ",".join("?" for _ in ids) + ")"
+        args = list(ids)
+    elif floor is not None:
+        suffix = " AND i.id>? ORDER BY i.id ASC LIMIT 400"
+        args = [floor]
+    else:
+        suffix = " AND d.confirmed_at>=DATE_SUB(NOW(),INTERVAL 30 DAY) ORDER BY i.id DESC LIMIT 500"
+    with transaction() as q:
+        q("START TRANSACTION READ ONLY")
+        rows = q(SQL + suffix, *args).fetchall()
+        if not rows:
+            return []
+        bindings = {
+            x["series_key"]: x["supplier_id"]
+            for x in q("SELECT series_key,supplier_id FROM supplier_series").fetchall()
+        }
+        defaults = {}
+        for a in q("""SELECT id AS spu,title,product_type,series,default_supplier_id AS vendor
+            FROM product_spu WHERE deleted_at IS NULL AND default_supplier_id IS NOT NULL AND product_type NOT IN ('service','shipping')""").fetchall():
+            if a["vendor"]:
+                defaults.setdefault(series(a), set()).add(a["vendor"])
+    return [resolve(x, bindings, defaults) for x in rows]
+
+
+def init(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS parallel_run (
+       item INTEGER PRIMARY KEY, created INTEGER NOT NULL, mode TEXT NOT NULL,
+       detail TEXT NOT NULL, job TEXT UNIQUE, reason TEXT NOT NULL, mark TEXT NOT NULL DEFAULT '未核对',
+       marked INTEGER, reviewer INTEGER)""")
+    db.execute("CREATE INDEX IF NOT EXISTS run_time ON parallel_run(created)")
+    db.execute("""CREATE TABLE IF NOT EXISTS templates22(
+       revision INTEGER PRIMARY KEY, target INTEGER, created INTEGER, actor INTEGER, body TEXT)""")
+
+
+def profiles(db):
+    return p.cfg(db, "routes22", {})
+
+
+def info(db):
+    return dict(
+        routes=profiles(db),
+        default=p.cfg(db, "default22", BASE),
+        fields=FIELDS,
+        history=[
+            dict(dict(x), body=json.loads(x["body"]))
+            for x in db.execute("SELECT * FROM templates22 ORDER BY revision DESC LIMIT 50")
+        ],
+        pulse=p.cfg(db, "scan22", {}),
+        marks=MARKS,
+    )
+
+
+def template(body):
+    t = {k: body[k] for k in BASE}
+    if isinstance(t["template"], str):
+        t["template"] = t["template"].replace("\r\n", "\n")
+    pattern(t["template"])
+    field(t["note"], 10, True)
+    field(t["arrival"], 10, True)
+    for var, k in (("进货备注", "note"), ("到货时间", "arrival")):
+        check("{" + var + "}" not in t["template"] or t[k], "请填写" + var)
+    return t
+
+
+def clean(x):
+    return re.sub(r"[\s【】]", "", x).replace("(", "（").replace(")", "）")
+
+
+def part(row, profile, default, vs, ref):
+    check(not row["issue"], row["issue"])
+    vendor = row["vendor"]
+    check(vendor in vs and vs[vendor] == profile["name"], "厂家不存在、停用或已更名")
+    check(profile["group"] in ROOMS, "测试群尚未绑定")
+    receipt = dict(
+        title=clean(row["title"]),
+        color=clean(row["color"]),
+        warehouse=clean(row["warehouse"]).removesuffix("仓库"),
+        vendor=clean(vs[vendor]),
+        pack=row["pack"],
+        **(default if profile["inherit"] else template(profile)),
+    )
+    job = dict(
+        vendor=vendor,
+        room=ROOMS.index(profile["group"]) + 1,
+        kind="进货",
+        ref=str(ref),
+        format="简短",
+        items=[[row["code"], row["qty"], row["unit"]]],
+        receipt=receipt,
+    )
+    job["text"] = render(job)
+    return job
+
+
+def example():
+    return dict(
+        title="【刻度】半斤",
+        color="红色",
+        warehouse="百鑫仓库",
+        pack=20,
+        code="SJ1098",
+        qty="60",
+        unit="套",
+        issue="",
+        vendor=-1,
+    )
+
+
+def setting(db, b, vs, user, upper):
+    base = p.cfg(db, "revision", 1)
+    check(b["base"] == base, "配置已更新，请刷新再保存")
+    routes = profiles(db)
+    v = b["vendor"]
+    check(type(v) is int and (v == 0 or v in vs))
+    saved = template(b)
+    old = routes.get(str(v), {})
+    default = p.cfg(db, "default22", BASE)
+    if v:
+        check(b["group"] in ROOMS and type(b["inherit"]) is bool, "只能填写三个测试群的完整群名")
+        check(b["mode"] in ("off", "all", "sales", "observe"))
+        check(isinstance(b.get("future", ""), str) and len(b.get("future", "")) <= 60)
+        saved.update(
+            group=b["group"],
+            mode=b["mode"],
+            name=vs[v],
+            inherit=b["inherit"],
+            future=b.get("future", "").strip(),
+        )
+        test = part(dict(example(), vendor=v), saved, default, vs, "0000")
+    else:
+        test = part(
+            example(),
+            dict(name="示例厂家", group=ROOMS[1], inherit=True),
+            saved,
+            {-1: "示例厂家"},
+            "0000",
+        )
+    if b["op"] == "proof":
+        return dict(text=test["text"])
+    check(
+        not db.execute(
+            "SELECT 1 FROM jobs WHERE state IN ('reserved','submitted','queued')"
+        ).fetchone(),
+        "请先处理在途和待发通知",
+    )
+    if v:
+        groups = p.rooms(db)
+        dest = groups[ROOMS.index(saved["group"])]
+        check(
+            (dest["enabled"] and dest["role"] != "只读") or saved["mode"] == "off",
+            "目标群已停用或只读",
+        )
+        for room in groups:
+            if v in room["vendors"]:
+                room["vendors"].remove(v)
+        dest["vendors"].append(v)
+        same = all(old.get(k) == saved[k] for k in ("mode", "group", "name"))
+        saved.update(
+            floor=old["floor"] if same else upper, since=old["since"] if same else p.clock()
+        )
+        routes[str(v)] = saved
+        p.put(db, "rooms", groups)
+        p.put(db, "routes22", routes)
+        if not same:
+            p.put(db, "cursor22", min(upper, p.cfg(db, "cursor22", upper)))
+    else:
+        p.put(db, "default22", saved)
+    p.put(db, "revision", base + 1)
+    db.execute(
+        "INSERT INTO templates22 VALUES(?,?,?,?,?)", (base + 1, v, p.clock(), user, p.enc(saved))
+    )
+    p.log(db, str(v), "template22", user)
+    return dict(ok=True, base=base + 1, text=test["text"])
+
+
+def make(db, row, vs, seq, mode):
+    v = row["vendor"]
+    profile = profiles(db).get(str(v))
+    check(profile, "该厂家尚未配置试发群")
+    dest = p.match(p.rooms(db), v)
+    check(dest["name"] == profile["group"], "厂家群已改变，请重新核对")
+    check(seq <= 9999, "测试编号已用尽")
+    job = part(row, profile, p.cfg(db, "default22", BASE), vs, seq)
+    check(dest["room"] == job["room"])
+    return dict(
+        job,
+        priority=dest["priority"],
+        origin=mode,
+        receipt_id=row["id"],
+        stamp=p.digest(row),
+        config=p.cfg(db, "revision", 1),
+    )
+
+
+def verify(db, job, transaction):
+    rows = read(transaction, ids=[job["receipt_id"]])
+    check(len(rows) == 1, "进货已撤销或明细不存在")
+    current = make(db, rows[0], p.suppliers(transaction), int(job["ref"]), job["origin"])
+    check(current == {k: v for k, v in job.items() if k != "id"}, "入库原始数据发生变化")
+
+
+def insert(db, row, job, mode, user, batch, reason=""):
+    now = p.clock()
+    key = None
+    if job:
+        key = p.secrets.token_hex(16)
+        job = dict(job, id=key)
+        db.execute(
+            """INSERT INTO jobs(id,batch,ord,rev,state,created,until,updated,data,actor)
+        VALUES(?,?,?,1,'queued',?,?,?,?,?)""",
+            (
+                key,
+                batch,
+                row["doc"],
+                now,
+                (row["ts"] if mode == "自动" else now) + 1800,
+                now,
+                p.enc(job),
+                user,
+            ),
+        )
+        p.put(db, "seq", int(job["ref"]))
+        p.log(db, key, "queued", user)
+        if mode=="自动":
+            p.center.emit(db,db.execute("SELECT * FROM jobs WHERE id=?",(key,)).fetchone(),"posted")
+    db.execute(
+        "INSERT INTO parallel_run(item,created,mode,detail,job,reason) VALUES(?,?,?,?,?,?)",
+        (row["id"], now, mode, p.enc(row), key, reason),
+    )
+
+
+def replay(db, b, rows, vs, user):
+    keys = b["ids"]
+    check(
+        len(set(keys)) == len(keys) == len(rows) and len(rows) <= 10,
+        "仅选 1 至 10 条未撤销进货明细",
+    )
+    index = {x["id"]: x for x in rows}
+    seq = p.cfg(db, "seq", 2200)
+    parts = []
+    for n, k in enumerate(keys, 1):
+        check(
+            not db.execute("SELECT 1 FROM parallel_run WHERE item=?", (k,)).fetchone(),
+            "该明细已登记，不再重复发送",
+        )
+        check(not db.execute("SELECT 1 FROM fault232 WHERE code=?",("item-"+str(k),)).fetchone(),"请在异常处理中核对原任务")
+        parts.append(make(db, index[k], vs, seq + n, "回放"))
+    token = p.digest(parts)
+    if b["op"] == "simulate":
+        return dict(parts=parts, token=token)
+    check(
+        b["op"] == "replay" and not p.cfg(db, "paused", False) and b["token"] == token,
+        "已暂停或预览已过期",
+    )
+    batch = p.secrets.token_hex(8)
+    for key, job in zip(keys, parts, strict=True):
+        insert(db, index[key], job, "回放", user, batch)
+    return dict(count=len(keys))
+
+
+def observe(db, rows, vs):
+    routes = profiles(db)
+    batch = p.secrets.token_hex(8)
+    for row in rows:
+        # A missing route must stay held even when the ERP row is edited later.
+        code="item-"+str(row["id"])
+        if db.execute("SELECT 1 FROM fault232 WHERE code=?",(code,)).fetchone():
+            continue
+        p.center.inspect_receipt(db,row,vs,routes)
+        route = routes.get(str(row["vendor"]))
+        if (
+            not route
+            or route["mode"] == "off"
+            or row["id"] <= route["floor"]
+            or row["ts"] < route["since"]
+        ):
+            continue
+        if route["mode"] == "sales" and row["origin"] != "开单补货":
+            continue
+        if db.execute("SELECT 1 FROM parallel_run WHERE item=?", (row["id"],)).fetchone():
+            continue
+        reason = ""
+        job = None
+        mode = "观察" if route["mode"] == "observe" else "自动"
+        try:
+            check(mode != "观察", "只对照，不发送")
+            check(p.clock() - row["ts"] < 1800, "超过30分钟，只记录不补发")
+            job = make(db, row, vs, p.cfg(db, "seq", 2200) + 1, mode)
+        except ValueError as e:
+            reason = str(e)
+        if not job and mode=="自动" and not row.get("issue") and row["vendor"] in vs and p.clock()-row["ts"]<1800:
+            p.center.register(db,"item-"+str(row["id"]),"商品资料异常",row)
+        insert(db, row, job, mode, 0, batch, reason)
+
+
+def day(db, date):
+    start = int(datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=TZ).timestamp())
+    rows = []
+    query = """SELECT r.*,j.state,j.data,j.updated,j.reason jreason,j.grant_at
+        FROM parallel_run r LEFT JOIN jobs j ON j.id=r.job
+        WHERE r.created>=? AND r.created<? ORDER BY r.created DESC,r.item DESC"""
+    for x in db.execute(query, (start, start + 86400)):
+        detail = json.loads(x["detail"])
+        job = json.loads(x["data"]) if x["data"] else {}
+        rows.append(
+            dict(
+                **detail,
+                created=x["created"],
+                mode=x["mode"],
+                mark=x["mark"],
+                state=x["state"] or "skipped",
+                text=job.get("text", ""),
+                group=ROOMS[job["room"] - 1] if job else "",
+                reason=x["jreason"] or x["reason"],
+                elapsed=x["updated"] - (detail["ts"] if x["mode"] == "自动" else x["created"])
+                if x["state"] == "confirmed"
+                else None,
+            )
+        )
+    return dict(date=date, rows=rows)
+
+
+def scan(path, transaction):
+    with p.store(path) as db:
+        active = [v for v in profiles(db).values() if v["mode"] != "off"]
+        if p.cfg(db,"faultFloor232") is None:
+            p.put(db,"faultFloor232",dict(floor=watermark(transaction),since=p.clock()))
+        if not active and not p.center.config(db)["issue"]:
+            return
+        base = p.cfg(db, "revision", 1)
+        floor = min([v["floor"] for v in active]+[p.cfg(db,"faultFloor232")["floor"]])
+        cursor = max(floor, p.cfg(db, "cursor22", floor))
+    # Overlap the previous page. A unique item key absorbs restarts and late commits.
+    rows = read(transaction, floor=max(floor, cursor - 80))
+    vs = p.suppliers(transaction) if rows else {}
+    with p.store(path) as db:
+        if p.cfg(db, "revision", 1) != base:
+            return
+        observe(db, rows, vs)
+        p.center.check_connection(db)
+        p.put(db, "cursor22", max([cursor] + [x["id"] for x in rows]))
+        p.put(db, "scan22", dict(at=p.clock(), ok=True))
+
+
+def run(transaction):
+    path = (
+        Path(os.environ.get("STATE_DIRECTORY", "/var/lib/polaris-knowledge")) / "purchase.sqlite3"
+    )
+
+    def work():
+        while True:
+            try:
+                scan(path, transaction)
+            except Exception as e:
+                try:
+                    with p.store(path) as db:
+                        p.put(db, "scan22", dict(at=p.clock(), ok=False, reason=type(e).__name__))
+                except Exception:
+                    pass
+            time.sleep(20)
+
+    threading.Thread(target=work, name="parallel-purchase", daemon=True).start()
+
+
+OPS = {"proof", "route", "samples", "simulate", "replay", "report", "mark"}
+
+
+def admin(path, transaction, b, user):
+    op = b["op"]
+    vs = p.suppliers(transaction) if op in ("proof", "route", "simulate", "replay") else {}
+    if op in ("simulate", "replay"):
+        check(type(b["ids"]) is list and 1 <= len(b["ids"]) <= 10)
+        rows = read(transaction, ids=b["ids"])
+    if op == "route":
+        upper = watermark(transaction)
+    if op == "samples":
+        rows = read(transaction)
+    with p.store(path) as db:
+        if op in ("route", "proof"):
+            return setting(db, b, vs, user, upper if op == "route" else 0)
+        if op in ("simulate", "replay"):
+            return replay(db, b, rows, vs, user)
+        if op == "samples":
+            known = {
+                x[0]
+                for x in db.execute("SELECT item FROM parallel_run ORDER BY item DESC LIMIT 2000")
+            }
+            return dict(
+                rows=[dict(x, used=x["id"] in known) for x in rows if x["vendor"] == b["vendor"]][
+                    :60
+                ]
+            )
+        if op == "mark":
+            check(b["mark"] in MARKS)
+            check(
+                db.execute(
+                    "UPDATE parallel_run SET mark=?,reviewer=?,marked=? WHERE item=? AND mark=?",
+                    (b["mark"], user, p.clock(), b["item"], b["was"]),
+                ).rowcount
+                == 1,
+                "标注已变化，请刷新核对",
+            )
+            p.log(db, str(b["item"]), "mark-" + b["mark"], user)
+        return day(db, b.get("date") or datetime.now(TZ).date().isoformat())

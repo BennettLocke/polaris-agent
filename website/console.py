@@ -1,4 +1,4 @@
-"""Isolated manager. No sales, inventory, message or shell operations."""
+"""Isolated manager. No business writes or message delivery."""
 
 import hashlib
 import http.client
@@ -13,6 +13,9 @@ from pathlib import Path
 
 import pymysql
 import updates
+import preview
+import knowledge
+import purchase
 from flask import Flask, abort, g, jsonify, request
 
 ORIGIN = "https://ai.513sjbz.com"
@@ -170,6 +173,9 @@ def create_app(file=None, authorize=web_admin):
             for item in SCHEMA + updates.SCHEMA:
                 q(item)
     updates.register(app, file, transaction, require, audit)
+    preview.register(app, file, transaction, require)
+    knowledge.register(app, file, transaction, require)
+    purchase.register(app, file, transaction, require)
 
     @app.before_request
     def limit():
@@ -185,7 +191,7 @@ def create_app(file=None, authorize=web_admin):
         if request.method == "POST":
             require(request.is_json and isinstance(request.json, dict))
             g.body = request.json
-            if request.path != "/api/polaris/codes":
+            if request.path not in ("/api/polaris/codes", "/api/polaris/knowledge", "/api/polaris/purchase"):
                 g.sid = g.body.get("station")
                 require(isinstance(g.sid, str) and re.fullmatch("[0-9a-f]{8}", g.sid))
 
@@ -335,8 +341,10 @@ def create_app(file=None, authorize=web_admin):
 if __name__ == "__main__":
     from waitress import serve
 
+    app = create_app()
+    purchase.parallel.run(transaction)
     serve(
-        create_app(),
+        app,
         host="127.0.0.1",
         port=18746,
         threads=4,

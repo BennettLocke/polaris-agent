@@ -1,0 +1,455 @@
+"""B only. List OCR is a hint. Only group search results or the members pane prove a group."""
+import collections
+import hashlib
+import re
+import time
+import threading
+
+import numpy as np
+import adaptive
+import watch as w
+from advice import staff_key
+from contract22 import TARGETS, group_name
+from inspect02 import Box, single, composer
+
+PROBE=250
+BUILTINS={"文件传输助手","企业微信团队","企业微信","腾讯会议","微信团队","服务通知","群发助手","联系人","微信支付","邮件","工作台","消息"}
+
+def red(px):
+    b,g,r=px.astype(np.int16).transpose(2,0,1)
+    return (r>205)&(r-g>70)&(r-b>70)
+
+def read_label(px,box,ocr):
+    a=box.crop(px)
+    if a.size==0:return "",False
+    blue,green,r=a.astype(np.int16).transpose(2,0,1)
+    selected=(blue-r>80).mean()>.4
+    ink=(r>166) if selected else (a.min(2)<166)
+    # External label is painted in green. Do not treat the tag as part of a name.
+    tag=(green-r>36)&(green-blue>12)
+    if selected:
+        tag=(blue>230)&(r>112)&(r<207)&(green>159)
+    cols=np.flatnonzero(ink.any(0))
+    if not len(cols) or cols[0]>14:return "",False
+    external=False
+    starts=np.flatnonzero(tag.sum(0)>=(8 if selected else 2))
+    if len(starts) and starts[0]>18 and starts[-1]-starts[0]>12:
+        cut=int(starts[0])
+        if tag[:,cut:].sum()>20:
+            external=True
+            cols=cols[cols<cut-1]
+    if not len(cols):return "",False
+    end=int(cols[-1])
+    if end<10 or end>=a.shape[1]-3:return "",False
+    stop=min(box.right,box.left+end+4)
+    words=ocr.read(px,Box(box.left,box.top,stop,box.bottom),single_line=True)
+    if len(words)!=1 or words[0].score<.87:return "",external
+    name=words[0].text.strip()
+    if name.endswith("外部") and external:name=name[:-2].strip()
+    if not group_name(name) or name in BUILTINS:return "",external
+    return name,external
+
+def badge_age(label,now):
+    # Approximate upper bound. Use the station clock supplied by the server,
+    # not the employee's desktop clock or a chat bubble's relative position.
+    value=re.sub(r"\s","",label)
+    if value=="刚刚":return 60
+    match=re.fullmatch(r"([1-3])分钟前",value)
+    if match:return (int(match[1])+1)*60
+    match=re.fullmatch(r"([01]?\d|2[0-3])[:：]([0-5]\d)",value)
+    if match:
+        age=((now+8*3600)%86400-int(match[1])*3600-int(match[2])*60)%86400
+        if age<=240:return age
+    return None
+
+def stamp_label(px,box,ocr):
+    labels=ocr.read(px,box)
+    if not labels:return None
+    last=max(labels,key=lambda v:v.box.right)
+    if last.score<.90 or last.box.right<box.right-20:return None
+    return last.text
+
+def list_rows(px,geo,ocr,cache,on_badge=None):
+    b=geo.listing
+    tile=b.crop(px)
+    ch=tile.astype(np.int16)
+    sel=(ch[:,:,0]-ch[:,:,2]>80)&(ch[:,:,0]-ch[:,:,1]>30)&(ch[:,:,0]>210)
+    hi=np.flatnonzero(sel[:,40:-10].mean(1)>.51)
+    pitch=int(hi[-1]-hi[0]+1) if len(hi) and 58<=hi[-1]-hi[0]+1<=77 else 67
+    start=int(hi[0])%pitch if len(hi) else 0
+    # On scrolled pages, infer the pitch offset from the horizontal row separators.
+    if not len(hi):
+        seams=np.flatnonzero((tile[:,23:-24,0]<244).mean(1)>.96)
+        if len(seams)>1:
+            offset=[int(i+1)%pitch for i in seams if i+pitch in seams]
+            if offset:start=collections.Counter(offset).most_common(1)[0][0]
+    if start>pitch-8:start-=pitch
+    badges=red(px[b.top:b.bottom,b.left+40:b.left+76])
+    main=int(red(px[116:146,28:54]).sum()>14)
+    rows=[]
+    for top in range(b.top+start,b.bottom-33,pitch):
+        cy=top-b.top
+        unread=bool(badges[max(0,cy+3):cy+23].sum()>15)
+        # Skip empty rows even when the main navigation icon has a red mark.
+        if np.std(px[top+12:top+48,b.left+14:b.left+61])<5 and not unread:continue
+        box=Box(b.left+70,top+10,b.right-5,top+pitch//2+1)
+        if box.width<68:continue
+        key=w.token(box.crop(px))
+        if key not in cache:
+            if len(cache)>=240:cache.clear()
+            cache[key]=read_label(px,box,ocr)
+        name,ext=cache[key]
+        if unread and name and on_badge and top+56<=b.bottom:
+            on_badge(name,Box(b.right-75,top+32,b.right-4,top+57))
+        rows.append((name,unread,ext))
+    return rows,main
+
+def member_panel(px,geo,ocr):
+    x=geo.chat.right+3
+    if px.shape[1]-x<95:return False
+    box=Box(x,geo.chat.top,min(px.shape[1]-5,x+135),min(geo.chat.bottom,geo.chat.top+148))
+    return any(v.score>=.91 and re.match(r"^群成员(?:[·•. ]|\d|$)",v.text) for v in ocr.read(px,box))
+
+class Reporter:
+    """Coalesce observations between HTTP polls. No transcript, query or contact label on the wire."""
+    def __init__(self):
+        self.pending=collections.OrderedDict()
+        self.metrics=None
+        self.lock=threading.Lock()
+        self.due=0
+    def stat(self,metrics):
+        with self.lock:self.metrics=metrics
+    def event(self,name,proof,badge=False,status=""):
+        with self.lock:
+            if len(self.pending)<320:self.pending[(name,proof)]=[name,proof,bool(badge),status]
+    def batch(self):
+        with self.lock:
+            if self.metrics is None or time.monotonic()<self.due:return None
+            self.due=time.monotonic()+7
+            return dict(scan=self.metrics,events=list(self.pending.values())[:18])
+    def ack(self,b):
+        with self.lock:
+            for e in b['events']:
+                k=tuple(e[:2])
+                if self.pending.get(k)==e:self.pending.pop(k)
+
+class Finder:
+    def __init__(self,q):
+        self.q=q
+        self.report=q.report
+        self.catalog={}
+        self.cache={}
+        self.names=dict(enumerate(TARGETS,1))
+        self.probes={}
+        self.hints={}
+        self.cool={}
+        self.next_read=self.next_probe=self.next_tour=self.last_switch=0
+        self.seen={}
+        self.visited={}
+        self.visit_report={}
+        self.current=""
+        self.probe=""
+        # One read-only calibration at idle checks the actual WeCom dropdown
+        # before an unseen room relies on it. No result click is allowed.
+        self.calibrated=False
+        self.sessions={}
+        self.flags={}
+        self.page=0
+        self.pages=0
+        self.sweep_at=time.monotonic()+55
+        self.epoch={}
+        self.last_frame={}
+        self.last_key=""
+        self.last_side=""
+        self.no_change=0
+        self.global_badge=0
+        self.first_badges={}
+        self.stamp_cache={}
+        self.scanned_window=None
+        self.clear_at={}
+
+    def sync(self):
+        s=self.q.schedule
+        if time.monotonic()-s.get("read",0)>18:return {}
+        self.catalog={int(i):row for i,row in s.get("directory",{}).items()}
+        self.names.update({g:v[0] for g,v in self.catalog.items()})
+        return s
+
+    def scan(self,px,geo,ocr):
+        now=time.monotonic()
+        s=self.sync()
+        if not s.get("monitor"):
+            self.first_badges.clear()
+            self.clear_at.clear()
+            return
+        if self.scanned_window!=s.get("window"):
+            self.first_badges.clear()
+            self.stamp_cache.clear()
+            self.clear_at.clear()
+            self.next_read=0
+            self.scanned_window=s.get("window")
+        if now<self.next_read:return
+        if self.last_key!=s.get("window",""):
+            self.last_key=s.get("window","")
+            self.visited.clear()
+        for i,policy in self.catalog.items():
+            if self.epoch.get(i)!=policy[2]:
+                if i in self.epoch:self.first_badges.pop(policy[0],None)
+                self.epoch[i]=policy[2]
+                self.visited.pop(i,None)
+                self.cool.pop(i,None)
+        self.next_read=now+(1 if self.page else 5)
+        self.cool={k:v for k,v in self.cool.items() if v>now}
+        self.first_badges={name:x for name,x in self.first_badges.items() if x[1]>now}
+        def record(name,box):
+            # Only a recent red mark during this shift can qualify on a first
+            # visit. No contact text is kept and no hint authorizes a click.
+            if name in TARGETS or not s.get("active") or not s.get("shiftStart"):return
+            token=w.token(box.crop(px))
+            if token not in self.stamp_cache:
+                if len(self.stamp_cache)>96:self.stamp_cache.clear()
+                self.stamp_cache[token]=stamp_label(px,box,ocr)
+            age=badge_age(self.stamp_cache[token] or "",s["now"])
+            if age is not None and (s["now"]-age>=s["shiftStart"] or
+                 age==60 and self.clear_at.get(name,0)>=s["shiftStart"]):
+                self.first_badges.setdefault(name,(s["window"],now+max(30,300-age)))
+        rows,main=list_rows(px,geo,ocr,self.cache,record)
+        self.global_badge=main
+        self.last_side=hashlib.sha256(str(rows).encode()).hexdigest()[:16]
+        byname={n:g for g,n in self.names.items()}
+        other=skipped=visible=dots=0
+        self.flags={}
+        for name,badge,external in rows:
+            dots+=int(badge)
+            if not name:
+                skipped+=1
+                other+=int(badge)
+                continue
+            if not badge and name not in TARGETS:
+                if len(self.clear_at)>320:self.clear_at.clear()
+                self.clear_at[name]=s.get("now",0)
+            g=byname.get(name,0)
+            if g:
+                if self.catalog.get(g,[None,None])[1]=="忽略":continue
+                self.flags[g]=badge
+                visible+=1
+                self.report.event(name,"列表",badge,"有未读" if badge else "")
+                if badge:self.hints[g]=now
+                else:self.hints.pop(g,None)
+            else:
+                other+=int(badge)
+                previous=self.probes.get(name)
+                changed=badge and not (previous and previous[1])
+                if changed and self.cool.get(name,0)>now+90:self.cool[name]=now+12
+                self.probes[name]=(now,badge,external or "群" in name)
+        self.probes={n:x for n,x in self.probes.items() if now-x[0]<360 and n not in byname}
+        self.hints={k:v for k,v in self.hints.items() if now-v<240}
+        self.report.stat(dict(visible=visible,other=other,dots=dots,total=main,page=abs(self.page),skipped=skipped))
+
+    def proved(self,name):
+        self.calibrated=True
+        if name in self.names.values():return
+        hint=self.probes.get(name,(0,False,False))
+        self.report.event(name,"群聊",hint[1],"有未读" if hint[1] else "")
+        self.probes.pop(name,None)
+        self.cool[name]=time.monotonic()+90
+    def visited_group(self,g,status="已查看"):
+        now=time.monotonic()
+        self.visited[g]=now
+        self.hints.pop(g,None)
+        prev,old=self.visit_report.get(g,(0,""))
+        if now-prev>=18 or status!=old:
+            self.report.event(self.names[g],"查看",False,status)
+            self.visit_report[g]=now,status
+    def choose(self,v):
+        s=self.sync()
+        now=time.monotonic()
+        g=v["group"]
+        if not s.get("monitor") or v.get("dest") or v.get("ticket") or v.get("fresh") or self.q.current():return
+        # Unread groups supersede background discovery. Only proven groups can be opened.
+        if now-self.last_switch<9:return
+        if self.sessions.get(g,{}).get("candidate") and self.sessions[g]["sent"] and now-self.sessions[g]["sent"]<4:return
+        dests=[i for i,p in self.catalog.items() if p[1]!="忽略" and i!=g and
+               now-self.cool.get(i,0)>0 and (i not in self.visited or i in self.hints or
+               (p[3] and s.get("active") and now-self.visited[i]>70))]
+        for i in (1,2,3):
+            if i!=g and i in self.hints and now>self.cool.get(i,0):
+                dests.append(i)
+        if s.get("active"):
+            # Round-robin fallback even if the badge is hidden by pinned chats.
+            for i in s.get("rooms",[]):
+                if i!=g and i not in dests and now>self.cool.get(i,0):
+                    row=s.get("rows",{}).get(str(i),{})
+                    if (now-self.visited.get(i,-150)>55 or i in self.hints or
+                            row.get("state")=="待回群复核" or
+                            row.get("state")=="等待人工" and s["now"]>=row["due"]):
+                        dests.append(i)
+        def urgent(i):
+            r=s.get("rows",{}).get(str(i),{})
+            return r.get("state")=="待回群复核" or r.get("state")=="等待人工" and s.get("now",0)>=r.get("due",0)
+        # Even a long rotation must leave room to discover new unread chats.
+        if dests and not any(urgent(i) or i in self.hints for i in dests):
+            if now>=self.next_probe and any((h[1] or now-self.next_probe>=35) and self.cool.get(n,0)<now for n,h in self.probes.items()):
+                dests=[]
+            elif now>=self.sweep_at and now-self.sweep_at>=15:
+                self.sweep_at=now+(115 if self.global_badge else 300)
+                v["sweep"]=1
+                return
+        if dests:
+            def rank(i):
+                due=urgent(i)
+                return (0 if due else 1 if i in self.hints else 2 if i in s.get("rooms",[]) else 3,self.visited.get(i,0))
+            dest=min(dests,key=rank)
+            self.cool[dest]=now+35
+            self.last_switch=now
+            v.update(dest=dest,query=self.names[dest])
+            return
+        if now>=self.next_probe:
+            if not self.calibrated and not s.get("active") and not any(h[1] for h in self.probes.values()):
+                known=next((i for i in self.flags if i<=3 and i!=g),None)
+                if known:
+                    self.calibrated=True
+                    self.probe=self.names[known]
+                    self.next_probe=now+15
+                    v.update(dest=PROBE,query=self.probe)
+                    return
+            todo=[name for name,h in self.probes.items() if self.cool.get(name,0)<now]
+            if todo:
+                n=max(todo,key=lambda k:(self.probes[k][1],self.probes[k][2],self.probes[k][0]))
+                self.probe=n
+                self.next_probe=now+15
+                self.cool[n]=now+(110 if self.probes[n][1] or self.probes[n][2] else 1800)
+                v.update(dest=PROBE,query=n)
+                return
+        if now>=self.sweep_at:
+            self.sweep_at=now+(115 if self.global_badge else 300)
+            v["sweep"]=1
+
+    def dynamic(self,frame,geo,ocr,g,expected):
+        px=frame.pixels
+        if expected and expected!=g:return {"state":"title"},None
+        state,entry,_=composer(px,geo,ocr,"")
+        if state!="empty":return {"state":"busy"},None
+        confirmed=member_panel(px,geo,ocr)
+        if not confirmed:
+            self.report.event(self.names[g],"定位",False,"未确认群成员")
+        if not confirmed or self.catalog[g][1]=="忽略" or not self.q.schedule.get("monitor"):
+            rows,away,diag=[],False,{"noDir":1}
+        else:
+            rows,away,_,diag=w.read_chat(px,ocr,geo.chat)
+        if away:return {"state":"scroll"},None
+        rows=adaptive.attach_senders(px,geo.chat,rows,ocr)
+        b=geo.chat
+        return (dict(state="pending",group=g,title=frame.physical(geo.title),
+                     chat=frame.physical(Box(b.left+2,b.top+1,b.right-10,b.bottom-2)),entry=frame.physical(entry)),
+                dict(group=g,items25=rows,proved25=confirmed,uncertain25=bool(diag.get("noDir",0)) if isinstance(diag,dict) else True))
+
+    def commit(self,out,task):
+        g=out["group"]
+        v=dict(group=g,state="observed",readState="ready",fresh=0,hold=0)
+        s=self.sync()
+        policy=self.catalog.get(g)
+        if not s.get("monitor"):
+            self.first_badges.clear()
+            self.clear_at.clear()
+            self.sessions.pop(g,None)
+            return v,False
+        if not policy or policy[1]=="忽略" or not out.get("proved25"):
+            self.sessions.pop(g,None)
+            self.cool[g]=time.monotonic()+180
+            v.update(dest=1)
+            return v,False
+        rows=out["items25"]
+        def key(row):
+            m=row.message
+            sign=[m.direction,m.kind,m.text or "",staff_key(m.sender_name or "")]
+            return hashlib.sha256(repr(sign).encode()).hexdigest()[:24]
+        tail=[key(row) for row in rows][-10:]
+        marker=(s.get("window"),policy[2])
+        last=self.sessions.get(g)
+        stamp=time.monotonic()
+        baseline=not last or last["marker"]!=marker
+        unread=self.first_badges.pop(policy[0],None)
+        if baseline:
+            # A newly invited group may already have its first question.
+            # Never replay a previous shift, an edited staff policy, an
+            # unchanged already-seen message, or a timer after a restart.
+            seed=bool(unread and unread[0]==marker[0] and stamp<unread[1]
+                      and tail and not out["uncertain25"] and s.get("active")
+                      and g in s.get("rooms",[]) and not s["rows"].get(str(g))
+                      and (not last or last["marker"][0]!=marker[0] and last["tail"]!=tail))
+            last=self.sessions[g]=dict(marker=marker,tail=[] if seed else tail,stable=0,seq=0,candidate="",sent=0,status="已建立基线",check=0)
+        if last["tail"]!=tail:
+            old=last["tail"]
+            overlap=next((n for n in range(min(len(old),len(tail)),0,-1) if old[-n:]==tail[:n]),0)
+            append=bool(tail and (not old or overlap and overlap<len(tail)))
+            last.update(tail=tail,stable=0,candidate="",status="消息待核对",sent=0,check=0)
+            if append:
+                last["seq"]+=1
+                last["status"]="人工发言" if rows[-1].message.direction=="OUTBOUND" else "有新文字" if rows[-1].message.kind=="TEXT" else "已查看"
+                v["fresh"]=1
+                if g in s.get("rooms",[]) and s.get("active"):
+                    last["candidate"]=hashlib.sha256((str(g)+repr(marker)+str(last["seq"])+repr(tail)).encode()).hexdigest()[:32]
+        else:last["stable"]+=1
+        self.visited_group(g,last["status"])
+        if last["stable"]<1:
+            v["readState"]="checking"
+            return v,False
+        if g not in s.get("rooms",[]) or not s.get("active") or not policy[3] or policy[1]!="客户群":
+            return v,False
+        row=rows[-1] if rows else None
+        who=staff_key(row.message.sender_name or "") if row else ""
+        good=bool(row and row.message.direction=="INBOUND" and row.message.kind=="TEXT" and
+            (row.message.text or "").strip() and who and who not in {staff_key(n) for n in policy[4]} and
+            row.source=="label" and row.score>=.88 and row.message.status not in ("OCR_PARTIAL","SKU_UNCERTAIN")
+            and not out["uncertain25"])
+        r=s["rows"].get(str(g),{})
+        pending=r.get("anchor")
+        active=r.get("state") in ("等待人工","待内部回读","待回群复核","待原群回读")
+        def send(op,a):
+            if stamp-last["sent"]<7:return
+            last["sent"]=stamp
+            try:self.q.call(op,dict(window=s["window"],anchor=a,room=g,revision=policy[2]))
+            except (ValueError,OSError):pass
+        anchor=last["candidate"]
+        if pending and active and (not good or anchor!=pending):
+            send("dutyStop",pending)
+        elif good and anchor:
+            if not r.get("alertRef") and pending!=anchor:
+                send("dutyNew",anchor)
+            elif pending==anchor and r["state"] in ("等待人工","待回群复核") and r["due"]<=s["now"]:
+                send("dutyCheck",anchor)
+            elif pending==anchor and r["state"]=="待原群回读" and task and task["room"]==g and task.get("duty"):
+                x=task["duty"]
+                return v,(x["group"]==policy[0] and x["revision"]==policy[2] and x["anchor"]==anchor and x["window"]==s["window"])
+        return v,False
+
+
+def query_for(name):
+    part=""
+    size=0
+    for c in name:
+        size+=8 if ord(c)<128 else 15
+        if size>101:break
+        part+=c
+    return part.strip()
+
+def confirmed_result(px,reader,name,selection):
+    """Require a literal group category and full title followed by a member count."""
+    if not group_name(name) or not single(reader,px,Box(80,63,147,89),"群聊",.90):
+        return "no_section",None
+    for j in range(5):
+        y=121+64*j
+        line=reader.read(px,Box(134,y-21,365,y+23))
+        if not line:return "structure",None
+        label="".join(x.text.strip() for x in sorted(line,key=lambda x:x.box.left))
+        if "进入全局搜索" in label:return "no_match",None
+        if min(x.score for x in line)<.89 or any(abs(x.box.center[1]-y)>10 for x in line):return "name_count",None
+        match=re.fullmatch(r"(.+?)\s*(?:外部\s*)?[(（]\s*([0-9]{1,5})\s*[)）](?:\s*外部)?",label)
+        if not match or int(match[2])<1:return "name_count",None
+        if match[1].strip()!=name:continue
+        # Reject a matching text buried inside a longer, clipped row.
+        if min(x.box.left for x in line)>155 or max(x.box.right for x in line)>=363:return "structure",None
+        selection["matches"]=1
+        return "result",Box(142,y-10,167,y+11)
+    return "no_match",None

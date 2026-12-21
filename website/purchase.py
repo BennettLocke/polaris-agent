@@ -1,0 +1,615 @@
+"""Read-only ERP source, separate persistent outbox. Pilot restricted to three rooms."""
+
+import hashlib
+import hmac
+import json
+import os
+import re
+import secrets
+import sqlite3
+import sys
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from flask import g, request, jsonify
+import preview
+
+if not Path(__file__).with_name("contract22.py").is_file():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "desktop/lab22"))
+from contract22 import ROOMS, VERSION, SAMPLES, ACTIONS, check, render, line
+
+
+import parallel22 as parallel
+import notify23 as center
+import duty24 as duty
+import discovery25 as discovery
+
+
+def clock():
+    return int(time.time())
+
+
+def enc(o):
+    return json.dumps(o, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
+def digest(o):
+    return hashlib.sha256(enc(o).encode()).hexdigest()
+
+
+DEMO = "TEST2201"
+
+
+def defaults():
+    return [
+        {
+            "room": i,
+            "name": name,
+            "enabled": True,
+            "vendors": [],
+            "staff": [],
+            "priority": 2,
+            "format": "简短",
+            "role": "测试群",
+        }
+        for i, name in enumerate(ROOMS, 1)
+    ]
+
+
+@contextmanager
+def store(path):
+    db = sqlite3.connect(path, timeout=5)
+    db.row_factory = sqlite3.Row
+    try:
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS config(k TEXT PRIMARY KEY,v TEXT NOT NULL)")
+            db.execute("""CREATE TABLE IF NOT EXISTS jobs(id TEXT PRIMARY KEY, batch TEXT, ord TEXT, rev INTEGER, state TEXT,
+            created INTEGER, until INTEGER, updated INTEGER, grant_at INTEGER DEFAULT 0, data TEXT,actor INTEGER, reason TEXT DEFAULT '')""")
+            db.execute("CREATE INDEX IF NOT EXISTS jobs_by_order ON jobs(ord,rev)")
+            db.execute("CREATE INDEX IF NOT EXISTS jobs_ready ON jobs(state,created)")
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS trace(t INTEGER, id TEXT,op TEXT, actor INTEGER)"
+            )
+            parallel.init(db)
+            center.init(db)
+            for status, new, timeout, reason in (
+                ("queued", "expired", 0, "超过有效期"),
+                ("reserved", "review", 90, "输入未确认"),
+                ("submitted", "review", 90, "提交后未回读"),
+            ):
+                col = "until" if status == "queued" else "updated"
+                for old in db.execute(f"SELECT * FROM jobs WHERE state=? AND {col}<=?",
+                                      (status,clock()-timeout)).fetchall():
+                    transition(db,old,new,reason)
+            center.tick(db)
+            duty.tick(db)
+            yield db
+    finally:
+        db.close()
+
+
+def cfg(db, key, default=None):
+    row = db.execute("SELECT v FROM config WHERE k=?", (key,)).fetchone()
+    return json.loads(row[0]) if row else default
+
+
+def put(db, key, value):
+    db.execute("INSERT OR REPLACE INTO config VALUES(?,?)", (key, enc(value)))
+
+
+def log(db, key, op, user=0):
+    db.execute("INSERT INTO trace VALUES(?,?,?,?)", (clock(), key, op, user))
+
+
+def rooms(db):
+    return cfg(db, "rooms", defaults())
+
+
+def configure(db, body, user, vendors):
+    rows = body["rooms"]
+    check(body["base"] == cfg(db, "revision", 1), "群配置已变化，请刷新")
+    check(isinstance(rows, list) and len(rows) == 3)
+    taken = set()
+    clean = []
+    for i, row in enumerate(rows, 1):
+        check(row["room"] == i and row["name"] == ROOMS[i - 1], "群名不在测试范围")
+        check(
+            type(row["enabled"]) is bool
+            and row["format"] in ("简短", "核对")
+            and type(row["priority"]) is int
+            and row["priority"] in (1, 2, 3)
+        )
+        check(row["role"] in ("采购测试", "测试群", "只读"))
+        team = row.get("staff", [])
+        check(
+            isinstance(team, list)
+            and len(team) <= 20
+            and all(type(x) == str and x.strip() and x.isprintable() and len(x) <= 60 for x in team)
+        )
+        ids = row["vendors"]
+        check(
+            isinstance(ids, list) and all(type(x) is int and x in vendors for x in ids),
+            "请选择有效的供应商",
+        )
+        check(not taken.intersection(ids) and len(set(ids)) == len(ids), "同一供应商只能绑定一个群")
+        taken.update(ids)
+        clean.append(
+            dict(
+                room=i,
+                name=ROOMS[i - 1],
+                enabled=row["enabled"],
+                vendors=ids,
+                priority=row["priority"],
+                format=row["format"],
+                staff=list(dict.fromkeys(team)),
+                role=row["role"],
+            )
+        )
+    if rooms(db) != clean:
+        check(
+            not db.execute("SELECT 1 FROM jobs WHERE state IN ('reserved','submitted')").fetchone(),
+            "有任务正在发送，稍后再保存",
+        )
+        db.execute(
+            "UPDATE jobs SET state='cancelled',updated=?,reason='群设置已改，需重新创建' WHERE state='queued'",
+            (clock(),),
+        )
+        routes = parallel.profiles(db)
+        for k, value in routes.items():
+            if not any(
+                int(k) in r["vendors"]
+                and r["name"] == value["group"]
+                and r["enabled"]
+                and r["role"] != "只读"
+                for r in clean
+            ):
+                value["mode"] = "off"
+        put(db, "routes22", routes)
+        put(db, "rooms", clean)
+        put(db, "revision", body["base"] + 1)
+        log(db, "groups", "config", user)
+
+
+def suppliers(transaction):
+    with transaction() as q:
+        q("START TRANSACTION READ ONLY")
+        return {
+            int(x["id"]): x["name"]
+            for x in q(
+                """SELECT id,name FROM party WHERE kind IN ('supplier','both') AND deleted_at IS NULL AND status='active' ORDER BY id"""
+            ).fetchall()
+        }
+
+
+def source(transaction, order):
+    if order == DEMO:
+        return [
+            dict(
+                id=i,
+                code=a,
+                qty=b,
+                unit=c,
+                vendor=-i,
+                title="模拟商品" + str(i),
+                color="",
+                stamp="demo",
+            )
+            for i, (a, b, c) in enumerate(SAMPLES, 1)
+        ]
+    check(
+        isinstance(order, str) and re.fullmatch(r"[a-zA-Z0-9_-]{2,80}", order), "请输入完整销售单号"
+    )
+    with transaction() as q:
+        q("START TRANSACTION READ ONLY")
+        rows = q(
+            """SELECT i.id,i.sku_no_snapshot AS code,i.quantity AS qty,u.name AS unit,
+        CASE WHEN p.id IS NOT NULL THEN COALESCE(NULLIF(s.default_supplier_id,0),p.default_supplier_id) END vendor,
+        i.title_snapshot AS title,i.color_snapshot AS color,o.updated_at AS stamp
+        FROM sales_order o JOIN sales_order_item i ON i.sales_order_id=o.id
+        LEFT JOIN product_sku s ON s.id=i.sku_id AND s.sku_no=i.sku_no_snapshot AND s.deleted_at IS NULL AND s.status='active'
+        LEFT JOIN product_spu p ON p.id=s.spu_id AND p.deleted_at IS NULL AND p.status='active'
+        LEFT JOIN product_unit u ON i.unit_id=u.id AND u.is_enabled=1
+        WHERE o.sales_no=? AND o.status IN ('confirmed','completed') AND o.deleted_at IS NULL AND o.canceled_at IS NULL
+        ORDER BY i.line_no LIMIT 101""",
+            order,
+        ).fetchall()
+    check(rows and len(rows) <= 100, "单号不存在、已取消或明细超过 100 行")
+    return [dict(x, qty=str(x["qty"]), stamp=str(x["stamp"])) for x in rows]
+
+
+def match(groups, vendor):
+    choices = [
+        x
+        for x in groups
+        if (vendor and (vendor in x["vendors"] or vendor == -x["room"]))
+        and x["enabled"]
+        and x["role"] != "只读"
+    ]
+    check(len(choices) == 1, "供应商缺失、未绑定或目标群暂停，请核对群管理")
+    return choices[0]
+
+
+def plan(db, body, items, vendors):
+    order = body["order"]
+    kind = body["kind"]
+    check(kind in ACTIONS)
+    check(body["stamp"] == digest(items), "原单已修改，请重新读取")
+    prior = db.execute(
+        "SELECT * FROM jobs WHERE ord=? ORDER BY rev DESC,created DESC", (order,)
+    ).fetchall()
+    rev = (prior[0]["rev"] if prior else 0) + 1
+    check(rev == body["rev"], "同一销售单已创建任务，请先刷新")
+    check(
+        not any(x["state"] in ("queued", "reserved", "submitted", "review") for x in prior),
+        "原单仍有未完成或待核对任务",
+    )
+    done = [x for x in prior if x["state"] in ("confirmed", "verified")]
+    check(
+        (not done and kind == "进货") or (done and kind != "进货"),
+        "已发单请使用追加、更正或取消，首次请选择进货",
+    )
+    groups = rooms(db)
+    selected = body["lines"]
+    check(isinstance(selected, list) and 1 <= len(selected) <= 40, "请选择 1 至 40 行")
+    seen = set()
+    batches = {}
+    for pair in selected:
+        check(
+            type(pair) == list and len(pair) == 2 and type(pair[0]) is int and pair[0] not in seen
+        )
+        key, qty = pair
+        seen.add(key)
+        row = next((i for i in items if i["id"] == key), None)
+        check(
+            row and (row["vendor"] in vendors or order == DEMO), "请先在 ERP 核对商品和厂家的绑定"
+        )
+        if order == DEMO:
+            check(qty == row["qty"], "联调样例只用预设数量")
+        match(groups, row["vendor"])
+        line(row["code"], qty, row["unit"])
+        batches.setdefault(row["vendor"], []).append([row["code"], qty, row["unit"]])
+    parts = []
+    for vendor, lines in batches.items():
+        dest = match(groups, vendor)
+        part = None
+        for entry in lines:
+            if part and len(part["items"]) < 4:
+                more = dict(part, ref="0000", items=part["items"] + [entry])
+                if kind in ("更正", "取消"):
+                    more["original"] = "0000"
+                try:
+                    render(more)
+                except ValueError:
+                    pass
+                else:
+                    part["items"].append(entry)
+                    continue
+            part = dict(
+                vendor=vendor,
+                room=dest["room"],
+                priority=dest["priority"],
+                format=dest["format"],
+                kind=kind,
+                items=[entry],
+            )
+            parts.append(part)
+    start = cfg(db, "seq", 2200)
+    for n, p in enumerate(parts, 1):
+        ref = start + n
+        check(ref <= 9999, "试点单号用尽，请暂停")
+        p["ref"] = str(ref)
+        p["text"] = render(p)
+        if kind in ("取消", "更正"):
+            linked = next(
+                (
+                    json.loads(x["data"])
+                    for x in done
+                    if json.loads(x["data"])["vendor"] == p["vendor"]
+                    and json.loads(x["data"])["room"] == p["room"]
+                    and [a[0] for a in p["items"]] == [b[0] for b in json.loads(x["data"])["items"]]
+                ),
+                None,
+            )
+            check(linked and linked["kind"] != "取消", "须与已发的原群、厂家和款号一致")
+            p["original"] = linked["ref"]
+            p["text"] = render(p)
+    return parts
+
+
+def create(db, body, items, vendors, user):
+    parts = plan(db, body, items, vendors)
+    base = cfg(db, "revision", 1)
+    token = digest([parts, body["stamp"], base, body["order"], body["rev"]])
+    if body["op"] == "preview":
+        return dict(parts=parts, token=token)
+    check(not cfg(db, "paused", False), "队列暂停中")
+    check(body.get("token") == token, "预览已变化，请再次核对")
+    batch = secrets.token_hex(8)
+    for part in parts:
+        key = secrets.token_hex(16)
+        part.update(stamp=body["stamp"], id=key, config=base)
+        db.execute(
+            """INSERT INTO jobs(id,batch,ord,rev,state,created,until,updated,data,actor)
+            VALUES(?,?,?,?,'queued',?,?,?,?,?)""",
+            (
+                key,
+                batch,
+                body["order"],
+                body["rev"],
+                clock(),
+                clock() + 1800,
+                clock(),
+                enc(part),
+                user,
+            ),
+        )
+        log(db, key, "queued", user)
+    put(db, "seq", cfg(db, "seq", 2200) + len(parts))
+    return {"batch": batch, "count": len(parts)}
+
+
+def snapshot(db):
+    return dict(
+        parallel=parallel.info(db),
+        center=center.snapshot(db),
+        duty=duty.state(db),
+        discovery=discovery.state(db),
+        rooms=rooms(db),
+        base=cfg(db, "revision", 1),
+        paused=cfg(db, "paused", False),
+        device=cfg(db, "device", {}),
+        now=clock(),
+        jobs=[
+            dict(dict(x), data=json.loads(x["data"]))
+            for x in db.execute("SELECT * FROM jobs ORDER BY rowid DESC LIMIT 100")
+        ],
+    )
+
+
+def manage(db, b, user):
+    if b["op"] == "pause":
+        check(type(b["value"]) is bool)
+        if center.session(db):
+            check(b["value"],"请先停止当前联调")
+            center.stop(db)
+        put(db, "paused", b["value"])
+        duty.tick(db)
+        log(db, "queue", "pause" if b["value"] else "resume", user)
+    else:
+        action = b["op"]
+        key = b["id"]
+        required, new = {
+            "cancel": ("queued", "cancelled"),
+            "verified": ("review", "verified"),
+            "unsent": ("review", "unsent"),
+        }[action]
+        check(
+            db.execute(
+                "UPDATE jobs SET state=?,updated=?,reason='人工核实' WHERE state=? AND id=?",
+                (new, clock(), required, key),
+            ).rowcount
+            == 1,
+            "状态已变化，请刷新核对",
+        )
+        log(db, key, action, user)
+        center.transition(db,db.execute("SELECT * FROM jobs WHERE id=?",(key,)).fetchone(),new)
+    return snapshot(db)
+
+
+def transition(db, row, state, reason=""):
+    db.execute(
+        "UPDATE jobs SET state=?,updated=?,reason=? WHERE id=?", (state, clock(), reason, row["id"])
+    )
+    log(db, row["id"], state)
+    center.transition(db,row,state)
+
+
+def device(db, b, lookup):
+    op = b["op"]
+    current = clock()
+    if op=="scan25":return discovery.observe(db,b)
+    if op in ("dutyNew","dutyCheck","dutyStop"):
+        return duty.signal(db,b)
+    if op == "poll":
+        if "desk" in b:
+            check(b["desk"] in duty.HEALTH and type(b.get("current")) is int and 0<=b["current"]<=204)
+            put(db,"desk24",dict(status=b["desk"],room=b["current"],at=current))
+        center.recovered(db)
+        put(db, "device", dict(version=b["worker"], at=current, station=b["station"]))
+    else:
+        row = db.execute("SELECT * FROM jobs WHERE id=?", (b["id"],)).fetchone()
+        check(row, "任务不存在")
+        task = json.loads(row["data"])
+        check(task["room"] == b["room"] and b["tag"] == digest(task), "任务版本不一致")
+        state = row["state"]
+        if op in ("confirmed", "uncertain"):
+            # A confirmed click can be reconciled after connectivity returns.
+            if state in ("confirmed", "verified", "unsent"):
+                return dict(ok=True)
+            check(state in ("submitted", "review", "reserved"))
+            if op == "confirmed":
+                check(row["grant_at"] > 0)
+                transition(db, row, "confirmed")
+                put(db, "cool", current + int(task.get("gap",30)))
+            else:
+                transition(db, row, "review", "草稿或气泡待核对")
+            return dict(ok=True)
+    pilot=center.session(db)
+    if cfg(db,"paused",False) and not pilot:
+        return dict(ok=False,reason="paused")
+    if op!="poll" and pilot and row["batch"]!=pilot["batch"]:
+        return dict(ok=False,reason="paused")
+    if op in ("found","missing","multiple","unresolved"):
+        check(state=="queued" and current<row["until"] and row["grant_at"]==0)
+        check(not task.get("trial") or pilot.get("batch")==row["batch"])
+        if op=="found":
+            check(task["kind"]=="群定位" and task.get("manual")=="search")
+            center.verify(db,row,task)
+            transition(db,row,"located")
+            put(db,"cool",current+int(task.get("gap",30)))
+        else:
+            transition(db,row,"lookup_failed",dict(missing="群聊未找到",multiple="存在同名群",unresolved="搜索结果不确定")[op])
+        return {"ok":True}
+    if op != "submit" and (
+        cfg(db, "cool", 0) > current
+        or db.execute("SELECT 1 FROM jobs WHERE state IN ('reserved','submitted')").fetchone()
+    ):
+        return dict(ok=False, reason="busy")
+    if op == "poll":
+        row = db.execute("""SELECT * FROM jobs WHERE state='queued'
+            AND ((? IS NULL AND COALESCE(json_extract(data,'$.trial'),0)=0) OR batch=?)
+            ORDER BY (created+COALESCE(json_extract(data,'$.priority'),2)*20),rowid LIMIT 1""",
+            (pilot.get("batch"),pilot.get("batch"))).fetchone()
+        if not row:
+            return dict(ok=True, job=None)
+        task = json.loads(row["data"])
+    else:
+        check(
+            (op == "take" and state == "queued")
+            or (op == "submit" and state == "reserved" and current - row["updated"] <= 22),
+            "过期或已锁定",
+        )
+    try:
+        check(
+            row["until"] > current
+            and cfg(db, "revision", 1) == task["config"]
+        )
+        check(task["text"] == render(task))
+        if "duty" in task: duty.verify(db,row,task)
+        else: center.verify(db,row,task)
+        if "duty" in task or "event" in task or "alert" in task or task.get("trial"):
+            pass
+        elif op != "poll" and "receipt" in task:
+            parallel.verify(db, task, lookup.erp)
+        elif op != "poll" and row["ord"] != DEMO:
+            src, vs = lookup(row["ord"])
+            check(digest(src) == task["stamp"] and task["vendor"] in vs)
+    except ValueError:
+        transition(db, row, "review", "原单、有效期或群配置有变化")
+        return dict(ok=False)
+    if op == "poll":
+        keys = {"id", "kind", "items", "ref", "original", "format", "room", "text", "receipt","event","trial","alert","manual","duty"}
+        return dict(
+            ok=True, job=dict({k: v for k, v in task.items() if k in keys}, tag=digest(task))
+        )
+    if op == "take":
+        check(task["kind"]!="群定位")
+        transition(db, row, "reserved")
+    elif op == "submit":
+        transition(db, row, "submitted")
+        db.execute("UPDATE jobs SET grant_at=? WHERE id=?", (current, row["id"]))
+        put(db, "cool", current + 30)
+    else:
+        raise ValueError("无效请求")
+    return dict(ok=True)
+
+
+def register(app, file, transaction, require):
+    path = (
+        str(file) + ".orders"
+        if file
+        else str(
+            Path(os.environ.get("STATE_DIRECTORY", "/var/lib/polaris-knowledge"))
+            / "purchase.sqlite3"
+        )
+    )
+
+    def lookup(order):
+        items = source(transaction, order)
+        return items, ({} if order == DEMO else suppliers(transaction))
+
+    lookup.erp = transaction
+
+    @app.route("/api/polaris/purchase", methods=["POST", "GET"])
+    def admin():
+        try:
+            if request.method == "GET":
+                vs = suppliers(transaction)
+                with store(path) as db:
+                    return jsonify(**snapshot(db), vendors=vs)
+            b = g.body
+            op = b["op"]
+            if op=="group25":
+                with store(path) as db:
+                    return jsonify(discovery.configure(db,b,g.actor))
+            if op in ("dutySave","dutyTrial"):
+                with store(path) as db:
+                    return jsonify(duty.configure(db,b,g.actor))
+            if op in ("manualPreview","manualStart","caseAction","casePreview","caseRetry","caseList"):
+                return jsonify(center.handle(path,transaction,b,g.actor))
+            if op in ("center23","trial23","trialProof23"):
+                vs=suppliers(transaction) if op!="center23" else {}
+                with store(path) as db:
+                    return jsonify(center.admin(db,b,g.actor,vs))
+            if op in parallel.OPS:
+                return jsonify(parallel.admin(path, transaction, b, g.actor))
+            if op in ("read", "preview", "create"):
+                order = b["order"].strip().upper()
+                b["order"] = order
+                items, vs = lookup(order)
+                with store(path) as db:
+                    if op == "read":
+                        rev = db.execute(
+                            "SELECT COALESCE(MAX(rev),0)+1 FROM jobs WHERE ord=?", (order,)
+                        ).fetchone()[0]
+                        return jsonify(order=order, stamp=digest(items), rev=rev, lines=items)
+                    return jsonify(create(db, b, items, vs, g.actor))
+            if op == "config":
+                vs = suppliers(transaction)
+                with store(path) as db:
+                    configure(db, b, g.actor, vs)
+                    return jsonify(snapshot(db))
+            with store(path) as db:
+                return jsonify(manage(db, b, g.actor))
+        except ValueError as e:
+            return jsonify(error=str(e)[:85]), 400
+        except (KeyError, TypeError, AttributeError):
+            return jsonify(error="字段不完整，请刷新核对"), 400
+
+    @app.post("/api/polaris-agent/purchase")
+    def push():
+        auth = request.headers.get("Authorization", "")
+        require(re.fullmatch(r"Bearer [A-Za-z0-9_-]{48}", auth), 401)
+        settings = preview.settings()
+        require(
+            g.sid == settings["station"]
+            and hmac.compare_digest(
+                hashlib.sha256(auth[7:].encode()).hexdigest(), settings["digest"]
+            ),
+            401,
+        )
+        b = g.body
+        require(
+            b.get("worker") in ("0.25.0",VERSION)
+            and b.get("op") in ("scan25","dutyNew","dutyCheck","dutyStop","poll", "take", "submit", "confirmed", "uncertain","found","missing","multiple","unresolved")
+        )
+        require(
+            set(b)
+            == (
+                {"op","worker","station","scan","events"} if b["op"]=="scan25"
+                else ({"op","worker","station","room","anchor","window"}|({"revision"} if type(b.get("room")) is int and b["room"]>4 else set())) if b["op"].startswith("duty")
+                else {"op","worker","station","desk","current"} if b["op"]=="poll" and "desk" in b
+                else {"op", "worker", "station"} if b["op"] == "poll"
+                else {"op", "worker", "station", "room", "id", "tag"}
+            )
+        )
+        with transaction(file) as q:
+            if not file:
+                q("START TRANSACTION READ ONLY")
+            require(
+                q(
+                    """SELECT station FROM polaris_device WHERE station=? AND revoked=0 AND paused=0
+                AND local_pause=0 AND desktop='online' AND seen>=? AND applied=revision""",
+                    g.sid,
+                    clock() - 90,
+                ).fetchone(),
+                403,
+            )
+        try:
+            with store(path) as db:
+                result=device(db,b,lookup)
+                if b["op"]=="poll": result["duty"]=duty.state(db,True)
+                return jsonify(result)
+        except (ValueError, KeyError, TypeError):
+            return jsonify(ok=False), 409

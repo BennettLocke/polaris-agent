@@ -1,0 +1,259 @@
+"""Shared by the isolated website service and B. No free-form message field."""
+
+import re
+from decimal import Decimal
+
+VERSION = "0.25.1"
+ROOMS = ("北极星测试群", "北极星测试群2", "北极星测试群3")
+ACTIONS = ("进货", "追加", "更正", "取消")
+UNITS = (
+    "套",
+    "个",
+    "张",
+    "捆",
+    "斤",
+    "件",
+    "只",
+    "包",
+    "箱",
+    "袋",
+    "盒",
+    "条",
+    "本",
+    "卷",
+    "公斤",
+    "千克",
+    "克",
+    "米",
+    "瓶",
+    "对",
+)
+SAMPLES = (("SJ1111", "300", "套"), ("SJ1047", "200", "套"), ("SJ2026", "100", "套"))
+
+
+def check(ok, msg="请检查通知字段"):
+    if not ok:
+        raise ValueError(msg)
+
+
+def line(code, amount, unit):
+    check(type(code) is str and re.fullmatch("SJ[0-9]{3,6}", code), "仅支持标准 SJ 款号")
+    check(
+        type(amount) is str
+        and re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,3})?", amount)
+        and Decimal(amount) > 0,
+        "数量应大于零，至多三位小数",
+    )
+    check(unit in UNITS, "计量单位待核对")
+    return code + "需" + format(Decimal(amount).normalize(), "f") + unit
+
+
+CENTER = "北极星通知中心"
+TARGETS = ROOMS + (CENTER,)
+EVENTS = {"sent": "进货通知已发送", "posted": "进货已入库", "review": "进货通知待核对", "failed": "进货通知未发出"}
+
+
+FAULTS = ("未找到厂家","厂家归属冲突","厂家未绑定群","群聊未找到","存在同名群","搜索结果不确定",
+          "商品资料异常","发送待核对","确认未发送","通知已过期","设备恢复","群配置变化")
+
+
+DUTY_TEXT = {
+    "standard": {
+        "night":"收到，设计师已下班，我已通知同事，明天上班后会尽快联系您。",
+        "dawn":"收到，我已通知同事，设计师今天上班后会尽快联系您。",
+        "morning":"早上好，设计师即将上班，我已通知同事，稍后会联系您。",
+    },
+    "short": {
+        "night":"收到，已通知设计师，明天上班后联系您。",
+        "dawn":"收到，已通知设计师，今天上班后联系您。",
+        "morning":"早上好，设计师即将上班，稍后联系您。",
+    },
+}
+
+
+MAX_ROOM=204
+GROUP_PATTERN=r"[\u3400-\u9fffA-Za-z0-9（）()【】· _\-&+]{2,24}"
+
+def group_name(name):
+    return (type(name) is str and name==name.strip() and re.fullmatch(GROUP_PATTERN,name)
+            and not re.fullmatch(r"[0-9 ]+",name) and "  " not in name)
+
+def duty_text(task):
+    x=task["duty"]
+    g=x["room"]
+    check(type(g) is int and (1<=g<=3 or 5<=g<=MAX_ROOM))
+    fields={"room","anchor","window","phase","style"}
+    if g>4:
+        fields.update(("group","revision"))
+        check(group_name(x["group"]) and x["group"] not in TARGETS and type(x["revision"]) is int and x["revision"]>0)
+    check(set(x)==fields and type(task["room"]) is int)
+    check(re.fullmatch(r"[a-f0-9]{32}",x["anchor"]) and re.fullmatch(r"[a-f0-9]{32}",x["window"]))
+    check(not task["items"] and re.fullmatch("[0-9]{4}",task["ref"]) and
+          not any(k in task for k in ("trial","receipt","alert","event","manual","original")))
+    check(x["style"] in DUTY_TEXT)
+    if task["kind"]=="值班提醒":
+        check(task["room"]==4 and x["phase"]=="notice")
+        return "值班待跟进，"+(ROOMS[g-1] if g<4 else x["group"])+"有新消息，测试"+task["ref"]
+    check(task["kind"]=="下班回复" and task["room"]==x["room"] and x["phase"] in DUTY_TEXT[x["style"]])
+    return DUTY_TEXT[x["style"]][x["phase"]]
+
+
+def render(task):
+    if "duty" in task:
+        return duty_text(task)
+    if task.get("kind") in ("群定位","异常提醒"):
+        room=task["room"]
+        check(type(room) is int and room in (1,2,3,4) and task["items"]==[])
+        check("receipt" not in task and "event" not in task and re.fullmatch("[0-9]{4}",task["ref"]))
+        if task["kind"]=="群定位":
+            check(task.get("trial") is True and task.get("manual")=="search")
+            return "仅定位"+TARGETS[room-1]
+        x=task["alert"]
+        check(room==4 and set(x)=={"reason","product","detail","demo"} and type(x["demo"]) is bool)
+        check(x["reason"] in FAULTS)
+        return "\n".join([("模拟异常" if x["demo"] else "进货异常")+"："+x["reason"],
+                          "商品："+field(x["product"],23),"说明："+field(x["detail"],22),
+                          "测试"+task["ref"]+"请核对"])
+    if "event" in task or task.get("room")==4:
+        check("event" in task)
+        return internal(task)
+    check(task["kind"] in ACTIONS and type(task["room"]) is int and 1 <= task["room"] <= 3)
+    check(type(task["ref"]) is str and re.fullmatch("[0-9]{4}", task["ref"]))
+    check(task["format"] in ("简短", "核对"))
+    check(1 <= len(task["items"]) <= 4)
+    body = "，".join(line(*item) for item in task["items"])
+    if "receipt" in task:
+        return notification(task)
+    msg = (
+        task["kind"]
+        + "测试"
+        + task["ref"]
+        + "单"
+        + body
+        + ("请勿备货" if task["format"] == "简短" else "仅核对勿备货")
+    )
+    if task.get("original"):
+        check(re.fullmatch("[0-9]{4}", task["original"]))
+        msg = msg.replace("单", "单原" + task["original"] + "单", 1)
+    check(len(msg) <= 39, "通知过长，请拆分明细")
+    return msg
+
+
+def validate(task):
+    check(type(task) == dict and re.fullmatch("[a-f0-9]{32}", task["id"]))
+    check(task["text"] == render(task))
+    return task
+
+
+# The desktop and service independently render the same fields. Never accept
+# unstructured chat text or a customer/supplier-provided order note as a message.
+DEFAULT_TEMPLATE = "商品：{商品}\n颜色：{颜色}\n进货：{进货量}\n备注：送至{仓库}"
+LEGACY_TEMPLATE = "{商品明细}送{仓库}"
+DETAIL = "{商品}{颜色}{数量}{单位}{整件}"
+FIELDS = (
+    "进货量",
+    "商品明细",
+    "商品",
+    "颜色",
+    "数量",
+    "单位",
+    "整件",
+    "仓库",
+    "厂家",
+    "进货备注",
+    "到货时间",
+)
+SAFE = r"[A-Za-z0-9.，。！、：·（）\-\u3400-\u9fff]"
+TOKEN = re.compile(r"\{([^{}]+)\}")
+
+
+def field(value, size=20, optional=False):
+    check(type(value) is str and (optional or value) and len(value) <= size, "字段为空或过长")
+    check(re.fullmatch(SAFE + "*", value), "字段含不支持的字符")
+    check(
+        not re.search(r"[0-9]{7,}|https?|www|[Ss][Jj][0-9]{3,}|备货|进货测试", value, re.I),
+        "请勿填入联系方式、款号或备货指令",
+    )
+    return value
+
+
+def pattern(value):
+    check(isinstance(value, str) and 0 < len(value) <= 128, "请填写通知模板")
+    names = TOKEN.findall(value)
+    check(all(n in FIELDS for n in names) and len(names) == len(set(names)), "模板变量未知或重复")
+    if "\n" in value:
+        check(value.startswith(DEFAULT_TEMPLATE), "请保留商品、颜色、进货、备注四行和仓库")
+        tail = value[len(DEFAULT_TEMPLATE):]
+        check(re.fullmatch(r"(?:[，、]?\{(?:进货备注|到货时间)\}){0,2}", tail), "备注仅可追加进货备注、到货时间")
+        return value
+    check("进货量" not in names, "请使用四行模板")
+    field(TOKEN.sub("", value), 28, True)
+    value = value.replace("{商品明细}", DETAIL)
+    for n in ("商品", "颜色", "数量", "单位", "仓库"):
+        check(value.count("{" + n + "}") == 1, "需包含一次商品、颜色、数量、单位和仓库")
+    check("{数量}{单位}" in value, "数量与单位必须相邻")
+    check(value.count("{整件}") <= 1, "整件变量重复")
+    return value
+
+
+def notification(task):
+    r = task["receipt"]
+    check(task["kind"] == "进货" and len(task["items"]) == 1 and not task.get("original"))
+    sku, amount, unit = task["items"][0]
+    check(
+        type(r) is dict
+        and set(r)
+        == {"title", "color", "warehouse", "vendor", "pack", "template", "note", "arrival"}
+    )
+    qty = Decimal(amount)
+    whole = ""
+    if r["pack"]:
+        check(
+            type(r["pack"]) is int and 1 < r["pack"] <= 1000000 and qty % r["pack"] == 0,
+            "整件与进货数量不一致",
+        )
+        whole = "共" + str(int(qty / r["pack"])) + "件"
+    values = {
+        "商品": field(r["title"]),
+        "颜色": field(r["color"]),
+        "仓库": field(r["warehouse"]),
+        "数量": format(qty.normalize(), "f"),
+        "单位": unit,
+        "整件": whole,
+        "进货量": whole[1:] if whole else format(qty.normalize(), "f") + unit,
+        "厂家": field(r["vendor"], 48),
+        "进货备注": field(r["note"], 10, True),
+        "到货时间": field(r["arrival"], 10, True),
+    }
+    fmt = pattern(r["template"])
+    for name in ("进货备注", "到货时间"):
+        check("{" + name + "}" not in fmt or values[name], "请先填写" + name)
+    body = TOKEN.sub(lambda m: values[m.group(1)], fmt)
+    if "\n" in fmt:
+        suffix = "（测试" + task["ref"] + "，请勿备货）"
+        msg = body + suffix
+        check(max(map(len, msg.split("\n"))) <= 32, "单行超过32字，请缩短备注或转人工")
+        return msg
+    msg = "进货测试" + task["ref"] + "单" + sku + body + "请勿备货"
+    check(len(msg) <= 39, "通知超过 39 字，请缩短模板或转人工")
+    return msg
+
+
+def internal(task):
+    """Internal events cannot be addressed to suppliers or carry arbitrary body text."""
+    e = task["event"]
+    check(type(task["room"]) is int and task["room"] == 4 and task["kind"] == "内部通知")
+    check(not task.get("items") and "receipt" not in task and not task.get("original"))
+    check(set(e) == {"type","vendor","title","color","amount","warehouse","time","source","style"})
+    check(e["type"] in EVENTS and e["style"] in ("商品优先","厂家优先"))
+    check(re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d",e["time"]))
+    check(re.fullmatch(r"[0-9]{4}",task["ref"]) and re.fullmatch(r"[0-9]{4}",e["source"]))
+    check(e["source"]!=task["ref"])
+    check(re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,3})?(?:"+"|".join(UNITS)+")",e["amount"]))
+    a = "厂家：" + field(e["vendor"], 24) + "，送至" + field(e["warehouse"])
+    b = "商品：" + field(e["title"]) + field(e["color"]) + e["amount"]
+    rows = [EVENTS[e["type"]], a, b, "测试"+task["ref"]+"原单"+e["source"]+" "+e["time"]]
+    if e["style"]=="商品优先":
+        rows[1],rows[2]=b,a
+    check(max(map(len,rows))<=32, "内部通知单行过长")
+    return "\n".join(rows)

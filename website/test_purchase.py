@@ -1,0 +1,833 @@
+import os
+import time
+import tempfile
+import unittest
+from unittest.mock import patch
+import hashlib
+import console, purchase as p
+
+
+class Purchases(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.path = os.path.join(d.name, "test.db")
+        self.c = console.create_app(self.path, lambda c: 9 if c == "admin" else None).test_client()
+        self.c.set_cookie("session", "admin")
+        self.header = {"X-Polaris-Admin": "1", "Origin": console.ORIGIN}
+        self.api = "/api/polaris/purchase"
+        self.key = "T" * 48
+        self.sid = "ec2b1005"
+        with console.transaction(self.path) as q:
+            q(
+                "INSERT INTO polaris_device(station,digest,revision,applied,minutes,paused,seen,desktop) VALUES(?,?,1,1,5,0,?,'online')",
+                self.sid,
+                "fake",
+                int(time.time()),
+            )
+        for ctx in (
+            patch.object(
+                p.preview,
+                "settings",
+                return_value={
+                    "station": self.sid,
+                    "digest": hashlib.sha256(self.key.encode()).hexdigest(),
+                },
+            ),
+            patch.object(p, "suppliers", return_value={5: "测试厂家"}),
+        ):
+            ctx.start()
+            self.addCleanup(ctx.stop)
+        self.fixture = {
+            "order": p.DEMO,
+            "kind": "进货",
+            "rev": 1,
+            "lines": [[i, x[1]] for i, x in enumerate(p.SAMPLES, 1)],
+            "stamp": p.digest(p.source(None, p.DEMO)),
+        }
+
+    def post(self, op, **kw):
+        return self.c.post(self.api, json=dict(kw, op=op), headers=self.header)
+
+    def get(self):
+        return self.c.get(self.api).json
+
+    def b(self, op="poll", job=None, **kw):
+        body = {"worker": "0.25.1", "op": op, "station": self.sid}
+        if job:
+            body.update({k: job[k] for k in ("room", "id", "tag")})
+        return self.c.post(
+            "/api/polaris-agent/purchase",
+            json=dict(body, **kw),
+            headers={"Authorization": "Bearer " + self.key},
+        )
+
+    def queue(self):
+        plan = self.post("preview", **self.fixture)
+        assert plan.status_code == 200, plan.data
+        self.fixture.update(token=plan.json["token"])
+        assert self.post("create", **self.fixture).json["count"] == 3
+        return self.b().json["job"]
+
+    def schedule24(self, at="2026-12-21 20:01"):
+        self.now24=int(p.duty.datetime.strptime(at,"%Y-%m-%d %H:%M").replace(tzinfo=p.duty.TZ).timestamp())
+        ref=patch.object(p,"clock",side_effect=lambda:self.now24)
+        ref.start()
+        self.addCleanup(ref.stop)
+        self.rule24=dict(revision=0,enabled=True,start="20:00",end="09:00",style="standard",rooms=[1,2,3])
+        self.assertEqual(self.post("dutySave",**self.rule24).status_code,200)
+        self.move24(0)
+        self.body24=dict(anchor="a"*32,room=1,window=self.b().json["duty"]["window"])
+
+    def move24(self,amount):
+        self.now24+=amount
+        with console.transaction(self.path) as q:q("UPDATE polaris_device SET seen=?",self.now24)
+
+    def new24(self):
+        self.schedule24()
+        self.assertTrue(self.b("dutyNew",**self.body24).json["ok"])
+        self.move24(299)
+        self.assertEqual(self.b("dutyCheck",**self.body24).status_code,409)
+        self.assertIsNone(self.b().json["job"])
+        self.move24(1)
+        self.assertTrue(self.b("dutyCheck",**self.body24).json["ok"])
+        job=self.b().json["job"]
+        self.assertEqual((job["room"],job["kind"]),(4,"值班提醒"))
+        return job
+
+    def discover25(self):
+        self.schedule24()
+        self.r25=dict(room=5,name="研发星光群",staff=["设计师小吴"],revision=1)
+        self.rScan=dict(scan=dict(visible=8,dots=2,other=1,total=1,skipped=0,page=0),
+            events=[["研发星光群","群聊",True,"有未读"]])
+        self.assertEqual(self.b("scan25",**self.rScan).status_code,200)
+        self.body25=dict(self.body24,room=5,revision=1)
+
+    def test_directory_auto_and_untrusted_labels(self):
+        self.discover25()
+        self.assertEqual(self.b("scan25",**self.rScan).status_code,200)
+        info=self.get()["discovery"]["groups"][0]
+        self.assertEqual((info["mode"],info["duty"],info["bursts"]),("客户群",True,1))
+        self.assertEqual(self.b().json["duty"]["rooms"],[1,2,3,5])
+        self.assertEqual(self.b("dutyNew",**self.body25).status_code,200)
+        for row in [["联系人","列表",True,""],["其他@所有人","群聊",True,""],["恶意\n输入","群聊",True,""]]:
+            self.assertEqual(self.b("scan25",**dict(self.rScan,events=[row])).status_code,409)
+        for changes in [dict(room=1),dict(name="假群"),dict(mode="内部群"),dict(mode="供应商群"),dict(mode="忽略"),dict(mode="客户群"),dict(duty=False),dict(revision=7)]:
+            self.assertEqual(self.post("group25",**dict(self.r25,**changes)).status_code,400)
+        self.assertEqual(len(self.get()["discovery"]["groups"]),5)
+
+    def test_new_room_automatic_and_staff_revalidation(self):
+        self.discover25()
+        self.assertEqual(self.b("dutyNew",**dict(self.body25,revision=0)).status_code,409)
+        self.assertEqual(self.b("dutyNew",**self.body25).status_code,200)
+        self.move24(301)
+        self.assertEqual(self.b("dutyCheck",**self.body25).status_code,200)
+        notice=self.b().json["job"]
+        self.assertEqual(notice["room"],4)
+        self.assertIn("研发星光群",notice["text"])
+        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,notice).json["ok"])
+        self.move24(31)
+        self.b("dutyCheck",**self.body25)
+        reply=self.b().json["job"]
+        self.assertEqual(reply["room"],5)
+        self.assertIn("明天",reply["text"])
+        self.assertTrue(self.post("group25",**self.r25).json["ok"])
+        self.assertNotEqual(self.b("take",reply).status_code,200)
+        self.assertEqual(self.get()["jobs"][0]["state"],"cancelled")
+        self.assertEqual(self.b("dutyNew",**self.body24).status_code,200)
+
+    def test_new_group_shift_without_setup_and_staff_takeover(self):
+        self.discover25()
+        others=[["跟进组B","群成员",True,"有未读"],["未发话C","群聊",False,"已查看"]]
+        self.assertTrue(self.b("scan25",**dict(self.rScan,events=others)).json["ok"])
+        for room,name in [(5,"研发星光群"),(6,"跟进组B")]:
+            self.assertTrue(self.b("dutyNew",**dict(self.body25,room=room)).json["ok"])
+        self.assertEqual(self.b().json["duty"]["rooms"],[1,2,3,5,6,7])
+        self.move24(270)
+        self.assertTrue(self.b("dutyStop",**dict(self.body25,room=6)).json["ok"])
+        self.move24(31)
+        self.assertTrue(self.b("dutyCheck",**self.body25).json["ok"])
+        for room in (4,5):
+            job=self.b(current=room,desk="ready").json["job"]
+            self.assertEqual(job["room"],room)
+            for op in ("take","submit","confirmed"):
+                self.assertTrue(self.b(op,job).json["ok"])
+            self.move24(31)
+            if room==4:self.assertTrue(self.b("dutyCheck",**self.body25).json["ok"])
+        self.move24(5*3600)
+        self.assertTrue(self.b("dutyNew",**dict(self.body25,anchor="b"*32)).json["ok"])
+        rows=self.get()["duty"]["rows"]
+        self.assertEqual(rows["5"]["state"],"已回复")
+        self.assertNotIn("7",rows)
+        self.assertEqual(len(self.get()["jobs"]),2)
+        self.assertIsNone(self.b().json["job"])
+
+    def test_directory_refresh_keeps_customer_and_staff(self):
+        self.discover25()
+        self.assertTrue(self.post("group25",**self.r25).json["ok"])
+        self.assertTrue(self.b("scan25",**self.rScan).json["ok"])
+        d=self.b().json["duty"]
+        self.assertEqual(d["directory"]["5"][1:],["客户群",2,True,["设计师小吴"]])
+        self.assertIn(5,d["rooms"])
+        self.assertTrue(self.b("scan25",**dict(self.rScan,events=[["青竹包装","群成员",False,"已查看"]])).json["ok"])
+        self.assertTrue(self.get()["discovery"]["groups"][0]["duty"])
+        self.assertEqual(self.b("dutyNew",**dict(self.body24,room=4)).status_code,409)
+
+    def test_auto_discovery_honours_clock_and_trial(self):
+        self.discover25()
+        self.move24(-180)
+        self.assertFalse(self.b().json["duty"]["active"])
+        self.assertEqual(self.b("dutyNew",**self.body25).status_code,409)
+        self.assertTrue(self.post("dutyTrial",revision=1,room=2,value=True).json["ok"])
+        trial=self.b().json["duty"]
+        self.assertEqual(trial["rooms"],[2])
+        self.assertEqual(self.b("dutyNew",**dict(self.body25,window=trial["window"])).status_code,409)
+
+    def test_existing_proved_rooms_no_manual_approval(self):
+        self.discover25()
+        with p.store(self.path+".orders") as db:
+            rows=p.discovery.catalog(db)
+            rows["5"].update(mode="只观察",revision=0,duty=False)
+            p.put(db,"directory25",rows)
+        self.assertEqual(self.b().json["duty"]["directory"]["5"][1:4],["客户群",1,True])
+        self.assertTrue(self.b("dutyNew",**self.body25).json["ok"])
+        self.assertEqual(self.b("scan25",**dict(self.rScan,events=[["青竹包装","列表",True,"有未读"]])).status_code,409)
+
+    def test_duty_handoff_and_one_only(self):
+        job=self.new24()
+        self.assertTrue(self.b("dutyCheck",**self.body24).json["ok"])
+        self.assertEqual(len(self.get()["jobs"]),1)
+        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,job).json["ok"])
+        self.move24(31)
+        self.assertIsNone(self.b().json["job"])
+        self.assertTrue(self.b("dutyCheck",**self.body24).json["ok"])
+        reply=self.b().json["job"]
+        self.assertEqual(reply["room"],1)
+        self.assertIn("明天",reply["text"])
+        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,reply).json["ok"])
+        self.move24(15000)
+        self.assertTrue(self.b("dutyNew",**dict(self.body24,anchor="b"*32)).json["ok"])
+        self.assertEqual(self.get()["duty"]["rows"]["1"]["state"],"已回复")
+        self.assertEqual(len(self.get()["jobs"]),2)
+
+    def test_duty_time_boundary(self):
+        self.schedule24("2026-12-21 19:59")
+        self.assertFalse(self.get()["duty"]["active"])
+        self.move24(60)
+        slot=self.get()["duty"]["window"]
+        self.assertTrue(slot)
+        for hours,phase in [(4,"dawn"),(6,"morning")]:
+            self.move24(hours*3600)
+            info=self.get()["duty"]
+            self.assertEqual((info["phase"],info["window"]),(phase,slot))
+        self.move24(3*3600)
+        self.assertFalse(self.get()["duty"]["active"])
+
+    def test_duty_stop_beats_send(self):
+        job=self.new24()
+        self.assertTrue(self.b("dutyStop",**self.body24).json["ok"])
+        self.assertEqual(self.b("take",job).status_code,409)
+        self.assertIsNone(self.b().json["job"])
+        self.assertEqual(self.get()["jobs"][0]["state"],"cancelled")
+
+    def test_duty_internal_uncertain(self):
+        job=self.new24()
+        for op in ("take","submit","uncertain"):self.b(op,job)
+        self.assertEqual(self.get()["duty"]["rows"]["1"]["state"],"待人工核对")
+        self.post("verified",id=job["id"])
+        self.b("dutyCheck",**self.body24)
+        self.assertEqual(len(self.get()["jobs"]),1)
+
+    def test_duty_simulation_scope_expiry(self):
+        self.schedule24("2026-12-21 12:01")
+        self.assertEqual(self.post("dutyTrial",revision=1,room=4,value=True).status_code,400)
+        self.assertTrue(self.post("dutyTrial",revision=1,room=1,value=True).json["ok"])
+        window=self.b().json["duty"]["window"]
+        self.assertTrue(window)
+        for g in (2,3,4):
+            self.assertEqual(self.b("dutyNew",room=g,window=window,anchor="a"*32).status_code,409)
+        self.move24(1801)
+        self.assertFalse(self.get()["duty"]["active"])
+
+    def test_duty_disable_preserves_queue(self):
+        self.new24()
+        self.post("dutySave",**dict(self.rule24,revision=1,enabled=False))
+        s=self.get()
+        self.assertFalse(s["paused"])
+        self.assertFalse(s["duty"]["active"])
+        self.assertEqual(s["jobs"][0]["state"],"cancelled")
+
+    def test_duty_closed_date_and_bad_input(self):
+        self.schedule24()
+        self.assertTrue(self.post("dutySave",**dict(self.rule24,revision=1,skip=["2026-12-21"])).json["ok"])
+        self.move24(36000)
+        self.assertFalse(self.get()["duty"]["active"])
+        for delta in ({"rooms":[4]},{"start":"25:11"},{"style":"custom"},{"rooms":[True]}):
+            self.assertEqual(self.post("dutySave",**(self.rule24|dict(revision=2)|delta)).status_code,400)
+
+    def test_permissions(self):
+        self.assertEqual(self.b(worker="old").status_code, 400)
+        self.assertEqual(self.b(text="自定义").status_code, 400)
+        self.assertEqual(self.c.post(self.api, json={"op": "pause"}).status_code, 403)
+        with console.transaction(self.path) as q:
+            q("UPDATE polaris_device SET revoked=1")
+        self.assertEqual(self.b().status_code, 403)
+        self.c.set_cookie("session", "guest")
+        self.assertEqual(self.c.get(self.api).status_code, 403)
+
+    def test_send_and_double_submission(self):
+        job = self.queue()
+        self.assertEqual(job["room"], 1)
+        self.assertNotIn("vendor", job)
+        self.assertEqual(self.post("create", **self.fixture).status_code, 400)
+        self.assertEqual(self.b("submit", job).status_code, 409)
+        self.assertEqual(self.b("take", job, room=4).status_code, 409)
+        self.assertTrue(self.b("take", job).json["ok"])
+        self.assertFalse(self.b("take", job).json["ok"])
+        self.assertTrue(self.b("submit", job).json["ok"])
+        self.assertEqual(self.b("submit", job).status_code, 409)
+        for _ in range(2):
+            self.assertTrue(self.b("confirmed", job).json["ok"])
+        self.assertFalse(self.b().json["ok"])
+        with patch.object(p, "clock", return_value=int(time.time()) + 31):
+            self.assertEqual(self.b().json["job"]["room"], 2)
+
+    def test_pause_and_disconnect(self):
+        job = self.queue()
+        self.b("take", job)
+        self.post("pause", value=True)
+        self.assertFalse(self.b("submit", job).json["ok"])
+        with patch.object(p, "clock", return_value=int(time.time()) + 1900):
+            self.assertCountEqual(
+                ["review", "expired", "expired"], [j["state"] for j in self.get()["jobs"]]
+            )
+        self.post("pause", value=False)
+        self.assertIsNone(self.b().json["job"])
+        self.assertEqual(self.post("unsent", id=job["id"]).status_code, 200)
+
+    def test_config(self):
+        self.queue()
+        rooms = self.get()["rooms"]
+        rooms[0]["name"] = "其他群"
+        self.assertEqual(self.post("config", rooms=rooms, base=1).status_code, 400)
+        rooms = p.defaults()
+        rooms[1]["vendors"] = rooms[0]["vendors"] = [5]
+        self.assertEqual(self.post("config", rooms=rooms, base=1).status_code, 400)
+        rooms[0]["vendors"] = []
+        rooms[2]["role"] = "只读"
+        self.assertEqual(self.post("config", rooms=rooms, base=1).status_code, 200)
+        self.assertTrue(all(j["state"] == "cancelled" for j in self.get()["jobs"]))
+        self.assertEqual(self.post("preview", **dict(self.fixture, rev=2)).status_code, 400)
+        self.assertEqual(self.post("config", rooms=rooms, base=1).status_code, 400)
+
+    def test_erp_plan(self):
+        items = [dict(x, vendor=5) for x in p.source(None, p.DEMO)]
+        b = dict(self.fixture, order="XS001", stamp=p.digest(items))
+        with patch.object(p, "source", return_value=items):
+            self.assertEqual(self.post("preview", **b).status_code, 400)
+            groups = p.defaults()
+            groups[2]["vendors"] = [5]
+            self.post("config", rooms=groups, base=1)
+            self.assertEqual(self.post("read", order="XS001").json["rev"], 1)
+            plan = self.post("preview", **b).json
+            self.assertLess(len(plan["parts"]), 3)
+            self.assertEqual({j["room"] for j in plan["parts"]}, {3})
+            self.assertEqual(self.post("create", **b, token=plan["token"]).status_code, 200)
+            job = self.b().json["job"]
+            self.assertTrue(self.b("take", job).json["ok"])
+            items[0]["qty"] = "666"
+            self.assertFalse(self.b("submit", job).json["ok"])
+            self.assertIn("review", [j["state"] for j in self.get()["jobs"]])
+
+    def test_invalid(self):
+        self.assertEqual(self.post("create", **self.fixture).status_code, 400)
+        for lines in ([], [[4, "7"]], [[1, "-1"]], [[1, "2@北极星"]], [[1, "300"], [1, "300"]]):
+            self.assertEqual(
+                self.post("preview", **dict(self.fixture, lines=lines)).status_code, 400
+            )
+        self.assertEqual(len(self.get()["jobs"]), 0)
+
+    def test_supersede(self):
+        self.fixture["lines"] = self.fixture["lines"][:1]
+        plan = self.post("preview", **self.fixture).json
+        self.post("create", token=plan["token"], **self.fixture)
+        job = self.b().json["job"]
+        for op in ("take", "submit", "confirmed"):
+            self.assertTrue(self.b(op, job).json["ok"])
+        for kind in ["取消", "追加", "更正"]:
+            res = self.post("preview", **dict(self.fixture, rev=2, kind=kind))
+            self.assertEqual(res.status_code, 200)
+            if kind != "追加":
+                self.assertIn(job["ref"], res.json["parts"][0]["text"])
+        self.assertEqual(self.post("preview", **dict(self.fixture, rev=2)).status_code, 400)
+
+    def test_priority_and_cancellation(self):
+        groups = p.defaults()
+        groups[2]["priority"] = 1
+        self.assertEqual(self.post("config", rooms=groups, base=1).status_code, 200)
+        job = self.queue()
+        self.assertEqual(job["room"], 3)
+        self.assertEqual(self.post("cancel", id=job["id"]).status_code, 200)
+        self.assertEqual(self.b("take", job).status_code, 409)
+        self.assertEqual(self.b().json["job"]["room"], 1)
+
+    def test_confirm_after_restart_not_replayed(self):
+        job = self.queue()
+        for action in ["take", "submit"]:
+            self.assertTrue(self.b(action, job).json["ok"])
+        # Open the same queue through a fresh application, as after a server restart.
+        self.c = console.create_app(
+            self.path, lambda value: 9 if value == "admin" else None
+        ).test_client()
+        self.c.set_cookie("session", "admin")
+        then = int(time.time()) + 95
+        with patch.object(p, "clock", return_value=then):
+            self.assertEqual(self.get()["jobs"][-1]["state"], "review")
+            with console.transaction(self.path) as q:
+                q("UPDATE polaris_device SET seen=?", then)
+            self.assertTrue(self.b("confirmed", job).json["ok"])
+            self.assertEqual(self.get()["jobs"][-1]["state"], "confirmed")
+            self.assertEqual(self.b("submit", job).status_code, 409)
+            self.assertEqual(self.post("unsent", id=job["id"]).status_code, 400)
+
+    def test_lost_device_authority_after_take(self):
+        job = self.queue()
+        self.assertTrue(self.b("take", job).json["ok"])
+        for change in ("paused=1", "local_pause=1", "applied=0", "desktop='closed'", "seen=0"):
+            with console.transaction(self.path) as q:
+                q(
+                    "UPDATE polaris_device SET paused=0,local_pause=0,applied=1,desktop='online',seen=?",
+                    int(time.time()),
+                )
+                q("UPDATE polaris_device SET " + change)
+            self.assertEqual(self.b("submit", job).status_code, 403)
+        self.assertEqual(self.get()["jobs"][-1]["grant_at"], 0)
+
+    def test_change_routing_before_submission_requires_new_preview(self):
+        plan = self.post("preview", **self.fixture).json
+        groups = p.defaults()
+        groups[1]["format"] = "核对"
+        self.assertEqual(self.post("config", rooms=groups, base=1).status_code, 200)
+        self.assertEqual(self.post("create", **self.fixture, token=plan["token"]).status_code, 400)
+        self.assertEqual(self.get()["jobs"], [])
+
+    def setup_pilot(self, mode="all"):
+        m = p.parallel
+        for name, result in [("watermark", 10)]:
+            ctx = patch.object(m, name, return_value=result)
+            ctx.start()
+            self.addCleanup(ctx.stop)
+        self.rows = [
+            dict(
+                m.example(),
+                id=i,
+                ts=p.clock(),
+                origin=origin,
+                doc="IN" + "0" * 16 + str(i % 10),
+                vendor=5,
+            )
+            for i, origin in [(11, "单独进货"), (12, "开单补货")]
+        ]
+
+        def query(tr, *, ids=None, floor=None):
+            return [
+                x
+                for x in self.rows
+                if (ids is None or x["id"] in ids) and (floor is None or x["id"] > floor)
+            ]
+
+        ctx = patch.object(m, "read", side_effect=query)
+        ctx.start()
+        self.addCleanup(ctx.stop)
+        self.setting = dict(
+            vendor=5,
+            group="北极星测试群2",
+            future="真实群名",
+            name="测试厂家",
+            inherit=False,
+            mode=mode,
+            base=1,
+            **m.BASE,
+        )
+        saved = self.post("route", **self.setting)
+        self.assertEqual(saved.status_code, 200, saved.data)
+        self.assertNotIn("真实群名", saved.json["text"])
+        self.run_scan = lambda: m.scan(self.path + ".orders", None)
+        # Start the test scanner before the new receipts exist. The route
+        # and fault watermarks can otherwise fall in a later wall-clock second.
+        rows,self.rows=self.rows,[]
+        self.run_scan()
+        self.rows=[dict(row,ts=p.clock()) for row in rows]
+
+    def begin_trial(self):
+        self.setup_pilot()
+        self.assertTrue(self.post("pause",value=True).json["paused"])
+        self.assertTrue(self.post("center23",revision=0,sent=True,posted=False,issue=False,style="厂家优先").json["ok"])
+        self.b()
+        proof=self.post("trialProof23",revision=1,vendor=5).json
+        self.assertEqual(proof["room"],"北极星测试群2")
+        self.assertIn("请勿备货",proof["supplier"])
+        self.assertEqual(self.post("trial23",vendor=5,revision=1,token="bad").status_code,400)
+        self.assertTrue(self.post("trial23",vendor=5,revision=1,token=proof["token"]).json["ok"])
+        self.assertEqual(self.post("trial23",vendor=5,revision=1,token=proof["token"]).status_code,400)
+        return self.b().json["job"]
+
+    def test_trial_receipt_and_isolation(self):
+        job=self.begin_trial()
+        self.assertTrue(job["trial"])
+        self.assertEqual(job["room"],2)
+        self.assertEqual(self.post("pause",value=False).status_code,400)
+        for op in ("take","submit"):
+            self.assertTrue(self.b(op,job).json["ok"])
+        self.assertEqual(len(self.get()["jobs"]),1)
+        for _ in range(2):
+            self.assertTrue(self.b("confirmed",job).json["ok"])
+        self.assertEqual(len(self.get()["jobs"]),2)
+        self.assertFalse(self.b().json["ok"])
+        with patch.object(p,"clock",return_value=p.clock()+31):
+            child=self.b().json["job"]
+            self.assertEqual(child["room"],4)
+            self.assertEqual(child["event"]["source"],job["ref"])
+            self.assertEqual(self.b("take",child,room=1).status_code,409)
+            for op in ("take","submit","confirmed"):
+                self.assertTrue(self.b(op,child).json["ok"])
+            self.assertFalse(self.get()["center"]["trial"])
+            self.assertEqual(len(self.get()["jobs"]),2)
+            self.assertEqual(self.b().json["reason"],"paused")
+
+    def test_trial_cancel_and_ordinary_queue(self):
+        self.begin_trial()
+        self.post("pause",value=True)
+        self.assertFalse(self.get()["center"]["trial"])
+        self.assertEqual(self.get()["jobs"][0]["state"],"cancelled")
+        self.post("pause",value=False)
+        self.assertIsNone(self.b().json["job"])
+
+    def test_trial_expiry_closes_without_release(self):
+        self.begin_trial()
+        with patch.object(p,"clock",return_value=p.clock()+601):
+            with console.transaction(self.path) as q:
+                q("UPDATE polaris_device SET seen=?",p.clock())
+            self.assertEqual(self.b().json["reason"],"paused")
+            self.assertFalse(self.get()["center"]["trial"])
+            self.assertEqual(self.get()["jobs"][0]["state"],"expired")
+
+    def test_internal_issue_and_late_confirmation(self):
+        self.setup_pilot()
+        self.assertTrue(self.post("center23",revision=0,sent=True,posted=False,issue=True,style="厂家优先").json["ok"])
+        self.rows=self.rows[:1]
+        self.run_scan()
+        item=self.b().json["job"]
+        for op in ("take","submit","uncertain","uncertain"):
+            self.assertTrue(self.b(op,item).json["ok"])
+        self.assertEqual(len(self.get()["jobs"]),2)
+        self.assertEqual(self.get()["jobs"][0]["data"]["event"]["type"],"review")
+        self.assertTrue(self.b("confirmed",item).json["ok"])
+        self.assertEqual(self.get()["jobs"][0]["data"]["event"]["type"],"sent")
+        with patch.object(p,"clock",return_value=p.clock()+31):
+            self.assertFalse(self.b().json["ok"])
+            self.assertEqual(self.b().json["job"]["event"]["type"],"sent")
+
+    def test_trial_unknown_does_not_report_success(self):
+        job=self.begin_trial()
+        for op in ("take","submit","uncertain"):
+            self.assertTrue(self.b(op,job).json["ok"])
+        self.assertFalse(self.get()["center"]["trial"])
+        self.assertEqual(len(self.get()["jobs"]),1)
+
+    def test_posted_events_are_not_recursive(self):
+        self.setup_pilot()
+        self.assertTrue(self.post("center23",revision=0,sent=False,posted=True,issue=True,style="商品优先").json["ok"])
+        self.run_scan()
+        self.run_scan()
+        jobs=self.get()["jobs"]
+        self.assertEqual(len(jobs),4)
+        self.assertEqual([x["data"]["event"]["type"] for x in jobs if x["data"]["room"]==4],["posted","posted"])
+        self.assertEqual(self.post("route",**dict(self.setting,group="北极星通知中心",base=2)).status_code,400)
+
+
+    def manual(self,mode="fault",room=4,**kw):
+        self.setup_pilot()
+        self.post("pause",value=True)
+        self.b()
+        body=dict(dict(mode=mode,count=1,gap=30,room=room,vendor=5,title="刻度半斤",color="红色",
+                  qty="3",unit="件",warehouse="百鑫",note="",reason="未找到厂家"),**kw)
+        preview=self.post("manualPreview",**body)
+        self.assertEqual(preview.status_code,200,preview.data)
+        body["token"]=preview.json["token"]
+        self.assertEqual(self.post("manualStart",**body).status_code,200)
+        self.assertEqual(self.post("manualStart",**body).status_code,400)
+        return self.b().json["job"]
+
+    def test_search_never_submits(self):
+        task=self.manual("search",2)
+        self.assertEqual(self.b("take",task).status_code,409)
+        self.assertEqual(self.b("found",task,room=4).status_code,409)
+        self.assertTrue(self.b("found",task).json["ok"])
+        self.assertEqual(self.get()["jobs"][0]["state"],"located")
+        self.assertFalse(self.get()["center"]["trial"])
+
+    def test_search_failure_stops(self):
+        task=self.manual("search",3,count=4)
+        self.assertTrue(self.b("missing",task).json["ok"])
+        self.assertEqual(self.get()["center"]["cases"][0]["reason"],"群聊未找到")
+        self.assertEqual([r["state"] for r in self.get()["jobs"]].count("cancelled"),3)
+
+    def test_manual_batch_gap(self):
+        task=self.manual("custom",2,count=2,gap=90,note="样例")
+        self.assertIn("样例（测试",task["text"])
+        self.assertEqual(self.b("found",task).status_code,409)
+        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,task).json["ok"])
+        self.assertEqual(len(self.get()["jobs"]),2)
+        with patch.object(p,"clock",return_value=p.clock()+60):
+            self.assertFalse(self.b().json["ok"])
+        with patch.object(p,"clock",return_value=p.clock()+91):
+            with console.transaction(self.path) as q:q("UPDATE polaris_device SET seen=?",p.clock())
+            self.assertNotEqual(self.b().json["job"]["ref"],task["ref"])
+        self.post("pause",value=True)
+        self.assertEqual(self.b().json["reason"],"paused")
+
+    def test_manual_bounds(self):
+        self.setup_pilot()
+        body=dict(mode="custom",count=1,gap=30,room=2,vendor=5,title="商品",color="红色",qty="3",unit="件",warehouse="百鑫")
+        for bad in (dict(room=4),dict(room=3),dict(room=5),dict(count=6),dict(gap=10),
+                    dict(qty="0"),dict(note="@人"),dict(warehouse="仓\n备注"),dict(mode="fault"),dict(title="备货")):
+            self.assertEqual(self.post("manualPreview",**(body|bad)).status_code,400,bad)
+        for reason in p.center.FAULTS:
+            r=self.post("manualPreview",mode="fault",reason=reason,count=1,gap=30,room=4)
+            self.assertIn(reason,r.json["parts"][0]["text"])
+        self.assertFalse(self.get()["jobs"])
+
+    def test_manual_internal(self):
+        job=self.manual("internal")
+        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,job).json["ok"])
+        self.assertEqual(len(self.get()["jobs"]),1)
+
+    def test_demo_and_resolve(self):
+        job=self.manual()
+        self.assertEqual(job["room"],4)
+        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,job).json["ok"])
+        c=self.get()["center"]["cases"][0]
+        self.assertEqual(c["delivery"],"confirmed")
+        for i,status in enumerate((200,400)):
+            self.assertEqual(self.post("caseAction",id=c["id"],revision=1,state="已处理").status_code,status)
+        self.assertEqual(self.get()["center"]["openCount"],0)
+
+    def test_unbound_and_repair(self):
+        self.setup_pilot()
+        self.rows=[dict(self.rows[0],vendor=0,issue="厂家归属有冲突或缺失")]
+        self.post("center23",revision=0,sent=True,issue=True,posted=False,style="厂家优先")
+        self.run_scan()
+        self.run_scan()
+        self.assertEqual(len(self.get()["jobs"]),1)
+        c=self.get()["center"]["cases"][0]
+        self.assertEqual(c["reason"],"未找到厂家")
+        task=self.b().json["job"]
+        self.assertEqual(task["room"],4)
+        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,task).json["ok"])
+        body=dict(id=c["id"],revision=c["revision"])
+        self.assertEqual(self.post("casePreview",**body).status_code,400)
+        self.rows[0].update(vendor=5,issue="")
+        proof=self.post("casePreview",**body).json
+        self.assertEqual(proof["parts"][0]["room"],2)
+        self.assertEqual(self.post("caseRetry",token=proof["token"],**body).status_code,200)
+        self.run_scan()
+        self.assertEqual(self.post("caseRetry",token=proof["token"],**body).status_code,400)
+        self.assertEqual(len(self.get()["jobs"]),2)
+
+    def test_missed_duplicate_and_offline(self):
+        self.setup_pilot()
+        self.post("center23",revision=0,sent=False,issue=True,posted=False,style="厂家优先")
+        self.rows=[dict(self.rows[0],vendor=6),dict(self.rows[1],issue="厂家归属有冲突或缺失")]
+        p.suppliers.return_value={5:"测试厂家",6:"未配厂家"}
+        self.b()
+        self.run_scan()
+        self.run_scan()
+        self.assertEqual({x["reason"] for x in self.get()["center"]["cases"]},{"厂家未绑定群","厂家归属冲突"})
+        with p.store(self.path+".orders") as db:
+            p.put(db,"device",dict(at=p.clock()-100))
+            p.center.check_connection(db)
+            p.center.check_connection(db)
+        self.b()
+        self.b()
+        self.assertEqual(len(self.get()["jobs"]),3)
+        self.assertEqual(self.get()["center"]["openCount"],3)
+
+    def test_unverified_grant_not_retryable(self):
+        self.setup_pilot()
+        self.run_scan()
+        job=self.b().json["job"]
+        for op in ("take","submit","uncertain"):self.assertTrue(self.b(op,job).json["ok"])
+        c=self.get()["center"]["cases"][0]
+        self.assertFalse(c["retry"])
+        self.assertEqual(self.post("casePreview",id=c["id"],revision=c["revision"]).status_code,400)
+        self.assertEqual(self.post("caseAction",id=c["id"],revision=c["revision"],state="已忽略").status_code,400)
+
+    def test_prior_receipts_and_unbound_history_not_alerted(self):
+        self.setup_pilot()
+        self.post("center23",revision=0,sent=True,issue=True,posted=False,style="厂家优先")
+        self.rows=[dict(self.rows[0],ts=p.clock()-60),dict(self.rows[1],id=10,vendor=0)]
+        self.run_scan()
+        self.assertFalse(self.get()["jobs"])
+        self.assertFalse(self.get()["center"]["cases"])
+
+    def test_manual_stale_token_and_device(self):
+        self.setup_pilot()
+        self.post("pause",value=True)
+        args=dict(mode="search",room=1,count=1,gap=30)
+        args["token"]=self.post("manualPreview",**args).json["token"]
+        self.assertEqual(self.post("manualStart",**args).status_code,400)
+        self.b()
+        for delta in (dict(room=2),dict(count=2),dict(gap=55),dict(mode="custom")):
+            self.assertEqual(self.post("manualStart",**(args|delta)).status_code,400)
+        with patch.object(p,"clock",return_value=p.clock()+23):
+            self.assertEqual(self.post("manualStart",**args).status_code,400)
+        self.assertFalse(self.get()["jobs"])
+
+    def test_lookup_failure_retry_rechecks_live_data(self):
+        self.setup_pilot()
+        self.rows=self.rows[:1]
+        self.post("center23",revision=0,sent=True,issue=True,posted=False,style="厂家优先")
+        self.run_scan()
+        job=self.b().json["job"]
+        self.assertTrue(self.b("unresolved",job).json["ok"])
+        self.assertEqual(self.b("take",job).status_code,409)
+        self.assertEqual(self.b("unresolved",job).status_code,409)
+        case=self.get()["center"]["cases"][0]
+        self.assertEqual(case["reason"],"搜索结果不确定")
+        self.assertTrue(case["retry"])
+        self.assertEqual(self.b().json["job"]["room"],4)
+        key=dict(id=case["id"],revision=case["revision"])
+        preview=self.post("casePreview",**key).json
+        self.rows[0]["color"]="黄色"
+        self.assertEqual(self.post("caseRetry",token=preview["token"],**key).status_code,400)
+        proof=self.post("casePreview",**key).json
+        self.assertIn("黄色",proof["parts"][0]["text"])
+        self.assertTrue(self.post("caseRetry",token=proof["token"],**key).json["ok"])
+        self.run_scan()
+        self.assertEqual([j["state"] for j in self.get()["jobs"]],["queued","cancelled","lookup_failed"])
+        self.assertEqual(self.get()["center"]["openCount"],0)
+        new=self.b().json["job"]
+        self.assertNotEqual(job["id"],new["id"])
+        self.assertEqual(new["room"],2)
+        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,new).json["ok"])
+
+    def test_ignore_no_autosend_after_vendor_repair(self):
+        self.setup_pilot()
+        self.rows=[dict(self.rows[0],vendor=0)]
+        self.post("center23",revision=0,sent=True,issue=True,posted=False,style="厂家优先")
+        self.run_scan()
+        c=self.get()["center"]["cases"][0]
+        args=dict(id=c["id"],revision=c["revision"])
+        self.assertTrue(self.post("caseAction",state="已忽略",**args).json["ok"])
+        self.rows[0]["vendor"]=5
+        self.run_scan()
+        self.assertEqual(self.post("casePreview",**args).status_code,400)
+        self.assertEqual([j["state"] for j in self.get()["jobs"]],["cancelled"])
+        self.assertIsNone(self.b().json["job"])
+
+    def test_simulated_alert_never_escalates_to_live_alert(self):
+        job=self.manual(count=3)
+        self.assertTrue(self.b("missing",job).json["ok"])
+        s=self.get()
+        self.assertEqual(len(s["jobs"]),3)
+        self.assertTrue(all(t["data"]["room"]==4 and t["data"]["trial"] for t in s["jobs"]))
+        self.assertFalse(s["center"]["trial"])
+        self.assertFalse(any(c["retry"] for c in s["center"]["cases"]))
+        self.assertTrue(s["paused"])
+
+    def test_parallel_scan_once_per_receipt(self):
+        self.setup_pilot()
+        self.rows.append(dict(self.rows[0], id=10))
+        self.rows.append(dict(self.rows[0], id=13, vendor=8))
+        self.rows.append(dict(self.rows[0], id=14, issue="厂家冲突"))
+        self.run_scan()
+        self.run_scan()
+        self.assertEqual(len(self.get()["jobs"]), 2)
+        report = self.post("report").json["rows"]
+        self.assertEqual(len(report), 3)
+        self.assertEqual(report[0]["state"], "skipped")
+        self.assertEqual(report[0]["reason"], "厂家冲突")
+        job = self.b().json["job"]
+        self.assertEqual(job["room"], 2)
+        self.assertEqual(job["text"], "商品：刻度半斤\n颜色：红色\n进货：3件\n备注：送至百鑫（测试2201，请勿备货）")
+        self.assertNotIn("doc", job)
+        for op in ["take", "submit", "confirmed"]:
+            self.assertTrue(self.b(op, job).json["ok"])
+        self.assertEqual(self.post("mark", item=11, was="未核对", mark="正确").status_code, 200)
+        self.assertEqual(self.post("mark", item=11, was="未核对", mark="遗漏").status_code, 400)
+        self.assertEqual(self.post("report").json["rows"][-1]["mark"], "正确")
+        self.assertEqual(self.post("simulate", ids=[11]).status_code, 400)
+        self.assertEqual(len(self.get()["jobs"]), 2)
+
+    def test_four_line_template_amount_and_warehouse(self):
+        self.setup_pilot()
+        self.rows[0].update(title="【岩味】半斤", color="黄色", qty="20")
+        self.rows[1].update(warehouse="北区仓库", qty="27", pack=0)
+        plan=self.post("simulate",ids=[11,12]).json["parts"]
+        self.assertEqual(plan[0]["text"], "商品：岩味半斤\n颜色：黄色\n进货：1件\n备注：送至百鑫（测试2201，请勿备货）")
+        self.assertIn("进货：27套\n备注：送至北区",plan[1]["text"])
+        cfg=self.setting | dict(base=2,template=p.parallel.DEFAULT_TEMPLATE.replace("\n","\r\n")+"，{进货备注}",note="上午")
+        self.assertIn("备注：送至百鑫，上午", self.post("proof",**cfg).json["text"])
+        for invalid in ["\n额外","@全体","{数量}","\r","，{进货备注}，{进货备注}"]:
+            self.assertEqual(self.post("proof",**(cfg|dict(template=p.parallel.DEFAULT_TEMPLATE+invalid))).status_code,400)
+        self.assertFalse(self.get()["jobs"])
+
+    def test_receipt_cancelled_before_submit(self):
+        self.setup_pilot("sales")
+        self.run_scan()
+        self.assertEqual(len(self.get()["jobs"]), 1)
+        job = self.b().json["job"]
+        self.assertTrue(self.b("take", job).json["ok"])
+        self.rows.pop()
+        self.assertFalse(self.b("submit", job).json["ok"])
+        self.assertEqual(self.get()["jobs"][0]["state"], "review")
+        self.assertEqual(self.get()["jobs"][0]["grant_at"], 0)
+
+    def test_template_versions(self):
+        self.setup_pilot("observe")
+        self.run_scan()
+        self.assertFalse(self.get()["jobs"])
+        for patchdata in [
+            dict(group="北极星测试群23"),
+            dict(group="北极星测试群2 "),
+            dict(group="其它"),
+            dict(template="{客户}"),
+            dict(template="{商品明细}"),
+            dict(template="{商品明细}{仓库}@员工"),
+            dict(template="{商品明细}{仓库}123456789"),
+        ]:
+            self.assertEqual(
+                self.post("route", **(self.setting | dict(base=2) | patchdata)).status_code, 400
+            )
+        rule = self.setting | dict(base=2, template="{商品明细}至{仓库}{进货备注}", note="核对")
+        self.assertIn("至百鑫核对", self.post("proof", **rule).json["text"])
+        self.assertEqual(self.post("route", **rule).status_code, 200)
+        self.assertEqual(self.post("route", **rule).status_code, 400)
+        self.assertEqual(len(self.get()["parallel"]["history"]), 2)
+
+    def test_manual_replay_does_not_resend_on_scan(self):
+        self.setup_pilot()
+        ids = [12, 11]
+        plan = self.post("simulate", ids=ids).json
+        self.assertEqual(len(plan["parts"]), 2)
+        self.assertEqual(self.post("replay", ids=ids, token="stale").status_code, 400)
+        self.assertEqual(self.post("replay", ids=ids, token=plan["token"]).status_code, 200)
+        self.assertEqual(self.post("replay", ids=ids, token=plan["token"]).status_code, 400)
+        self.run_scan()
+        self.assertEqual(len(self.get()["jobs"]), 2)
+        self.assertEqual({x["mode"] for x in self.post("report").json["rows"]}, {"回放"})
+
+    def test_cannot_dispatch_for_changed_receipt(self):
+        self.setup_pilot()
+        self.run_scan()
+        job = self.b().json["job"]
+        self.rows[0]["color"] = "绿色"
+        self.assertFalse(self.b("take", job).json["ok"])
+
+    def test_enabled_route_stops_on_detach(self):
+        self.setup_pilot()
+        self.assertEqual(self.post("config", rooms=p.defaults(), base=2).status_code, 200)
+        self.run_scan()
+        self.assertEqual(self.get()["parallel"]["routes"]["5"]["mode"], "off")
+        self.assertFalse(self.get()["jobs"])

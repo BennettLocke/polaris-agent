@@ -1,0 +1,571 @@
+"""One WeCom window, separate notice and fixed after-hours jobs. No model replies."""
+
+import sys, os, threading, json, time, subprocess
+from pathlib import Path
+
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path.cwd())]
+from contract22 import VERSION, validate
+from cloud21 import Sync
+
+
+def wire():
+    import http.client
+    from https_preview import HOST, STATION, Gateway
+
+    key = Gateway().key
+    for line in sys.stdin.buffer:
+        reply = {}
+        conn = http.client.HTTPSConnection(HOST, timeout=4)
+        try:
+            b = json.loads(line)
+            if (
+                b["op"] not in ("scan25","dutyNew","dutyStop","dutyCheck","poll", "take", "submit", "confirmed", "uncertain", "found", "missing", "multiple", "unresolved")
+                or len(line) > (7300 if b["op"]=="scan25" else 600)
+            ):
+                raise ValueError()
+            b.update(station=STATION, worker=VERSION)
+            conn.request(
+                "POST",
+                "/api/polaris-agent/purchase",
+                json.dumps(b).encode(),
+                {"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+            )
+            res = conn.getresponse()
+            if res.status == 200:
+                reply = json.loads(res.read(1048576))
+            elif res.status == 409:
+                reply = {"conflict": True}
+        except (OSError, http.client.HTTPException, KeyError, ValueError, TypeError):
+            pass
+        finally:
+            conn.close()
+        print(json.dumps(reply, ensure_ascii=True), flush=True)
+
+
+class Outbox:
+    def __init__(self, folder):
+        self.folder = folder
+        self.proc = subprocess.Popen(
+            [sys.executable, "-I", "-B", "-X", "utf8", str(Path(__file__).resolve()), "--wire"],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        self.lock = threading.Lock()
+        self.next = None
+        self.schedule={}
+        from scanner25 import Reporter
+        self.report=Reporter()
+        self.closed = threading.Event()
+        threading.Thread(target=self.loop, daemon=True).start()
+
+    def call(self, action, task=None):
+        with self.lock:
+            data = {"op": action}
+            if action=="poll":
+                data.update(desk="unknown",current=0)
+                try:
+                    path=self.folder/"progress.json"
+                    if time.time()-path.stat().st_mtime<40:
+                        pr=json.loads(path.read_text("utf-8-sig"))
+                        phase=pr.get("phase","")
+                        issue=pr.get("issue","")
+                        status=issue if issue in {"locked","background","missing","minimized","restoring","multiple","scale","busy","title","layout","scroll"} else (
+                            "ready" if phase=="listening" else "input" if phase=="defer" else
+                            "blocked" if phase in ("blocked","guarded") else "waiting")
+                        data.update(desk=status,current=int(pr.get("target",0)))
+                except (OSError,ValueError,AttributeError):pass
+            elif action.startswith("duty") or action=="scan25":
+                data.update(task)
+            elif task:
+                data.update({k: task[k] for k in ["id", "room", "tag"]})
+            self.proc.stdin.write(json.dumps(data).encode() + b"\n")
+            self.proc.stdin.flush()
+            return json.loads(self.proc.stdout.readline(10000))
+
+    def loop(self):
+        while not self.closed.is_set():
+            result = "offline"
+            try:
+                for f in self.folder.glob("receipt22-*.json"):
+                    ack = json.loads(f.read_text("utf8"))
+                    answer = self.call("confirmed", ack)
+                    if answer.get("ok"):
+                        f.unlink(missing_ok=True)
+                batch=self.report.batch()
+                if batch and self.call("scan25",batch).get("ok"):
+                    self.report.ack(batch)
+                reply = self.call("poll")
+                self.schedule=dict(reply.get("duty",{}),read=time.monotonic())
+                job = reply.get("job")
+                self.next = (time.monotonic(), validate(job)) if job else None
+                result = (
+                    "waiting"
+                    if job
+                    else "online"
+                    if reply.get("ok")
+                    else reply.get("reason", "offline")
+                )
+            except (OSError, KeyError, ValueError, TypeError):
+                self.next = None
+            try:
+                tmp = self.folder / "purchase22.tmp"
+                tmp.write_text(
+                    json.dumps(
+                        dict(
+                            version=VERSION,duty=bool(self.schedule.get("active")),
+                            at=int(time.time()),
+                            state=result,
+                            room=self.next[1]["room"] if self.next else 0,
+                        )
+                    ),
+                    encoding="utf8",
+                )
+                tmp.replace(self.folder / "purchase22.json")
+            except OSError:
+                pass
+            if self.proc.poll() is not None:
+                return
+            self.closed.wait(4)
+
+    def current(self):
+        pair = self.next
+        if pair and time.monotonic() - pair[0] < 12:
+            return pair[1]
+
+    def grant(self, task, op):
+        self.next = None
+        try:
+            return self.call(op, task).get("ok") is True
+        except (OSError, ValueError):
+            return False
+
+    def received(self, task):
+        path = self.folder / ("receipt22-" + task["id"] + ".json")
+        tmp = path.with_suffix(".part")
+        tmp.write_text(json.dumps({k: task[k] for k in ("room", "id", "tag")}), encoding="utf8")
+        tmp.replace(path)
+
+    def close(self):
+        self.closed.set()
+        self.proc.terminate()
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--wire"]:
+        wire()
+        sys.exit(0)
+    from preview_link import connect
+
+    folder = Path(os.environ["PROGRAMDATA"]) / "Polaris-B/Lab19/run"
+    relay = connect()
+    # Start the two fixed relays before loading scanner25, which seals OCR offline.
+    kb = Sync(folder)
+    notices = Outbox(folder)
+
+import flow21
+from flow19 import ReplyRooms
+from flow18 import serve, Registry, adaptive
+from contract22 import TARGETS
+from inspect02 import inspect,single,composer,Box
+from scanner25 import Finder,PROBE,query_for,member_panel
+from contract22 import group_name
+
+
+class HeaderReader:
+    """Retry the complete header only when the detector failed on the title band."""
+    def __init__(self, reader):
+        self.reader=reader
+        self.title=None
+        self.status={}
+
+    def __getattr__(self,key):
+        return getattr(self.reader,key)
+
+    def read(self,px,box,*,single_line=False):
+        spans=self.reader.read(px,box,single_line=single_line)
+        if box!=self.title or single_line:
+            return spans
+        def stats(a):
+            return [dict(size=len(s.text),score=round(float(s.score),3),
+                         room=TARGETS.index(s.text)+1 if s.text in TARGETS else 0) for s in a[:4]]
+        self.status={"detected":stats(spans)}
+        if len(spans)>1 or len(spans)==1 and spans[0].score>=.93:
+            return spans
+        # Never cut the title at the expected name length. Require two high
+        # confidence readings of the whole band with no suffix, plus agreement
+        # with any previous detection. Unknown groups stay unbound.
+        other=self.reader.read(px,box,single_line=True)
+        self.status["line"]=stats(other)
+        if len(other)!=1 or other[0].score<.97 or other[0].text not in TARGETS:
+            return spans
+        if spans and spans[0].text!=other[0].text:
+            return spans
+        import cv2
+        from inspect02 import Box
+        tile=cv2.copyMakeBorder(box.crop(px),4,4,6,6,cv2.BORDER_REPLICATE)
+        extra=self.reader.read(tile,Box(0,0,tile.shape[1],tile.shape[0]))
+        self.status["padded"]=stats(extra)
+        if len(extra)==1 and extra[0].text==other[0].text and extra[0].score>=.97:
+            return other
+        return spans
+
+
+class NoGeneration:
+    """Only use the local timeline. Never generate an answer from a question."""
+    def __init__(self):
+        self.jobs={}
+        self.info={}
+    def step(self,*args):
+        return "",{}
+
+
+class DutyWatch:
+    def __init__(self,channel):
+        self.channel=channel
+        self.window=""
+        self.visited={}
+        self.candidate={}
+        self.last_move=0.
+        self.last_signal={}
+        self.fair={}
+
+    def send(self,op,g,anchor):
+        now=time.monotonic()
+        key=(g,op,anchor)
+        if now-self.last_signal.get(key,-60)<8:
+            return
+        self.last_signal={k:v for k,v in self.last_signal.items() if now-v<60}
+        self.last_signal[key]=now
+        try:return self.channel.call(op,dict(window=self.window,room=g,anchor=anchor)).get("ok") is True
+        except (OSError,ValueError):pass
+
+    def observe(self,app,v,out,task):
+        s=getattr(self.channel,"schedule",{}) or {}
+        now=time.monotonic()
+        key=s.get("window","") if now-s.get("read",0)<15 else ""
+        if self.window!=key:
+            self.window=key
+            self.visited.clear()
+            self.candidate.clear()
+            self.last_signal.clear()
+            self.fair.clear()
+        if not key:return False
+        g=v["group"]
+        rooms=s["rooms"]
+        info=s["rows"].get(str(g),{})
+        allowed=False
+        if v["readState"]=="checking":return False
+        if g<=3 and g in rooms:
+            rows=app.readers[g].items
+            baseline=g not in self.visited or now-self.visited[g]>150
+            self.visited[g]=now
+            self.fair[g]=now
+            store=app.history.stores[g-1]
+            anchor=""
+            if rows:
+                from advice import staff_key
+                row=rows[-1]
+                msg=row.message
+                who=staff_key(msg.sender_name or "")
+                staff={staff_key(x) for x in store.staff}
+                staff.update(staff_key(x) for x in s.get("staff",{}).get(str(g),[]))
+                text=(msg.text or "").strip()
+                if (msg.direction=="INBOUND" and msg.kind=="TEXT" and text and who
+                        and row.source=="label" and row.score>=.88 and who not in staff
+                        and msg.status not in ("OCR_PARTIAL","SKU_UNCERTAIN")
+                        and not v.get("hold") and not v.get("possible") and not v.get("badgeCheck")
+                        and not out["visible"].get("noDir") and v["readState"] not in ("gap","shift","reframe")):
+                    ctx=store.data["groups"][str(g)]
+                    anchor=store.tag("duty24",g,ctx["total"],store.signature(g,row))
+            pending=info.get("anchor")
+            active=info.get("state") in ("等待人工","待内部回读","待回群复核","待原群回读")
+            if v.get("fresh"):
+                self.candidate.pop(g,None)
+                if not baseline and anchor and not info.get("alertRef") and v["readState"]=="append" and not v.get("resumeFresh"):
+                    self.candidate[g]=anchor
+            if active and pending and pending!=anchor and (v.get("fresh") or v["readState"] not in ("reframe","base")):
+                self.send("dutyStop",g,pending)
+            if not v.get("fresh") and anchor:
+                if self.candidate.get(g)==anchor and anchor!=pending and not (active and pending):
+                    # A completed night also gets an OK. Never pin the reader to
+                    # an already served room while waiting for an unchanged row.
+                    if self.send("dutyNew",g,anchor):
+                        self.candidate.pop(g,None)
+                if pending==anchor:
+                    self.candidate.pop(g,None)
+                    if info.get("state") in ("等待人工","待回群复核") and s["now"]>=info["due"]:
+                        self.send("dutyCheck",g,anchor)
+                    if task and task.get("duty"):
+                        allowed=(info.get("state")=="待原群回读" and task["duty"]["anchor"]==anchor
+                                 and task["duty"]["window"]==key and task["room"]==g)
+            elif not v.get("fresh"):
+                self.candidate.pop(g,None)
+        if getattr(app,"finder",None) is not None:return allowed
+        if task is not None or v.get("fresh") or g in self.candidate:
+            return allowed
+        # Keep the normal purchase queue first. Revisit customers on deadline;
+        # an unread badge only selects a room, it cannot authorize a reply.
+        if now-self.last_move<10 and g in rooms:return allowed
+        others=[i for i in rooms if i!=g]
+        def rank(i):
+            row=s["rows"].get(str(i),{})
+            due=row.get("state")=="待回群复核" or (row.get("state")=="等待人工" and s["now"]>=row["due"])
+            return (0 if due else 1 if now-self.visited.get(i,-120)>85 else 2 if v.get("unread")==i else 3,
+                    self.fair.get(i,0))
+        if others:
+            n=min(others,key=rank)
+            if g not in rooms or rank(n)[0]<3 or now-self.visited.get(n,-120)>=50:
+                self.fair[n]=now
+                self.last_move=now
+                v["dest"]=n
+        return allowed
+
+
+class PurchaseRooms(flow21.KnowledgeRooms):
+    def __init__(self, *args, channel=None):
+        super().__init__(*args)
+        self.ocr=HeaderReader(self.ocr)
+        for reader in self.readers.values():
+            reader.ocr=self.ocr
+        self.registry=Registry(TARGETS,(1,2,3,4))
+        self.readers[4]=adaptive.Adaptive(self.ocr,self.registry)
+        self.search_state={}
+        self.checked=None
+        self.outbox = channel or notices
+        self.watch=DutyWatch(self.outbox)
+        self.finder=Finder(self.outbox) if hasattr(self.outbox,"report") else None
+        self.preview=NoGeneration()
+        self.purchase = None
+        self.offer = None
+        self.stage = ""
+
+    def page25(self,frame,g,d):
+        f=self.finder
+        if f is None or self.outbox.current() or not f.sync().get("monitor"):return {"state":"busy"}
+        geo=self.guard(frame,g)
+        if geo is None or composer(frame.pixels,geo,self.ocr,"")[0]!="empty":return {"state":"changed"}
+        f.page=d
+        f.next_read=0
+        try:
+            f.scan(frame.pixels,geo,self.ocr)
+            return dict(state="page",finger=f.last_side)
+        finally:f.page=0
+
+    def guard(self,frame,g):
+        if g<=4:return super().guard(frame,g)
+        f=self.finder
+        geo,mask=adaptive.locate(frame.pixels)
+        if not geo or mask!=15 or frame.dpi!=96 or not f or not f.sync():return None
+        if g not in f.names or not single(self.ocr,frame.pixels,geo.title,f.names[g]):return None
+        return geo if member_panel(frame.pixels,geo,self.ocr) else None
+
+    def sample(self,frame,expected):
+        geo,mask=adaptive.locate(frame.pixels)
+        self.ocr.title=geo.title if geo and mask==15 else None
+        if self.finder and geo and frame.dpi==96 and self.finder.sync():
+            f=self.finder
+            try:f.scan(frame.pixels,geo,self.ocr)
+            except (ValueError,IndexError,TypeError,AttributeError):pass
+            spans=self.ocr.read(frame.pixels,geo.title)
+            if len(spans)==1 and spans[0].score>=.93:
+                name=spans[0].text
+                if name not in TARGETS and group_name(name):
+                    g=next((i for i,v in f.catalog.items() if v[0]==name),0)
+                    if g:
+                        return f.dynamic(frame,geo,self.ocr,g,expected)
+                    if member_panel(frame.pixels,geo,self.ocr):
+                        f.report.event(name,"群成员")
+        gate,out=super().sample(frame,expected)
+        if hasattr(self.outbox,"folder") and time.monotonic()>=getattr(self,"next_title",0):
+            self.next_title=time.monotonic()+8
+            try:
+                tmp=self.outbox.folder/"title23.tmp"
+                tmp.write_text(json.dumps(dict(self.ocr.status,at=int(time.time()),w=frame.width,h=frame.height,
+                    left=int(geo.title.left) if geo else 0,mask=int(mask),state=gate.get("state"),expected=expected)),encoding="utf8")
+                tmp.replace(self.outbox.folder/"title23.json")
+            except (OSError,TypeError):pass
+        if gate.get("group")==4 and gate.get("state")=="pending" and hasattr(self.outbox,"folder") and not self.outbox.current():
+            self.check_internal(frame)
+        return gate,out
+
+    def check_internal(self,frame):
+        # Optional, read-only investigation of the last outbound internal card.
+        # No task id, capability, click, draft, network request or chat text in the report.
+        import flow19
+        folder=self.outbox.folder
+        path=folder/"check23.json"
+        if not path.is_file() or time.monotonic()<getattr(self,"nextcheck",0):
+            return
+        self.nextcheck=time.monotonic()+10
+        try:
+            if path.stat().st_size>2048 or not 0<=time.time()-path.stat().st_mtime<=900:
+                return
+            task=json.loads(path.read_text("utf8"))
+            if task.get("room")!=4: return
+            from contract22 import render
+            text=render(task)
+            geo=self.guard(frame,4)
+            if not geo:return
+            px=frame.pixels
+            rows,away,_,_=flow19.w.read_chat(px,self.ocr,geo.chat)
+            info=dict(at=int(time.time()),ref=task["ref"],count=len(rows),away=bool(away))
+            if rows and not away:
+                msg=rows[-1].message
+                box=msg.box
+                info.update(direction=msg.direction,kind=msg.kind,width=int(box.width),height=int(box.bottom-box.top),
+                            full=flow19.norm(msg.text or "")==flow19.norm(text))
+                if msg.direction=="OUTBOUND" and msg.kind=="TEXT":
+                    icon=px[box.top:box.bottom,max(geo.chat.left,box.left-52):box.left].astype("int16")
+                    info["red"]=int(((icon[:,:,2]-icon[:,:,0]>55)&(icon[:,:,2]>188)).sum())
+                    info["exact"]=bool(flow19.exact_lines(self.ocr,px,box,text,diag=info))
+            if not away and not info.get("exact"):
+                info["matched"]=0
+                info["exact"]=bool(flow19.card_echo(self.ocr,px,geo,text,info))
+            tmp=folder/"last23.tmp"
+            tmp.write_text(json.dumps(info),encoding="utf8")
+            tmp.replace(folder/"last23.json")
+        except (ValueError,OSError,KeyError,TypeError,IndexError):
+            return
+
+    def search(self, frame, g, dest, op, panel):
+        f=self.finder
+        navigation=(g,dest)
+        if f and (g>4 or dest>4):
+            if not f.sync() or g not in f.names or g==dest:return {"state":"scope"}
+            table=dict(f.names)
+            if dest==PROBE and group_name(f.probe):table[PROBE]=f.probe
+            if dest not in table or dest in f.catalog and f.catalog[dest][1]=="忽略":return {"state":"scope"}
+            navigation=(g,dest,table,query_for(table[dest]) if dest>4 else table[dest])
+        elif g not in self.readers or dest not in self.readers or g==dest:
+            return {"state":"scope"}
+        key=(g,dest)
+        if op=="S":
+            self.search_state={}
+        if op=="Q" and self.search_state.get("route")!=key:
+            return {"state":"anchor"}
+        answer=inspect(frame,self.ocr,op,3,self.search_state,panel,navigation)
+        if op=="Q" and dest==PROBE:
+            if answer["state"]=="result":
+                f.proved(f.probe)
+                return {"state":"registered"}
+            return {"state":"not_group"}
+        if op=="Q" and f and dest in f.catalog and answer["state"]!="result":
+            f.report.event(f.names[dest],"定位",False,"定位待复核")
+            f.cool[dest]=time.monotonic()+100
+        if op=="F" and answer["state"]=="search_focus":
+            self.search_state["route"]=key
+        if op=="Q" and answer["state"] in ("no_match","multiple","name_count","structure","no_section","incomplete","query"):
+            # Report failures before touching the conversation or its composer.
+            current=self.outbox.current()
+            if current and current["room"]==dest and current["id"]==self.search_state.get("id"):
+                self.outbox.grant(current,{"no_match":"missing","multiple":"multiple"}.get(answer["state"],"unresolved"))
+        if op=="S":
+            current=self.outbox.current()
+            self.search_state["id"]=current["id"] if current else None
+        answer["dest"]=dest
+        return answer
+
+    def commit(self, out):
+        # The internal room never enters customer history, ERP or the model.
+        if out["group"]>4:
+            v,approved=self.finder.commit(out,self.outbox.current())
+        elif out["group"]==4:
+            v=dict(state="observed",group=4,readState="ready",fresh=0,hold=0)
+        else:
+            self.book.refresh()
+            v = ReplyRooms.commit(self,out)
+        self.offer = None
+        self.purchase = None
+        self.stage = ""
+        for name in ("ticket", "reply"):
+            v.pop(name, None)
+        task = self.outbox.current()
+        g=v["group"]
+        if g<=4:
+            approved=self.watch.observe(self,v,out,task)
+            if self.finder and v.get("readState")!="checking":
+                self.finder.visited_group(g,"有新文字" if v.get("fresh") else "已查看")
+        if task is None:
+            if self.finder and g not in self.watch.candidate and v["readState"]!="checking":
+                self.finder.choose(v)
+                if v.get("dest",0)>4:v["query"]=query_for(v["query"])
+            return v
+        if self.finder and task.get("duty") and task["duty"]["room"]>4:
+            x=task["duty"]
+            policy=self.finder.catalog.get(x["room"])
+            if not policy or policy[:4]!=[x["group"],"客户群",x["revision"],True]:return v
+            if task["room"]>4:v["query"]=query_for(x["group"])
+        if v.get("dest") and g>4:return v
+        g = v["group"]
+        if task.get("kind")=="下班回复" and task["room"]==g and not approved:
+            return v
+        if task.get("kind")=="群定位":
+            if task["room"]==g:
+                self.outbox.grant(task,"found")
+            else:
+                v["dest"]=task["room"]
+            return v
+        # During a two-message pilot, prove the internal destination can be opened
+        # before placing any supplier draft. Ordinary work does not tour other rooms.
+        if task.get("trial") and task.get("manual","flow")=="flow" and task["room"]!=4 and self.checked!=task["id"]:
+            if g!=4:
+                v["dest"]=4
+                return v
+            self.checked=task["id"]
+        v["dest"] = task["room"]
+        if g != task["room"] or v["readState"] == "checking" or v.get("fresh") or v.get("hold"):
+            return v
+        self.purchase = validate(task)
+        self.offer = (g, task["id"], task["text"], time.monotonic())
+        self.stage = "E"
+        v.update(ticket=task["id"], reply=task["text"], source=6 if "duty" in task else 5)
+        return v
+
+    def action(self, frame, g, op):
+        task = self.purchase
+        if (
+            not task
+            or op != self.stage
+            or g != task["room"]
+            or not self.offer
+            or self.offer[2] != validate(task)["text"]
+        ):
+            return {"state": "expired"}
+        if task.get("duty") and task["duty"]["room"]>4:
+            x=task["duty"]
+            f=self.finder
+            if not f or not f.sync() or f.catalog.get(x["room"],[])[:4]!=[x["group"],"客户群",x["revision"],True]:
+                return {"state":"revoked"}
+        response = ReplyRooms.action(self, frame, g, op)
+        if op == "V" and response["state"] == "received":
+            self.outbox.received(task)
+            self.stage = ""
+        elif op in ("E", "D") and response["state"] == ("blank" if op == "E" else "ready"):
+            self.stage = ""
+            if not self.outbox.grant(task, "take" if op == "E" else "submit"):
+                self.offer = None
+                return {"state": "revoked"}
+            self.stage = "D" if op == "E" else "V"
+            if op=="D" and g==4 and not task.get("duty") and hasattr(self.outbox,"folder"):
+                try:
+                    public={k:task[k] for k in ("kind","items","room","ref","alert","event") if k in task}
+                    (self.outbox.folder/"check23.json").write_text(json.dumps(public),encoding="utf8")
+                except OSError:
+                    pass
+        return response
+
+
+if __name__ == "__main__":
+    flow21.sync = kb
+    try:
+        serve(
+            relay,
+            factory=PurchaseRooms,
+            archive="Lab19Archive",
+            inspect_action=PurchaseRooms.action,
+        )
+    finally:
+        notices.close()
+        kb.close()

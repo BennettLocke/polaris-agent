@@ -13,7 +13,7 @@ using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using System.Collections.Generic;
 using Data = System.Collections.Generic.Dictionary<string,object>;
-[assembly:System.Reflection.AssemblyVersion("0.4.0.0")]
+[assembly:System.Reflection.AssemblyVersion("0.25.1.0")]
 [assembly:System.Reflection.AssemblyProduct("北极星桌面智能体")]
 
 class Station : Form {
@@ -28,6 +28,28 @@ class Station : Form {
  readonly System.Windows.Forms.Timer clock=new System.Windows.Forms.Timer();
  Label service,site,local,info,detail,desktop,wait,notice;
  Button pause,take,pair,start;
+ readonly Watch reader;
+ readonly Panel dashboard=new Panel{Dock=DockStyle.Fill};
+ Label readerStatus;
+ bool cloudPause;
+ bool ReaderAllowed(){
+    return ready&&!PurchaseDesk.ManagerOpen()&&!localPause&&!manual&&!cloudPause&&!locked&&!quitting&&(DateTime.Now-lastOK).TotalSeconds<18;
+ }
+ void ShowReader(){dashboard.Hide();reader.Show();reader.BringToFront();}
+ PurchaseDesk purchase;
+ void OpenPurchase(){
+    if(purchase==null||purchase.IsDisposed){
+        purchase=new PurchaseDesk(()=>reader.Block()){Icon=Icon};
+        purchase.Show();
+    }else{purchase.WindowState=FormWindowState.Normal;purchase.Activate();}
+ }
+ void OpenReader(){
+    BringUp();
+    if(PurchaseDesk.ManagerOpen()){
+        MessageBox.Show("进货任务窗口已打开。先关掉该窗口再启动只读观察，以免两个程序同时切群。","北极星");return;
+    }
+    ShowReader();
+ }
  TextBox code;
  bool ready,busy,localPause,manual,quitting,locked,shown,attempted;
  DateTime lastOK=DateTime.MinValue;
@@ -99,7 +121,7 @@ class Station : Form {
  void OnSession(object sender,SessionSwitchEventArgs e){
     if(e.Reason==SessionSwitchReason.SessionLock || e.Reason==SessionSwitchReason.RemoteDisconnect)locked=true;
     else if(e.Reason==SessionSwitchReason.SessionUnlock || e.Reason==SessionSwitchReason.RemoteConnect)locked=false;
-    if(IsHandleCreated)BeginInvoke(new Action(Ping));
+    if(IsHandleCreated)BeginInvoke(new Action(()=>{if(locked)reader.Block();Ping();}));
  }
  void Ping(){Send("ping",locked?"locked":"online");}
  void BeginStart(){
@@ -108,6 +130,7 @@ class Station : Form {
  }
  async void Send(string action,object value){
     if(busy||quitting)return;
+    if((action=="pause"||action=="takeover")&&value is bool&&(bool)value)reader.Block();
     busy=true;
     try{
         var r=await Task.Run(()=>Call(action,value));
@@ -131,6 +154,7 @@ class Station : Form {
     }catch{ready=false;notice.Text="无法读取本机站点配置，请使用原安装目录中的程序。";}
     finally{
         busy=false;
+        if(!ReaderAllowed())reader.Block();
         start.Visible=!ready;
         pause.Enabled=take.Enabled=pair.Enabled=ready;
     }
@@ -138,12 +162,14 @@ class Station : Form {
  void DrawState(Data r){
     localPause=(bool)r["local_pause"];manual=(bool)r["takeover"];
     bool cloud=(bool)r["cloud_pause"];
+    cloudPause=cloud;
     service.Text=(bool)r["paused"]?"已暂停 · "+(localPause?(cloud?"本机和网站":"本机"):"网站"):"任务服务在线";
     service.ForeColor=(bool)r["paused"]?Color.DarkOrange:teal;
     site.Text="网站 · "+r["sync"];
     local.Text="站点  "+r["station"]+"    /    v"+r["version"];
     desktop.Text=locked?"桌面已锁定":"桌面可用";
     info.Text="无人接待 "+r["minutes"]+" 分钟   ·   规则第 "+r["applied"]+" 版";
+    reader.SetRuleMinutes(Convert.ToInt32(r["minutes"]));
     long stamp=Convert.ToInt64(r["last"]);
     detail.Text="最近同步  "+(stamp==0?"尚无记录":DateTimeOffset.FromUnixTimeSeconds(stamp).LocalDateTime.ToString("MM-dd HH:mm:ss"))+"     ·     预览 "+r["previews"]+" 条";
     long due=Convert.ToInt64(r["deadline"]);
@@ -157,16 +183,16 @@ class Station : Form {
     Text="北极星 · 桌面智能体"; Icon=Star(); BackColor=Color.FromArgb(241,246,247);
     Font=new Font("Microsoft YaHei UI",9.5f);
     AutoScaleDimensions=new SizeF(96,96); AutoScaleMode=AutoScaleMode.Dpi;
-    ClientSize=new Size(540,534); FormBorderStyle=FormBorderStyle.FixedSingle;
-    StartPosition=FormStartPosition.CenterScreen; MaximizeBox=false;
+    ClientSize=new Size(540,628); FormBorderStyle=FormBorderStyle.FixedSingle;
+    StartPosition=FormStartPosition.Manual; Location=new Point(6,18); MaximizeBox=false;
     L(this,"北极星",20,9,110,46,19,true);
-    L(this,"模拟演练",130,13,120,40,10,true).ForeColor=teal;
+    L(this,"桌面端 v0.25.1",130,13,135,40,10,true).ForeColor=teal;
     local=L(this,"正在连接本机…",273,11,255,42,9);
     var c=Card(65,118);
     service=L(c,"正在检测",16,7,277,38,13,true);
     site=L(c,"网站 · 检查中",292,7,196,38,10,true);
     desktop=L(c,"桌面状态",16,46,200,26,10);
-    L(c,"企业微信与千牛均未连接 · 仅生成本机预览",16,76,448,30,9);
+    L(c,"客服仅预演 · 进货限三个测试群，结果限内部群",16,76,476,30,9);
     start=B(c,"启动后台",358,46,125,BeginStart);
     var r=Card(194,149);
     info=L(r,"等待规则同步",16,5,468,33,11,true);
@@ -179,13 +205,21 @@ class Station : Form {
     code=new TextBox{Location=new Point(112,22),Width=235,MaxLength=16,UseSystemPasswordChar=true};
     p.Controls.Add(code);
     pair=B(p,"提交配对码",357,17,125,()=>Send("pair",code.Text));
-    var autostart=new CheckBox{Text="登录 Windows 后启动",Location=new Point(25,440),AutoSize=true};
+    var reading=Card(438,79);
+    L(reading,"企业微信",16,6,141,29,11,true);
+    readerStatus=L(reading,"未运行",16,39,152,29,9);
+    B(reading,"打开只读观察",169,22,145,OpenReader);
+    B(reading,"通知中心",323,22,159,OpenPurchase,true);
+    reader=new Watch(()=>{reader.Hide();dashboard.Show();},s=>readerStatus.Text=s,ReaderAllowed);
+    var autostart=new CheckBox{Text="登录 Windows 后启动",Location=new Point(25,535),AutoSize=true};
     Controls.Add(autostart);
-    notice=L(this,"连接过程中请稍候…",24,476,504,46,9);
-    B(this,"复制诊断摘要",366,435,154,()=>{
+    notice=L(this,"连接过程中请稍候…",24,571,504,46,9);
+    B(this,"复制诊断摘要",366,530,154,()=>{
         try{Clipboard.SetText(local.Text+" · "+service.Text+" · "+site.Text+" · "+detail.Text+" · "+desktop.Text);notice.Text="已复制状态摘要，不含凭据。";}catch{notice.Text="剪贴板忙，请重试。";}
     });
     pause.Enabled=take.Enabled=pair.Enabled=false;start.Visible=false;
+    dashboard.Controls.AddRange(Controls.Cast<Control>().ToArray());
+    Controls.Add(dashboard);Controls.Add(reader);
     ResumeLayout(true);
     if(check)return;
     string cmd="\""+Application.ExecutablePath+"\" --tray";
@@ -197,6 +231,9 @@ class Station : Form {
     };
     var menu=new ContextMenuStrip();
     menu.Items.Add("打开北极星",null,(s,e)=>BringUp());
+    menu.Items.Add("通知中心",null,(s,e)=>OpenPurchase());
+    menu.Items.Add("企业微信只读",null,(s,e)=>OpenReader());
+    menu.Items.Add("停止企业微信观察",null,(s,e)=>reader.Block());
     menu.Items.Add("暂停本机",null,(s,e)=>Send("pause",true));
     menu.Items.Add("网站设置",null,(s,e)=>OpenSite());
     menu.Items.Add("退出桌面应用（后台继续计时）",null,(s,e)=>{quitting=true;Close();});
@@ -215,13 +252,20 @@ class Station : Form {
     };
     FormClosing+=(s,e)=>{
         if(!quitting && e.CloseReason==CloseReason.UserClosing){e.Cancel=true;Hide();return;}
-        quitting=true;clock.Stop();SystemEvents.SessionSwitch-=OnSession;tray.Visible=false;tray.Dispose();
+        quitting=true;if(purchase!=null&&!purchase.IsDisposed){purchase.Close();if(!purchase.IsDisposed){quitting=false;e.Cancel=true;return;}}reader.Shutdown();clock.Stop();SystemEvents.SessionSwitch-=OnSession;tray.Visible=false;tray.Dispose();
     };
  }
  [STAThread] static int Main(string[] a){
     SetProcessDPIAware();
     Application.EnableVisualStyles();
     Application.SetCompatibleTextRenderingDefault(false);
+    if(a.Contains("--purchase-check"))return PurchaseDesk.Check(a.Contains("--capture"));
+    if(a.Contains("--purchase") || (a.Length==0&&!File.Exists(Path.Combine(home,"desktop.key"))&&!File.Exists(Path.Combine(home,"AutoIM","Reader15","integrated.py")))){
+        using(var desk=new PurchaseDesk(){Icon=Star()})Application.Run(desk);
+        return 0;
+    }
+    if(a.Contains("--reader-check"))return Watch.OfflineCheck();
+    if(a.Contains("--archive-check"))return Watch.ArchiveCheck();
     if(a.Contains("--selfcheck")){
         using(var form=new Station(true)){
             form.DrawState(new Data{{"local_pause",false},{"takeover",false},{"cloud_pause",false},{"paused",false},{"sync","已连接"},{"station","test0001"},{"version","0.4.0"},{"minutes",5},{"applied",1},{"last",0},{"previews",0},{"deadline",0}});
@@ -229,7 +273,13 @@ class Station : Form {
                 form.Opacity=0;form.ShowInTaskbar=false;form.Show();Application.DoEvents();
                 using(var bmp=new Bitmap(form.Width,form.Height)){form.DrawToBitmap(bmp,new Rectangle(Point.Empty,form.Size));bmp.Save(Path.Combine(home,"check.png"));}
             }
-            return form.Controls.Count>=7?0:1;
+            form.ShowReader();
+            if(a.Contains("--desk-check"))return form.reader.DeskCheck(a.Contains("--capture"))?0:4;
+            if(a.Contains("--capture")){
+                Application.DoEvents();
+                using(var bmp=new Bitmap(form.reader.Width,form.reader.Height)){form.reader.DrawToBitmap(bmp,new Rectangle(Point.Empty,form.reader.Size));bmp.Save(Path.Combine(home,"check-reader.png"));}
+            }
+            return form.dashboard.Controls.Count>=7&&form.reader.Controls.Count>=10&&!form.ReaderAllowed()?0:1;
         }
     }
     if(a.Contains("--verify")){

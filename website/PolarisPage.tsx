@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { Monitor, History, Link2, Pause, Play, RefreshCw, ShieldCheck } from "lucide-react";
 import "./polaris.css";
+import "./knowledge.css";
 
 type Rule = {station:string;revision:number;minutes:number;paused:number};
 type Device = Rule & {local_pause:number;seen:number;applied:number;applied_at:number;desktop:string;version:string;waiting:number;previews:number;revoked:number;error:string};
@@ -107,7 +108,18 @@ function DevicePanel({device:d,history,now,save,active,info}:{device:Device;hist
   </article>;
 }
 
+const PurchasePage = lazy(()=>import("./PurchasePage"));
+const KnowledgePage = lazy(()=>import("./KnowledgePage"));
 export function PolarisPage(){
+ const [kb,setKb]=useState(()=>location.hash==="#knowledge");
+ const [seen,setSeen]=useState(kb);
+ const [purchase,setPurchase]=useState(()=>location.hash==="#purchase");
+ const [bought,setBought]=useState(purchase);
+ function show(value:boolean,notice=false){
+   setPurchase(notice); if(notice)setBought(true);
+   setKb(value); if(value)setSeen(true);
+   window.history.replaceState(window.history.state,"",location.pathname+location.search+(notice?"#purchase":value?"#knowledge":""));
+ }
  const [data,setData]=useState<Summary|null>(null);
  const [info,setInfo]=useState<Catalog|null>(null);
  const [error,setError]=useState("");
@@ -140,11 +152,19 @@ export function PolarisPage(){
    finally{setBusy(false)}
  }
  const devices=data?.devices.filter(d=>!d.revoked);
- return <main className="pl-main">
+ return <>
+ <nav className="pk-navigation" aria-label="北极星管理">
+ <button type="button" aria-pressed={!kb&&!purchase} onClick={()=>show(false)}>设备与规则</button>
+ <button type="button" aria-pressed={kb} onClick={()=>show(true)}>知识库</button>
+ <button type="button" aria-pressed={purchase} onClick={()=>show(false,true)}>通知中心</button>
+ </nav>
+ {bought&&<div hidden={!purchase}><Suspense fallback={<p>正在加载通知中心…</p>}><PurchasePage visible={purchase}/></Suspense></div>}
+ {seen&&<div hidden={!kb}><Suspense fallback={<p>正在加载知识库…</p>}><KnowledgePage visible={kb}/></Suspense></div>}
+ <div hidden={kb||purchase}><main className="pl-main">
    <div className="pl-line"><h2><ShieldCheck size={19}/>模拟演练</h2><div className="pl-line">
    <button onClick={()=>setRefresh(n=>n+1)}><RefreshCw size={15}/>刷新</button>
    <button className="pl-primary" disabled={busy||!!error} onClick={()=>void save("codes",{})}><Link2 size={16}/>配对设备</button></div></div>
    {code&&<div className="pl-card"><b>5 分钟内在 B 电脑输入一次性配对码</b><div className="pl-line"><code>{code}</code><button onClick={()=>setCode("")}>隐藏</button></div></div>}
    {error?<div className="pl-card pl-alert" role="alert">{error}</div>:!data?<p>正在读取设备…</p>:devices?.length?devices.map(d=><DevicePanel key={d.station+"-"+(stamp[d.station]||0)} device={d} info={info} active={busy} save={save} now={data.now} history={data.history.filter(h=>h.station===d.station)}/>):<div className="pl-card">尚未连接设备，请先生成配对码。</div>}
- </main>;
+ </main></div></>;
 }

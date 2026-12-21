@@ -28,12 +28,13 @@ sealed class WeWindow {
     if(desktop==IntPtr.Zero)return false;
     CloseDesktop(desktop);return true;
  }
- public static List<WeWindow> All(){
+ public static List<WeWindow> All(){return All(false);}
+ public static List<WeWindow> All(bool includeMinimized){
     var found=new List<WeWindow>();
     var ids=new HashSet<int>(Process.GetProcessesByName("WXWork").Where(p=>p.SessionId==Process.GetCurrentProcess().SessionId).Select(p=>p.Id));
     EnumWindows(delegate(IntPtr h,IntPtr ignore){
         uint id;Rect r;
-        if(!IsWindowVisible(h)||IsIconic(h)||GetWindowThreadProcessId(h,out id)==0||!ids.Contains((int)id))return true;
+        if(!IsWindowVisible(h)||(!includeMinimized&&IsIconic(h))||GetWindowThreadProcessId(h,out id)==0||!ids.Contains((int)id))return true;
         if(!GetClientRect(h,out r)||r.R<390||r.B<320||r.R>6000||r.B>4000)return true;
         var name=new StringBuilder(96);GetClassName(h,name,96);
         if(!Guard.ContentWindow(name.ToString()))return true;
@@ -47,7 +48,7 @@ sealed class WeWindow {
  public bool Same(){
     uint id;Rect r;
     return IsWindowVisible(Handle)&&!IsIconic(Handle)&&GetWindowThreadProcessId(Handle,out id)!=0&&id==(uint)Pid
-      &&GetClientRect(Handle,out r)&&r.R==W&&r.B==H&&Unlocked();
+      &&GetClientRect(Handle,out r)&&r.R==W&&r.B==H&&(int)GetDpiForWindow(Handle)==Dpi&&Unlocked();
  }
  public Bitmap Paint(int mode){
     // Render only the selected WXWork client to memory, without desktop capture.

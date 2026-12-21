@@ -1,0 +1,387 @@
+"""B can exercise the real OCR/guard without HWND or network delivery."""
+
+import json, sys, tempfile, time
+from pathlib import Path
+
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path.cwd())]
+import scenario21 as old
+from flow22 import PurchaseRooms
+from contract22 import SAMPLES, render, DEFAULT_TEMPLATE
+
+
+class MockQueue:
+    job = None
+    block = False
+    count = 0
+
+    def current(self):
+        return self.job
+
+    def grant(self, task, op):
+        return not self.block
+
+    def received(self, task):
+        self.count += 1
+
+
+def run(root):
+    result = old.run(root)
+    q = MockQueue()
+    slot = root / "slot"
+    base = old.old
+    app = PurchaseRooms(
+        base.w.LocalTextRecognizer(), root / "purchase", base.Stock(), slot, channel=q
+    )
+
+    def sample(f, g):
+        for _ in range(6):
+            gate, out = app.sample(f, g)
+            assert gate["state"] == "pending", gate
+            v = app.commit(out)
+            if v["readState"] != "checking" and not v["fresh"]:
+                return v
+        raise AssertionError("baseline")
+
+    for g in [1, 2, 3]:
+        f = base.frame(g)
+        q.job = None
+        assert not sample(f, g).get("ticket")
+        task = dict(
+            room=g,
+            id=str(g) * 32,
+            items=[SAMPLES[g - 1]],
+            kind="进货",
+            ref=str(2200 + g),
+            format="简短",
+        )
+        if g == 2:
+            task.update(
+                items=[["SJ1098", "20", "套"]],
+                ref="2204",
+                receipt=dict(
+                    title="岩味半斤",
+                    color="黄色",
+                    warehouse="百鑫",
+                    vendor="鑫创艺",
+                    pack=20,
+                    template=DEFAULT_TEMPLATE,
+                    note="",
+                    arrival="",
+                ),
+            )
+        task["text"] = render(task)
+        q.job = task
+        v = sample(f, g)
+        assert v["reply"] == task["text"] and v["source"] == 5
+        assert app.action(f, 4 - g if g != 2 else 1, "E")["state"] == "expired"
+        gate = app.action(f, g, "E")
+        assert gate["state"] == "blank", (g, gate["state"])
+        assert app.action(base.painted(f, "请不要覆盖人工草稿"), g, "D")["state"] != "ready"
+        if g == 2:
+            for bad in [task["text"].replace("1件","2件"),task["text"].replace("黄色","红色"),
+                        task["text"].replace("送至百鑫","送至别处"),task["text"].replace("\n","")]:
+                assert app.action(base.painted(f, bad), g, "D")["state"] != "ready"
+        draft = base.painted(f, task["text"])
+        q.block = True
+        assert app.action(draft, g, "D")["state"] == "revoked", ("draft", g)
+        q.block = False
+        sample(f, g)
+        assert app.action(f, g, "E")["state"] == "blank"
+        assert app.action(draft, g, "D")["state"] == "ready"
+        assert app.action(base.painted(f, task["text"], True), g, "V")["state"] == "received", (
+            "receipt",
+            g,
+        )
+        assert app.action(f, g, "E")["state"] == "expired"
+    assert q.count == 3
+    # Check a second colour, template and exact receipt on the simulated desktop.
+    f = base.frame(2)
+    task.update(
+        room=2,
+        id="b" * 32,
+        items=[["SJ1097", "20", "套"]],
+        ref="2205",
+        receipt=dict(
+            title="岩味半斤",
+            color="红色",
+            warehouse="百鑫",
+            vendor="鑫创艺",
+            pack=20,
+            template=DEFAULT_TEMPLATE,
+            note="",
+            arrival="",
+        ),
+    )
+    task["text"] = render(task)
+    q.job = task
+    assert sample(f, 2)["reply"] == task["text"]
+    assert app.action(f, 2, "E")["state"] == "blank"
+    assert app.action(base.painted(f, task["text"]), 2, "D")["state"] == "ready"
+    assert app.action(base.painted(f, task["text"], True), 2, "V")["state"] == "received"
+    assert q.count == 4
+    center_test(app,base,q)
+    count=q.count-1
+    duty_replay(app,base,q,sample)
+    discovery_replay(app,base,q,sample)
+    return dict(result, notice=count, duty=True, discovery=True, revokeNotices=True, center=True)
+
+
+def discovery_replay(app,base,q,sample):
+    import scanner25 as sc
+    import os
+    import numpy as np
+    from PIL import Image,ImageDraw,ImageFont
+    name="青竹包装"
+    assert sc.badge_age("刚刚",20*3600)==60
+    assert sc.badge_age("1 分钟前",20*3600)==120
+    assert sc.badge_age("昨天",20*3600) is None
+    assert sc.badge_age("23:59",16*3600+10)==70
+    assert sc.badge_age("15:00",12*3600) is None
+    q.job=None
+    q.report=sc.Reporter()
+    q.schedule=dict(window="d"*32,monitor=True,rooms=[1,2,3],directory={},
+                    read=time.monotonic(),rows={},now=200,active=True)
+    signals=[]
+    q.call=lambda op,fields:signals.append((op,fields)) or {"ok":True}
+    probe=sc.Finder(q)
+    probe.flags={1:False,2:False}
+    q.schedule.update(active=False,rooms=[],directory={})
+    offer=dict(group=1)
+    probe.choose(offer)
+    assert offer["dest"]==sc.PROBE and offer["query"]==sc.TARGETS[1]
+    probe.proved(offer["query"])
+    assert not q.report.pending
+    probe.next_probe=0
+    offer=dict(group=1)
+    probe.choose(offer)
+    assert not offer.get("dest")
+    probe.probes[name]=(time.monotonic(),True,True)
+    probe.choose(offer)
+    assert offer["dest"]==sc.PROBE and offer["query"]==name
+    probe.proved(name)
+    assert q.report.pending[(name,"群聊")][2] is True
+    q.schedule.update(active=True,rooms=[1,2,3,5],directory={"5":[name,"客户群",1,True,[]]})
+    app.finder=sc.Finder(q)
+    font=Path(os.environ["WINDIR"])/"Fonts/msyh.ttc"
+    def paint(draw,x,y,label,size=14):
+        draw.text((x,y),label,font=ImageFont.truetype(str(font),size),fill="black",anchor="lt")
+    def test_frame(question=None):
+        f=base.frame(1,question)
+        im=Image.fromarray(f.pixels[:,:,::-1].copy())
+        d=ImageDraw.Draw(im)
+        d.rectangle((316,16,607,53),fill="#f5f7fa")
+        paint(d,327,29,name,18)
+        d.rectangle((926,84,1060,193),fill="#f5f7fa")
+        paint(d,935,100,"群成员 · 3")
+        f.pixels=np.asarray(im)[:,:,::-1].copy()
+        return f
+    def badge_probe(label,expected):
+        # An unread conversation that is not yet in the directory. Its time
+        # label may be inset from the right when the sidebar changes width.
+        import types
+        im=Image.new("RGB",(480,190),"#f0f3f8")
+        d=ImageDraw.Draw(im)
+        d.rectangle((75,73,117,114),fill="skyblue")
+        d.ellipse((107,69,124,86),fill="#ff594d")
+        paint(d,136,81,name)
+        d.text((264,104),label,font=ImageFont.truetype(str(font),12),fill="#94989f",anchor="lt")
+        px=np.asarray(im)[:,:,::-1].copy()
+        probe=sc.Finder(q)
+        q.schedule.update(shiftStart=100,now=300,read=time.monotonic(),directory={},rooms=[1,2,3])
+        probe.scan(px,types.SimpleNamespace(listing=sc.Box(60,64,310,190)),app.ocr)
+        assert name in probe.probes and probe.probes[name][1]
+        assert (name in probe.first_badges)==expected,("badge time",label)
+        assert not probe.catalog and not signals
+        return probe.first_badges
+    badge_probe("昨天",False)
+    initial_badges=badge_probe("刚刚",True)
+    q.schedule.update(rooms=[1,2,3,5],directory={"5":[name,"客户群",1,True,[]]},read=time.monotonic())
+    for label,answer in [("联系人","no_section"),("群聊","result")]:
+        im=Image.new("RGB",(390,405),"white")
+        d=ImageDraw.Draw(im)
+        paint(d,91,70,label)
+        paint(d,142,115,name)
+        paint(d,229,115,"(3)")
+        view=np.asarray(im)[:,:,::-1].copy()
+        got=sc.confirmed_result(view,app.ocr,name,{})[0]
+        assert got==answer,("group proof",label,got)
+        assert sc.confirmed_result(view,app.ocr,name+"2",{})[0]!="result"
+    f=test_frame()
+    q.schedule.update(read=time.monotonic())
+    before=sample(f,5)
+    assert before["state"]=="observed" and before["group"]==5
+    assert not signals and 5 in app.finder.visited
+    # No admin operation or manual activation in the automatic case.
+    q.schedule["read"]=time.monotonic()
+    sample(f,5)
+    assert not signals
+    new=test_frame("值班测试")
+    sample(new,5)
+    assert signals and signals[-1][0]=="dutyNew",("dynamic append",len(signals))
+    event=signals[-1][1]
+    q.schedule["rows"]["5"]=dict(anchor=event["anchor"],state="待原群回读",due=500)
+    task=dict(id="c"*32,room=5,items=[],kind="下班回复",ref="2250",duty=dict(event,group=name,style="standard",phase="night"))
+    task["text"]=render(task)
+    q.job=task
+    q.schedule["read"]=time.monotonic()
+    v=sample(new,5)
+    assert v["source"]==6
+    assert app.action(new,5,"E")["state"]=="blank"
+    q.schedule["directory"]["5"]=[name,"客户群",2,True,["新员工"]]
+    assert app.action(new,5,"D")["state"]=="revoked"
+    assert not sample(new,5).get("ticket")
+    q.job=None
+    q.schedule.update(rows={},read=time.monotonic())
+    signals.clear()
+    for key,until,expected in [("other",30,False),("d"*32,-10,False),("d"*32,100,True)]:
+        app.finder=sc.Finder(q)
+        app.finder.scanned_window=q.schedule["window"]
+        app.finder.first_badges[name]=initial_badges[name] if expected else (key,time.monotonic()+until)
+        q.schedule.update(read=time.monotonic())
+        sample(new,5)
+        assert bool(signals)==expected,("first unread",expected,signals)
+        if expected:assert [x[0] for x in signals]==["dutyNew"]
+
+
+def duty_replay(app,base,q,sample):
+    from contract22 import DUTY_TEXT
+    signals=[]
+    q.call=lambda op,fields:signals.append((op,fields)) or {"ok":True}
+    q.job=None
+    window="f"*32
+    q.schedule=dict(window=window,read=time.monotonic(),rooms=[1],rows={},now=200)
+    sample(base.frame(1),1)
+    assert not signals
+    f=base.frame(1,"请问还有现货吗？")
+    sample(f,1)
+    assert signals and signals[0][0]=="dutyNew",("duty baseline",len(signals),app.watch.visited)
+    assert 1 not in app.watch.candidate
+    x=signals[0][1]
+    row=dict(anchor=x["anchor"],state="等待人工",due=500)
+    q.schedule["rows"]["1"]=row
+    sample(f,1)
+    assert len(signals)==1
+    q.schedule["now"]=500
+    sample(f,1)
+    assert signals[-1][0]=="dutyCheck"
+    row["state"]="待原群回读"
+    for phase in DUTY_TEXT["standard"]:
+        task=dict(id="e"*32,room=1,items=[],kind="下班回复",ref="2220",duty=dict(x,phase=phase,style="standard"))
+        task["text"]=render(task)
+        q.job=task
+        q.schedule["read"]=time.monotonic()
+        result=sample(f,1)
+        assert result.get("source")==6,("no reply",phase,result["readState"])
+        assert app.action(f,1,"E")["state"]=="blank"
+        state=app.action(base.painted(f,task["text"]),1,"D")["state"]
+        assert state=="ready",("duty draft",phase,state)
+        state=app.action(base.painted(f,task["text"],True),1,"V")["state"]
+        assert state=="received",("duty echo",phase,state)
+    q.job=None
+    q.schedule["read"]=time.monotonic()
+    sample(base.frame(1,"请问还有现货吗？",answer=True),1)
+    assert signals[-1][0]=="dutyStop"
+    row.update(state="已回复",alertRef="2215")
+    q.schedule.update(read=time.monotonic(),rooms=[1,2,3])
+    app.watch.last_move=0.
+    n=len(signals)
+    current=base.frame(1,"请问还有现货吗？",answer=True)
+    result=sample(current,1)
+    assert not app.watch.candidate and len(signals)==n
+    assert result.get("dest") in (2,3),result.get("dest")
+
+
+def center_test(app,base,q):
+    import io,os
+    from PIL import Image,ImageDraw,ImageFont
+    import numpy as np
+    from contract22 import CENTER
+    from inspect02 import search_result
+    f=base.frame(2)
+    im=Image.fromarray(f.pixels[:,:,::-1].copy())
+    d=ImageDraw.Draw(im)
+    d.rectangle((310,5,915,72),fill=(245,247,250))
+    fontdir=Path(os.environ["WINDIR"])/"Fonts"
+    d.text((326,30),CENTER,font=ImageFont.truetype(str(fontdir/"msyhbd.ttc"),18),fill="black",anchor="lt")
+    f=base.adaptive.receive(io.BytesIO(base.encode(np.asarray(im)[:,:,::-1].copy(),96)))
+    task=dict(id="f"*32,kind="内部通知",room=4,items=[],ref="2207",event=dict(
+        type="sent",vendor="鑫创艺",title="刻度半斤",color="红色",amount="3件",
+        warehouse="百鑫",time="16:25",source="2206",style="厂家优先"))
+    task["text"]=render(task)
+    q.job=task
+    gate,out=app.sample(f,4)
+    assert gate["state"]=="pending" and app.commit(out)["source"]==5
+    assert app.action(f,2,"E")["state"]=="expired"
+    assert app.action(f,4,"E")["state"]=="blank"
+    assert app.action(base.painted(f,task["text"]),4,"D")["state"]=="ready"
+    assert app.action(base.painted(f,task["text"],True),4,"V")["state"]=="received"
+    assert q.count==5
+    import flow19
+    # Regression for the line containing the two test references and clock.
+    after=base.painted(f,task["text"],True)
+    rows,away,_,_=flow19.w.read_chat(after.pixels,app.ocr,app.guard(after,4).chat)
+    diag={}
+    assert not away and flow19.exact_lines(app.ocr,after.pixels,rows[-1].message.box,task["text"],diag=diag)
+    assert diag["matched"]==4
+    assert flow19.card_echo(app.ocr,after.pixels,app.guard(after,4),task["text"])
+    assert not flow19.card_echo(app.ocr,after.pixels,app.guard(after,4),task["text"].replace("2207","2208"))
+    marked=after.pixels.copy()
+    box=rows[-1].message.box
+    marked[box.top+40:box.top+47,box.left-15:box.left-7]=(0,0,255)
+    assert not flow19.card_echo(app.ocr,marked,app.guard(after,4),task["text"])
+    assert not flow19.exact_lines(app.ocr,after.pixels,rows[-1].message.box,task["text"].replace("2206","2208"))
+    assert app.search(f,4,5,"S",None)["state"]=="scope"
+    assert app.search(f,4,2,"Q",None)["state"]=="anchor"
+    assert app.sample(f,3)[0]["state"]=="title"
+    from contract22 import TARGETS
+    # Exact match, same-name ambiguity and other target.
+    def result(names,first=False):
+        im=Image.new("RGB",(390,405),"white")
+        d=ImageDraw.Draw(im)
+        font=ImageFont.truetype(str(fontdir/"msyh.ttc"),14)
+        def write(x,y,s):d.text((x,y),s,font=font,fill="black",anchor="lt")
+        write(90,70,"群聊")
+        for i,n in enumerate(names):
+            write(142,115+i*64,n)
+            write(253,115+i*64,"(3)")
+        write(142,127+len(names)*64,"进入全局搜索")
+        selection={} if first else None
+        kind,box=search_result(np.asarray(im)[:,:,::-1].copy(),app.ocr,CENTER,TARGETS,selection)
+        if first:
+            assert kind=="result" and selection["matches"]==2 and int(box.center[1])==121
+        return kind
+    assert result([CENTER])=="result",result([CENTER])
+    assert result([CENTER,CENTER])=="multiple"
+    assert result([CENTER,CENTER],True)=="result"
+    assert result([CENTER+"2"])!="result"
+    probe=dict(id="b"*32,room=4,items=[],kind="群定位",ref="2208",trial=True,manual="search")
+    probe["text"]=render(probe)
+    events=[]
+    q.grant=lambda task,op:events.append(op) or True
+    q.job=probe
+    assert not app.commit(out).get("ticket") and events==["found"]
+    err=dict(id="c"*32,room=4,items=[],kind="异常提醒",ref="2209",trial=True,manual="fault",
+             alert=dict(reason="未找到厂家",product="刻度半斤红色3件",detail="送至百鑫",demo=True))
+    err["text"]=render(err)
+    q.job=err
+    assert app.commit(out)["source"]==5
+    assert app.action(f,4,"E")["state"]=="blank"
+    assert app.action(base.painted(f,err["text"]),4,"D")["state"]=="ready"
+    assert app.action(base.painted(f,err["text"],True),4,"V")["state"]=="received"
+    assert q.count==6 and events==["found","take","submit"]
+    alert=dict(id="a"*32,room=4,items=[],kind="值班提醒",ref="2215",duty=dict(
+        room=1,anchor="f"*32,window="a"*32,style="standard",phase="notice"))
+    alert["text"]=render(alert)
+    q.job=alert
+    assert app.commit(out)["source"]==6
+    assert app.action(f,4,"E")["state"]=="blank"
+    assert app.action(base.painted(f,alert["text"]),4,"D")["state"]=="ready","duty notice draft"
+    assert app.action(base.painted(f,alert["text"],True),4,"V")["state"]=="received","duty notice receipt"
+    assert q.count==7
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise ValueError()
+    with tempfile.TemporaryDirectory() as tmp:
+        print(json.dumps(run(Path(tmp))))
