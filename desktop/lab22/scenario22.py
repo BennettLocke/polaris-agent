@@ -222,6 +222,14 @@ def discovery_replay(app,base,q,sample):
         got=sc.confirmed_result(view,app.ocr,name,{})[0]
         assert got==answer,("group proof",label,got)
         assert sc.confirmed_result(view,app.ocr,name+"2",{})[0]!="result"
+    for full in ("山水纸品","南山一茶-肆计包装对接群","青山包装-肆计包装下单群"):
+        im=Image.new("RGB",(390,405),"white")
+        d=ImageDraw.Draw(im)
+        paint(d,91,70,"群聊")
+        paint(d,142,115,full+" (12)")
+        view=np.asarray(im)[:,:,::-1].copy()
+        assert sc.confirmed_result(view,app.ocr,full,{})[0]=="result",("full label",len(full))
+        assert sc.confirmed_result(view,app.ocr,full[:-1],{})[0]!="result"
     f=test_frame()
     q.schedule.update(read=time.monotonic())
     before=sample(f,5)
@@ -259,6 +267,21 @@ def discovery_replay(app,base,q,sample):
         if expected:assert [x[0] for x in signals]==["dutyNew"]
 
 
+    from learning35 import Learner
+    learned=[]
+    q.learner=Learner(learned.append)
+    q.schedule.update(active=False,window="",read=time.monotonic(),
+                      learning35=dict(active=True,revision=2,day=0))
+    app.finder=sc.Finder(q)
+    signals.clear()
+    assert not sample(f,5).get("ticket")
+    assert not learned
+    for _ in range(2):
+        q.schedule.update(read=time.monotonic())
+        assert not sample(new,5).get("ticket")
+    assert not signals and len(learned)==1 and learned[0]["events"][0][3]=="in",("daytime",len(learned))
+    q.schedule.pop("learning35")
+    q.learner=None
     # Explicit supplier search works without a sidebar entry. A stale proof or
     # switching the group back to customer must revoke the draft before submit.
     signals.clear()

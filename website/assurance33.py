@@ -260,7 +260,7 @@ def telemetries(b):
         return {}
     h=b["health33"]
     check(type(h) is dict and set(h)=={"v","age","pending","restarts","uptime"})
-    check(h["v"]=="0.33.0" and all(type(v) is int and 0<=v<10**9 for k,v in h.items() if k!="v"))
+    check(h["v"] in ("0.33.0","0.35.0") and all(type(v) is int and 0<=v<10**9 for k,v in h.items() if k!="v"))
     return h
 
 
@@ -288,6 +288,7 @@ def diagnose(db,now):
 def monitor(db,now):
     # The website must still be able to warn while the B desktop cannot send.
     p.center.check_connection(db)
+    p.insights.expire(db,now)
     signal=diagnose(db,now)
     prior=p.cfg(db,"condition33",{})
     if prior.get("name")!=signal:

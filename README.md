@@ -97,3 +97,5 @@ $copy = Join-Path $env:LOCALAPPDATA "Polaris\restore-test"
 | `polaris/web.py` 与 `static/` | 本机 API 和独立界面。定时按北京时间运行，错过的每日任务不自动追补。 |
 
 当前超时演练按一个客户群中的单一待答问题合并追问。尚未实现多人话题识别、真实窗口回读、知识审核发布或实机跨电脑验收。
+
+- [v0.34–v0.35 · 进货统计和白天观察](docs/operations35.md)

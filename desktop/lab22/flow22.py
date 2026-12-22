@@ -13,7 +13,7 @@ def actual_room(job):
     return job.get("center31",{}).get("room",job["room"])
 
 
-def wire():
+def wire(learning=False):
     import http.client
     from https_preview import HOST, STATION, Gateway
 
@@ -23,7 +23,9 @@ def wire():
         conn = http.client.HTTPSConnection(HOST, timeout=4)
         try:
             b = json.loads(line)
-            if (
+            if learning:
+                if b["op"]!="observe35" or len(line)>7400:raise ValueError()
+            elif (
                 b["op"] not in ("scan25","dutyNew","dutyStop","dutyCheck","poll", "take", "submit", "confirmed", "uncertain", "found", "missing", "multiple", "unresolved")
                 or len(line) > (7300 if b["op"]=="scan25" else 600)
             ):
@@ -32,7 +34,7 @@ def wire():
             conn.request(
                 "POST",
                 "/api/polaris-agent/purchase",
-                json.dumps(b).encode(),
+                json.dumps(b,ensure_ascii=not learning).encode(),
                 {"Authorization": "Bearer " + key, "Content-Type": "application/json"},
             )
             res = conn.getresponse()
@@ -63,6 +65,17 @@ class Outbox:
         from scanner25 import Reporter
         self.report=Reporter()
         self.closed = threading.Event()
+        self.learner=None
+        self.upload=None
+        try:
+            from learning35 import Learner, Upload
+            helper=subprocess.Popen([sys.executable,"-I","-B","-X","utf8",str(Path(__file__).resolve()),"--learn-wire"],
+                stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                creationflags=subprocess.CREATE_NO_WINDOW|subprocess.BELOW_NORMAL_PRIORITY_CLASS)
+            self.upload=Upload(self,helper)
+            self.learner=Learner(self.upload.put)
+        except (ImportError,OSError,RuntimeError):
+            pass
         threading.Thread(target=self.loop, daemon=True).start()
 
     def telemetry(self):
@@ -72,8 +85,15 @@ class Outbox:
         def number(key):
             x=h.get(key,0) if isinstance(h,dict) else 0
             return x if type(x) is int and 0<=x<10**9 else 0
-        return dict(v="0.33.0",age=number("secondsSinceRead"),pending=number("pending"),
+        return dict(v="0.35.0",age=number("secondsSinceRead"),pending=number("pending"),
                     restarts=number("restarts"),uptime=number("uptime"))
+
+    def learning_state(self):
+        u=self.upload
+        if not u:return {"status":"unavailable"}
+        return dict(status="stopped" if u.proc.poll() is not None else u.last_error or "ready",
+                    pending=u.items.qsize(),accepted=u.accepted,dropped=u.dropped,errors=u.errors,
+                    groups=len(self.learner.seen) if self.learner else 0)
 
     def call(self, action, task=None):
         with self.lock:
@@ -141,7 +161,7 @@ class Outbox:
                 tmp.write_text(
                     json.dumps(
                         dict(
-                            version=VERSION,duty=bool(self.schedule.get("active")),
+                            learning=self.learning_state(),version=VERSION,duty=bool(self.schedule.get("active")),
                             at=int(time.time()),
                             state=result,
                             room=actual_room(self.next[1]) if self.next else 0,
@@ -177,17 +197,18 @@ class Outbox:
     def close(self):
         self.closed.set()
         self.proc.terminate()
+        if self.upload:self.upload.proc.terminate()
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--wire"]:
-        wire()
+    if sys.argv[1:] in (["--wire"],["--learn-wire"]):
+        wire(sys.argv[1]=="--learn-wire")
         sys.exit(0)
     from preview_link import connect
 
     folder = Path(os.environ["PROGRAMDATA"]) / "Polaris-B/Lab19/run"
     relay = connect()
-    # Start the two fixed relays before loading scanner25, which seals OCR offline.
+    # Start the fixed relays before loading scanner25, which seals OCR offline.
     kb = Sync(folder)
     notices = Outbox(folder)
 

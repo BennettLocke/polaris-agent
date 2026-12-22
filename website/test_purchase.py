@@ -104,6 +104,100 @@ class Purchases(unittest.TestCase):
         self.assertEqual(self.b("scan25",**self.rScan).status_code,200)
         self.body25=dict(self.body24,room=5,revision=1)
 
+    def test34_automatic_only_china_midnight_and_pagination(self):
+        self.schedule24("2026-12-22 10:00")
+        first=p.assurance.midnight(p.clock())-6*86400
+        with p.store(self.path+".orders") as db:
+            for n in range(113):
+                job=dict(kind="进货",origin="自动",vendor=7,room=2,ref=str(n))
+                if n==109:job["kind"]="内部通知"
+                if n==110:job["origin"]="回放"
+                if n==111:job.update(supplier=dict(group="工厂"),room=5,vendor=9)
+                ts=first-1 if n==112 else first+n
+                state={3:"queued",4:"review",5:"expired",6:"verified",111:"queued"}.get(n,"confirmed")
+                db.execute("INSERT INTO jobs(id,created,updated,state,data,until) VALUES(?,?,?,?,?,?)",
+                           (str(n),ts,ts,state,p.enc(job),p.clock()+999))
+        a=self.get()["week34"]
+        self.assertEqual(len(a["days"]),7)
+        self.assertEqual(a["summary"],dict(total=110,sent=106,review=1,waiting=2,failed=1,rate=98.1,formal=1))
+        self.assertEqual(a["days"][-1]["total"],110)
+        self.assertIsNone(a["vendors"][-1]["rate"])
+        cur=0
+        seen=[]
+        while True:
+            res=self.post("deliveries34",vendor=7,before=cur).json
+            seen.extend(r["seq"] for r in res["rows"])
+            cur=res["next"]
+            if not cur:break
+        self.assertEqual(len(set(seen)),109)
+        self.assertEqual(len(seen),109)
+
+    def setup35(self):
+        self.discover25()
+        self.move24(13*3600)
+        self.assertTrue(self.b().json["duty"]["learning35"]["active"])
+        self.feed=dict(room=5,group=self.r25["name"],revision=1,config=0)
+
+    def observe35(self,*entries):
+        return self.b("observe35",events=[[format(n,"032x"),"a"*32,p.clock(),d,s,t] for n,d,s,t in entries],**self.feed)
+
+    def test35_day_pair_scoped_idempotent_retention(self):
+        self.setup35()
+        old=self.get()["duty"]
+        self.assertTrue(self.post("learning35",revision=0,staff=["小吴（设计·部）"],enabled=True).json["ok"])
+        self.assertEqual(self.post("learning35",revision=0,staff=[],enabled=True).status_code,400)
+        row=(1,"in","客户甲","黄色礼盒有多少个？")
+        self.assertEqual(self.observe35(row).status_code,409)
+        self.feed["config"]=1
+        for _ in range(2):
+            self.assertTrue(self.observe35(row,(2,"in","小吴(设计:部)","有样品。")).json["ok"])
+        self.assertIsNone(self.b().json["job"])
+        snap=self.get()
+        self.assertEqual(snap["duty"]["config"],old["config"])
+        self.assertNotIn("黄色礼盒有多少个",str(snap))
+        self.assertEqual(snap["learning35"]["groups"][0]["pairs"],1)
+        rows=self.post("learnPage35",room=5,before=0).json["rows"]
+        self.assertEqual((len(rows),rows[0]["question"],rows[0]["state"]),(2,row[3],"候选问答"))
+        self.move24(7*86400)
+        self.assertFalse(self.post("learnPage35",room=5,before=0).json["rows"])
+        with p.store(self.path+".orders") as db:
+            p.assurance.monitor(db,p.clock())
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM learning35").fetchone()[0],0)
+
+    def test35_reject_stale_unknown_or_non_customer_and_no_night(self):
+        self.setup35()
+        row=(1,"in","客户乙","明天能发吗？")
+        self.feed["room"]=4
+        self.assertEqual(self.observe35(row).status_code,409)
+        self.feed["room"]=5
+        self.feed["group"]="其他群"
+        self.assertEqual(self.observe35(row).status_code,409)
+        self.feed["group"]=self.r25["name"]
+        self.assertEqual(self.post("learnPage35",room=4,before=0).status_code,400)
+        self.move24(11*3600)
+        self.assertFalse(self.b().json["duty"]["learning35"]["active"])
+        self.assertEqual(self.observe35(row).status_code,409)
+        self.assertEqual(self.get()["duty"]["wait"],30)
+        self.assertTrue(self.get()["duty"]["active"])
+
+    def test35_employee_override_gap_multiple_and_local(self):
+        self.setup35()
+        self.assertTrue(self.post("group25",**self.r25).json["ok"])
+        self.feed["revision"]=2
+        entries=[(1,"in","顾客","请问"),(2,"in","设计师小吴","你好"),
+                 (3,"in","顾客","价格？"),(4,"in","顾客乙","我的呢？"),(5,"out","","稍等"),
+                 (6,"in","顾客","白色"),(7,"gap","",""),(8,"out","","你好"),
+                 (9,"in","顾客","还有货吗？"),(10,"out","","有货")]
+        self.assertTrue(self.observe35(*entries).json["ok"])
+        r=self.post("learnPage35",room=5,before=0).json["rows"][::-1]
+        self.assertEqual(r[1]["kind"],"员工")
+        self.assertEqual(r[4]["state"],"待核对")
+        self.assertIsNone(r[7]["parent"])
+        self.assertEqual(r[9]["question"],"还有货吗？")
+        self.assertTrue(self.post("learning35",staff=[],enabled=False,revision=0).json["ok"])
+        self.assertFalse(self.b().json["duty"]["learning35"]["active"])
+        self.assertFalse(self.get()["jobs"])
+
     def test_directory_auto_and_untrusted_labels(self):
         self.discover25()
         self.assertEqual(self.b("scan25",**self.rScan).status_code,200)

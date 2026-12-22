@@ -24,6 +24,7 @@ import notify23 as center
 import duty24 as duty
 import discovery25 as discovery
 import assurance33 as assurance
+import insights35 as insights
 
 
 def clock():
@@ -75,6 +76,7 @@ def store(path):
             parallel.init(db)
             center.init(db)
             assurance.init(db)
+            insights.init(db)
             for status, new, timeout, reason in (
                 ("queued", "expired", 0, "超过有效期"),
                 ("reserved", "review", 90, "输入未确认"),
@@ -371,6 +373,7 @@ def snapshot(db):
     return dict(
         today=statistics(db),
         assurance=assurance.snapshot(db),
+        week34=insights.week(db,clock()),learning35=insights.summary(db,clock()),
         parallel=parallel.info(db),
         center=center.snapshot(db),
         duty=duty.state(db),
@@ -570,6 +573,11 @@ def register(app, file, transaction, require):
                     return jsonify(**snapshot(db), vendors=vs)
             b = g.body
             op = b["op"]
+            if op in ("learning35","learnPage35","deliveries34"):
+                with store(path) as db:
+                    if op=="learnPage35":return jsonify(insights.page(db,b))
+                    if op=="deliveries34":return jsonify(insights.deliveries(db,b))
+                    return jsonify(insights.configure(db,b,g.actor))
             if op=="group25":
                 with store(path) as db:
                     return jsonify(discovery.configure(db,b,g.actor))
@@ -622,12 +630,13 @@ def register(app, file, transaction, require):
         b = g.body
         require(
             b.get("worker") in ("0.25.0",VERSION)
-            and b.get("op") in ("scan25","dutyNew","dutyCheck","dutyStop","poll", "take", "submit", "confirmed", "uncertain","found","missing","multiple","unresolved")
+            and b.get("op") in ("observe35","scan25","dutyNew","dutyCheck","dutyStop","poll", "take", "submit", "confirmed", "uncertain","found","missing","multiple","unresolved")
         )
         require(
             set(b)
             == (
-                {"op","worker","station","scan","events"} if b["op"]=="scan25"
+                {"op","worker","station","room","group","revision","config","events"} if b["op"]=="observe35"
+                else {"op","worker","station","scan","events"} if b["op"]=="scan25"
                 else ({"op","worker","station","room","anchor","window"}|({"revision"} if type(b.get("room")) is int and b["room"]>4 else set())) if b["op"].startswith("duty")
                 else ({"op","worker","station","desk","current"} | ({"cards29"} if b.get("cards29") is True else set()) | ({"supplier30"} if b.get("supplier30") is True and b.get("cards29") is True else set()) | ({"ops31"} if b.get("ops31") is True and b.get("supplier30") is True else set()) | ({"ops33","health33"} if b.get("ops33") is True and b.get("ops31") is True else set())) if b["op"]=="poll" and "desk" in b
                 else {"op", "worker", "station"} if b["op"] == "poll"
@@ -648,8 +657,11 @@ def register(app, file, transaction, require):
             )
         try:
             with store(path) as db:
+                if b["op"]=="observe35":return jsonify(insights.receive(db,b))
                 result=device(db,b,lookup)
-                if b["op"]=="poll": result.update(duty=duty.state(db,True),cards29=True,supplier30=True,ops31=True,ops33=True)
+                if b["op"]=="poll":
+                    result.update(duty=duty.state(db,True),cards29=True,supplier30=True,ops31=True,ops33=True)
+                    result["duty"]["learning35"]=insights.policy(db,result["duty"]["now"])
                 return jsonify(result)
         except (ValueError, KeyError, TypeError):
             return jsonify(ok=False), 409

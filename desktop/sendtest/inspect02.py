@@ -349,6 +349,16 @@ def inspect(frame, reader, op, step, session=None, popup=None, navigation=None):
         labels = reader.read(px, field)
         wanted=query_text if navigation and len(navigation)==4 else names[target-1]
         matches = [word for word in labels if word.score >= .91 and word.text.strip() == wanted]
+        if len(matches)!=1 and navigation and len(navigation)==4 and target>4:
+            # Recheck the whole editor, excluding icons and any isolated tall caret.
+            area=Box(108,26,223,50)
+            ink=area.crop(px).min(2)<178
+            vertical=np.flatnonzero(ink.sum(axis=0)>=19)
+            if len(vertical)==1 and vertical[0]>=18 and not ink[:,vertical[0]+1:].any():
+                area=Box(area.left,area.top,area.left+int(vertical[0]),area.bottom)
+            result=reader.read(px,area,single_line=True)
+            if len(result)==1 and result[0].score>=.94 and result[0].text.strip()==wanted:
+                matches=result
         if len(matches) != 1:
             # A blinking caret after the name may be recognized as a bar.
             # Require a real tall one-pixel caret and an exact second OCR read.
@@ -380,7 +390,8 @@ def inspect(frame, reader, op, step, session=None, popup=None, navigation=None):
             payload.update(selection)
         if box is None:
             return dict(state=kind)
-        return point(kind, Box(135, box.top-3, 362, box.bottom+3), box.center)
+        right=388 if navigation and len(navigation)==4 and target>4 else 362
+        return point(kind, Box(135, box.top-3, right, box.bottom+3), box.center)
     if op == 'V':
         kind, box = outgoing(px, geo, reader, marker)
         return point(kind, box) if box else dict(state=kind)

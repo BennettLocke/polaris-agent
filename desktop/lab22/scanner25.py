@@ -180,6 +180,8 @@ class Finder:
         self.no_change=0
         self.global_badge=0
         self.first_badges={}
+        self.day_badges={}
+        self.started35=None
         self.stamp_cache={}
         self.scanned_window=None
         self.clear_at={}
@@ -254,15 +256,25 @@ class Finder:
         self.next_read=now+(1 if self.page else 5)
         self.cool={k:v for k,v in self.cool.items() if v>now}
         self.first_badges={name:x for name,x in self.first_badges.items() if x[1]>now}
+        learning=s.get("learning35",{}).get("active") and getattr(self.q,"learner",None)
+        if not learning:
+            self.day_badges.clear()
+            self.started35=None
+        elif self.started35 is None:self.started35=s["now"]
+        self.day_badges={n:t for n,t in self.day_badges.items() if t>now}
         def record(name,box):
             # Only a recent red mark during this shift can qualify on a first
             # visit. No contact text is kept and no hint authorizes a click.
-            if name in TARGETS or not s.get("active") or not s.get("shiftStart"):return
+            if name in TARGETS or not (learning or (s.get("active") and s.get("shiftStart"))):return
             token=w.token(box.crop(px))
             if token not in self.stamp_cache:
                 if len(self.stamp_cache)>96:self.stamp_cache.clear()
                 self.stamp_cache[token]=stamp_label(px,box,ocr)
             age=badge_age(self.stamp_cache[token] or "",s["now"])
+            if learning:
+                if age is not None and s["now"]-age>self.started35:
+                    self.day_badges[name]=now+90
+                return
             if age is not None and (s["now"]-age>=s["shiftStart"] or
                  age==60 and self.clear_at.get(name,0)>=s["shiftStart"]):
                 self.first_badges.setdefault(name,(s["window"],now+max(30,300-age)))
@@ -341,7 +353,8 @@ class Finder:
         if self.sessions.get(g,{}).get("candidate") and self.sessions[g]["sent"] and now-self.sessions[g]["sent"]<4:return
         dests=[i for i,p in self.catalog.items() if p[1] not in ("忽略","进货群","内部群") and i!=g and
                now-self.cool.get(i,0)>0 and (i not in self.visited or i in self.hints or
-               (p[3] and s.get("active") and now-self.visited[i]>70))]
+               (p[3] and s.get("active") and now-self.visited[i]>70) or
+               (s.get("learning35",{}).get("active") and p[1]=="客户群" and now-self.visited[i]>120))]
         for i in (1,2,3):
             if i!=g and i in self.hints and now>self.cool.get(i,0):
                 dests.append(i)
@@ -451,6 +464,15 @@ class Finder:
             self.visited_group(g)
             return v,False
         rows=out["items25"]
+        learner=getattr(self.q,"learner",None)
+        learning_check=False
+        if learner and not task:
+            try:
+                learning_check=learner.observe(s,policy,g,rows,out["uncertain25"],
+                                self.day_badges.pop(policy[0],0)>time.monotonic())
+            except Exception:
+                # Never stop the existing duty or purchase worker for a learning fault.
+                self.record("learning-fault",room=g)
         def key(row):
             m=row.message
             sign=[m.direction,m.kind,m.text or "",staff_key(m.sender_name or "")]
@@ -484,7 +506,7 @@ class Finder:
                     last["candidate"]=hashlib.sha256((str(g)+repr(marker)+str(last["seq"])+repr(tail)).encode()).hexdigest()[:32]
         else:last["stable"]+=1
         self.visited_group(g,last["status"])
-        if last["stable"]<1:
+        if last["stable"]<1 or learning_check:
             v["readState"]="checking"
             return v,False
         if g not in s.get("rooms",[]) or not s.get("active") or not policy[3] or policy[1]!="客户群":
@@ -539,12 +561,12 @@ def group_header(px,reader):
             return y
     return None
 
-def split_result(px,reader,y,name):
+def split_result(px,reader,y,name,right=364):
     # The coloured external badge sometimes merges with the parentheses.
     # Require a complete isolated label and a separate numeric count.
-    row=px[y-12:y+14,135:364]
+    row=px[y-12:y+14,135:right]
     cols=np.flatnonzero((row.min(2)<185).any(0))+135
-    if not len(cols) or not 138<=cols[0]<=146 or cols[-1]>=361:return False
+    if not len(cols) or not 138<=cols[0]<=146 or cols[-1]>=right-3:return False
     pieces=np.split(cols,np.where(np.diff(cols)>6)[0]+1)
     if len(pieces) not in (2,3):return False
     words=[]
@@ -565,16 +587,31 @@ def confirmed_result(px,reader,name,selection):
     for j in range(5):
         y=header+45+64*j
         if y+23>px.shape[0]:break
-        line=reader.read(px,Box(134,y-21,365,y+23))
-        label="".join(x.text.strip() for x in sorted(line,key=lambda x:x.box.left))
+        line=sorted(reader.read(px,Box(134,y-21,365,y+23)),key=lambda x:x.box.left)
+        label="".join(x.text.strip() for x in line)
         if "进入全局搜索" in label:return "no_match",None
-        match=re.fullmatch(r"(.+?)\s*(?:外部\s*)?[(（]\s*([0-9]{1,5})\s*[)）](?:\s*外部)?",label)
-        if (match and int(match[2])>0 and min(x.score for x in line)>=.89
-                and all(abs(x.box.center[1]-y)<=10 for x in line)):
-            if match[1].strip()!=name:continue
-            if min(x.box.left for x in line)>155 or max(x.box.right for x in line)>=363:return "structure",None
-        elif not split_result(px,reader,y,name):
-            return "name_count",None
+        pattern=r"\s*(?:外部\s*)?[(（]\s*([1-9][0-9]{0,4})\s*[)）](?:\s*外部)?"
+        match=re.fullmatch(r"(.+?)"+pattern,label)
+        exact=bool(match and match[1].strip()==name and min(x.score for x in line)>=.89
+                   and all(abs(x.box.center[1]-y)<=10 for x in line)
+                   and line[0].box.left<=155 and max(x.box.right for x in line)<363)
+        if not exact and not split_result(px,reader,y,name) and not split_result(px,reader,y,name,387):
+            # Overlapping detector boxes can repeat a character, especially 一 or a dash.
+            # Read all ink again in one line, including the trailing member count.
+            core=Box(135,y-14,387,y+15)
+            cols=np.flatnonzero((core.crop(px).min(2)<175).any(0))
+            if not len(cols) or not 3<=cols[0]<=11 or cols[-1]>=248:
+                if match and match[1].strip()!=name:continue
+                return "structure",None
+            def whole(box):
+                found=reader.read(px,box,single_line=True)
+                if len(found)!=1 or found[0].score<.90:return None
+                ok=re.fullmatch(re.escape(name)+pattern,found[0].text.strip())
+                return ok[1] if ok else None
+            count=whole(core)
+            if not count or whole(Box(135,y-12,139+int(cols[-1]),y+14))!=count:
+                if match and match[1].strip()!=name:continue
+                return "name_count",None
         selection["matches"]=1
         return "result",Box(142,y-10,167,y+11)
     return "no_match",None

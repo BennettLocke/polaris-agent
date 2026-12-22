@@ -35,6 +35,8 @@ type Center = {cases:Fault[];openCount:number;faultTypes:string[];group:string; 
 type Report33={day:string;at:number;sent:number;waiting:number;failed:number;missing:number;mismatch:number;duplicate:number;total:number;notices:number;excluded:number};
 type Assurance33={daily:boolean;today:string;reports:Report33[];last:{state?:string;updated?:number};retry:number;alert:string;since:number;auditOK:boolean};
 export type Data = {
+  week34?:Week34;
+  learning35?:Learning35;
   assurance:Assurance33;
   duty:Shift;
   discovery:Directory25;
@@ -168,6 +170,7 @@ function Records({data,busy,save}:PanelProps){
     <div className="o-stats">{[["今日通知",t.total],["已送达",t.sent],["待发送",t.waiting],["待核对",t.review],["发送异常",t.failed]].map(([name,n])=>
       <div key={name}><span>{name}</span><b>{n}</b></div>)}</div>
     <Reconciliation data={data}/>
+    {data.week34&&<Week data={data} week={data.week34}/>}
     <article><div className="o-bar"><h3>最近通知 <small>最近 100 条</small></h3><div className="o-actions">
       <label className="o-search"><Search size={16}/><input placeholder="查编号、厂家或群名" value={text} onChange={e=>find(e.target.value)}/></label>
       <select aria-label="发送状态" value={filter} onChange={e=>pick(e.target.value)}>{["全部",...Object.keys(tags)].map(k=><option key={k}>{k}</option>)}</select>
@@ -239,6 +242,7 @@ function Duty({data,busy,save}:PanelProps){
     </div><div><h4>回复预览</h4><pre>{["晚上　"+t.night,"凌晨　"+t.dawn,"早上　"+t.morning].join("\n\n")}</pre>
     <small>确认新消息后等待 {d.wait} 秒。无人接手时先通知内部群，核实后再回复原群，每群每晚最多一次。</small></div></div>
     </article>
+    {data.learning35&&<Learning data={data} saved={data.learning35} busy={busy} save={save} key={data.learning35.revision}/>}
     <article><div className="o-bar"><h3>群聊监控 <small>上次扫描 {when25(data.discovery.scan.at)}</small></h3><label className="o-search"><Search size={16}/><input placeholder="查找群聊" value={txt} onChange={e=>search(e.target.value)}/></label></div>
     {groups.map(x=><div key={x.room} className="o-row"><div><b>{x.name}</b><small>{x.mode}　{x.duty||x.room<4&&c.rooms.includes(x.room)?"按时段值班":"不回复"}　{x.unread?"有未读":""}　{d.rows[x.room]?.state||x.status}</small></div>
       {x.mode==="客户群"&&<button onClick={()=>choose(x.room===id?0:x.room)}>{id===x.room?"收起":"员工昵称"}</button>}
@@ -271,5 +275,90 @@ function Cases({data,busy,save,go}:PanelProps&{go:(t:number,id?:number)=>void}){
     </div>)}
     {!rows.length&&<div className="o-empty">暂无{all?"":"待处理"}异常</div>}
     {(offset>0||items.length===100)&&<div className="o-actions"><button disabled={!offset} onClick={()=>load(offset-100)}>上一页</button><button disabled={items.length<100} onClick={()=>load(offset+100)}>下一页</button></div>}
+  </article>
+}
+
+type Bucket={total:number;sent:number;waiting:number;review:number;failed:number;formal:number;rate:number|null};
+type Week34={summary:Bucket;days:(Bucket&{day:string})[];vendors:(Bucket&{vendor:number})[];
+  faults:{reason:string;total:number;pending:number}[]};
+type Learning35={enabled:boolean;active:boolean;revision:number;staff:string[];
+  groups:{room:number;customers:number;staffCount:number;pairs:number;uncertain:number;recent:number}[]};
+type Text35={seq:number;at:number;kind:string;sender:string;body:string;state:string;question?:string;asker?:string;asked?:number};
+const rate34=(x:Bucket)=>x.rate==null?"—":x.rate+"%";
+
+function History35({keyId,mode,data}:{keyId:number;mode:"learn"|"delivery";data:Data}){
+  type Result={rows:(Text35|Job&{seq:number})[];next:number};
+  const [pages,stack]=useState([0]),[result,set]=useState<Result>(),[err,warn]=useState("");
+  const learn=mode==="learn",pos=pages[pages.length-1];
+  useEffect(()=>{
+    let open=true;
+    set(undefined);warn("");
+    request<Result>(learn?{op:"learnPage35",room:keyId,before:pos}:{op:"deliveries34",vendor:keyId,before:pos})
+      .then(v=>{if(open)set(v)}).catch(e=>{if(open)warn(e.message)});
+    return ()=>{open=false};
+  },[keyId,learn,pages,pos]);
+  return <section className="o-history35">
+    <div className="o-bar"><b>{learn?roomName(data,keyId):data.vendors[keyId]||"厂家 "+keyId} · 最近 7 天</b>
+      <div className="o-actions"><button onClick={()=>stack([0])}>刷新记录</button>
+        {pages.length>1&&<button onClick={()=>stack(pages.slice(0,-1))}>上一页</button>}
+        {!!result?.next&&<button onClick={()=>stack([...pages,result.next])}>下一页</button>}</div></div>
+    {err?<p role="alert">{err}</p>:!result?<p>正在读取…</p>:!result.rows.length?<p>暂无记录</p>:null}
+    {result?.rows.map(row=><div className="o-event35" key={row.seq}>
+      {"kind" in row?<><small>{short(row.at)}　{row.kind}　{row.sender}　{row.state}</small>
+        {row.question&&<blockquote>{row.asker}　{when25(row.asked)}<br/>{row.question}</blockquote>}
+        {row.body&&<p>{row.body}</p>}</>:<><small>{short(row.created)}　{target(data,row)}　{label(row.state)}　编号 {row.data.ref}</small>
+          <p>{row.data.text}</p>{row.reason&&<small>{row.reason}</small>}</>}
+    </div>)}
+  </section>
+}
+
+function Week({data,week}:{data:Data;week:Week34}){
+  const [open,toggle]=useState(false),[vendor,choose]=useState(0);
+  const t=week.summary;
+  const stats=(v:Bucket)=><><span>{v.sent} / {v.total}</span><span>{v.waiting} 待发</span><span>{v.review} 待核对</span>
+    <span>{v.failed} 未送达</span><b>{rate34(v)}</b></>;
+  return <article className="o-reconcile">
+    <div className="o-bar"><h3>近 7 天进货 <small>自动通知 · 按条统计</small></h3>
+      <button aria-expanded={open} onClick={()=>{toggle(!open);choose(0)}}>{open?"收起统计":"查看趋势与厂家记录"}</button></div>
+    <div className="o-balances"><span>送达率 <b>{rate34(t)}</b></span><span>送达 / 总计 <b>{t.sent} / {t.total}</b></span>
+      <span>正式群 <b>{t.formal}</b></span><span>测试群 <b>{t.total-t.formal}</b></span>
+      <span>待发送 <b>{t.waiting}</b></span><span className={t.review+t.failed?"o-red":""}>待核对或未送达 <b>{t.review+t.failed}</b></span></div>
+    {open&&<><small>按北京时间统计含今天的 7 个自然日。送达率为已回读或人工确认送达的条数除以总条数减去待发送条数后的结果。合并通知计一条，不含手动回放。</small>
+      <h4>按天查看</h4>{week.days.map(v=><div key={v.day} className="o-metrics34"><b>{v.day.slice(5)}</b>{stats(v)}</div>)}
+      <h4>厂家发送记录</h4>{!week.vendors.length&&<p>暂无自动进货通知</p>}
+      {week.vendors.map(v=><div key={v.vendor}><div className="o-metrics34">
+        <button aria-expanded={vendor===v.vendor} onClick={()=>choose(vendor===v.vendor?0:v.vendor)}>{data.vendors[v.vendor]||"厂家 "+v.vendor}</button>{stats(v)}</div>
+        {vendor===v.vendor&&<History35 mode="delivery" data={data} keyId={v.vendor}/>}</div>)}
+      <h4>通知中心全部异常</h4>{!week.faults.length&&<p>暂无异常</p>}
+      {week.faults.map(v=><div key={v.reason} className="o-row"><b>{v.reason}</b><span>{v.total} 次，待处理 {v.pending} 次</span></div>)}
+    </>}
+  </article>
+}
+
+function Learning({data,saved,busy,save}:PanelProps&{saved:Learning35}){
+  const [chosen,choose]=useState(0),[edit,change]=useState(false),[on,toggle]=useState(saved.enabled);
+  const [names,write]=useState(saved.staff.join("\n"));
+  const c=data.duty.config,groups=data.discovery.groups.filter(g=>g.mode==="客户群");
+  const stats=saved.groups;
+  return <article className="o-learn35">
+    <div className="o-bar"><h3>白天观察 <small>{c.end} – {c.start} · 仅记录</small></h3>
+      <span className={"o-tag "+(saved.active?"on":"")}>{!saved.enabled?"已关闭":!saved.active?"时段外或已暂停":data.device.health33?.v==="0.35.0"&&data.now-(data.device.at||0)<22?"观察已开启":"等待 B 连接"}</span></div>
+    <p>只记录已确认客户群的新文字。管理员可查看 7 天，时间为 B 观察时间。候选问答按发言顺序关联，需人工核实。不会自动回复或写入知识库。</p>
+    <div className="o-bar"><small>全局名单 {saved.staff.length} 人 · 本机右侧发言按人工识别</small>
+      <button onClick={()=>change(!edit)}>{edit?"收起设置":"设置全局名单"}</button></div>
+    {edit&&<div className="o-stack">
+      <label><input type="checkbox" checked={on} onChange={e=>toggle(e.target.checked)}/> 开启白天观察</label>
+      <label>全局员工昵称（每行一个）<textarea rows={4} value={names} onChange={e=>write(e.target.value)}/></label>
+      <small>按完整昵称识别，最多 40 人。可在下方群聊监控补充本群员工。全局名单只用于白天新记录，未列入的左侧昵称按客户处理。</small>
+      <div><button className="primary" disabled={busy} onClick={()=>save({op:"learning35",revision:saved.revision,enabled:on,staff:names.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)},"白天观察设置已保存")}>保存观察设置</button></div>
+    </div>}
+    <h4>最近 7 天 · 客户群记录</h4>
+    {!groups.length&&<p>尚未发现客户群</p>}
+    {groups.map(g=>{const r=stats.find(x=>x.room===g.room);return <div key={g.room}>
+      <div className="o-row"><div><b>{g.name}</b>
+        <small>客户发言 {r?.customers||0}　员工发言 {r?.staffCount||0}　候选问答 {r?.pairs||0}　待核对 {r?.uncertain||0}　{when25(r?.recent)}</small></div>
+        <button onClick={()=>choose(chosen===g.room?0:g.room)}>{chosen===g.room?"收起记录":"查看问答"}</button></div>
+      {chosen===g.room&&<History35 keyId={g.room} data={data} mode="learn"/>}
+    </div>})}
   </article>
 }

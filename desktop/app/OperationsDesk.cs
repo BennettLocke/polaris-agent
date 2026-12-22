@@ -100,7 +100,8 @@ sealed partial class PurchaseDesk:Form {
         Controls.Add(tabs);
         var r=Tab("通知记录");
         stats=L(r,"",17,6,890,32,10,true);
-        B(r,"进货对账与工位状态",17,42,211,ShowAudit);
+        B(r,"对账与工位",17,42,130,ShowAudit);
+        B(r,"近 7 天进货",155,42,135,ShowWeek);
         L(r,"编号、厂家或群名",303,43,141,30,10);
         Box(r,jobQuery,448,43,293);Box(r,filter,753,43,157);
         filter.Items.AddRange(new[]{"全部","待发送","待核对","已送达","未发送"});filter.SelectedIndex=0;
@@ -112,7 +113,8 @@ sealed partial class PurchaseDesk:Form {
         unsent=B(r,"确认未发送",726,415,180,()=>Decide("unsent","确认未发送"));
         jobs.SelectedIndexChanged+=delegate{JobDetail();};
         var v=Tab("进货管理");
-        L(v,"搜索厂家或进货群",17,17,160,29,10);Box(v,factoryQuery,176,17,360);
+        L(v,"搜索厂家或进货群",17,17,160,29,10);Box(v,factoryQuery,176,17,292);
+        B(v,"发送记录",480,14,129,()=>Browse(false));
         B(v,"通用模板",623,14,126,()=>Factory(0));B(v,"编辑厂家",760,14,151,EditFactory,true);
         Table(v,vendors,64,361,"厂家|企业微信群|通知模板|自动通知",206,347,140,170);
         L(v,"双击厂家可修改群名、开关和模板。正式群由 B 搜索核实，仅通知核实后的新进货。",17,431,886,36,10);
@@ -123,7 +125,8 @@ sealed partial class PurchaseDesk:Form {
         B(c,"设置内部通知",25,365,170,Center,true);
         var d=Tab("群聊与值班");
         duty=L(d,"",17,11,717,65,10,true);B(d,"值班设置",763,20,145,Shift,true);
-        L(d,"搜索群聊",17,91,100,30,10);Box(d,groupQuery,120,89,391);
+        L(d,"搜索群聊",17,91,100,30,10);Box(d,groupQuery,120,89,297);
+        B(d,"白天观察设置",430,87,156,Global35);B(d,"查看问答",600,87,148,()=>Browse(true));
         B(d,"员工昵称",763,87,145,Staff);
         Table(d,groups,136,319,"群名称|群类型|值班|消息状态|员工",225,110,108,183,239);
         groupQuery.TextChanged+=delegate{Groups();};groups.DoubleClick+=delegate{Staff();};
@@ -323,6 +326,79 @@ sealed partial class PurchaseDesk:Form {
         }
     }
     IEnumerable<Row> DirectoryRows{get{return data.Get("discovery").Rows("groups");}}
+    TextBox Notes35(Form f){
+        var t=new TextBox{Multiline=true,ReadOnly=true,ScrollBars=ScrollBars.Vertical,BackColor=Color.White};
+        Box(f,t,22,65,495);t.Height=352;return t;
+    }
+    static string Bucket34(Row v){
+        return "送达 "+v.S("sent")+"/"+v.S("total")+"　待发 "+v.S("waiting")+"　待核对 "+v.S("review")+
+            "　未送达 "+v.S("failed")+"　送达率 "+(v.S("rate")==""?"—":v.S("rate")+"%");
+    }
+    void ShowWeek(){
+        var w=data.Get("week34");if(w==null)return;
+        using(var f=Dialog("近 7 天进货",491)){
+            L(f,Bucket34(w.Get("summary")),22,12,494,45,10,true);
+            var text=Notes35(f);
+            var lines=new List<string>{"自动进货按通知条数统计，待发送不计入送达率。","正式群 "+w.Get("summary").S("formal")+" 条。",""};
+            foreach(var d in w.Rows("days"))lines.Add(d.S("day")+"\r\n"+Bucket34(d));
+            lines.Add("\r\n厂家明细请在进货管理中选择厂家，点击「发送记录」。");
+            foreach(var r in w.Rows("vendors"))lines.Add(data.Get("vendors").S(r.S("vendor"))+"\r\n"+Bucket34(r));
+            lines.Add("\r\n通知中心异常");
+            foreach(var r in w.Rows("faults"))lines.Add(r.S("reason")+"　"+r.S("total")+" 次　待处理 "+r.S("pending"));
+            text.Text=String.Join("\r\n",lines);Ask(f,"关闭");
+        }
+    }
+    void Global35(){
+        var a=data.Get("learning35");if(a==null)return;
+        using(var f=Dialog("白天观察与全局员工名单",405)){
+            var on=Flag(f,"白天只记录客户群新文字，管理员可查看 7 天",a.Yes("enabled"),15);
+            L(f,"每行一个完整昵称，最多 40 人。各群可以另行补充。\r\n名单仅用于白天新记录，未列入的左侧发言按客户处理。",24,55,492,62,10);
+            var names=new TextBox{Multiline=true,AcceptsReturn=true,ScrollBars=ScrollBars.Vertical,Text=Join(a,"staff","\r\n")};
+            Box(f,names,24,125,490);names.Height=208;
+            if(Ask(f)!=DialogResult.OK)return;
+            Save(new{op="learning35",revision=a.N("revision"),enabled=on.Checked,staff=names.Lines.Select(x=>x.Trim()).Where(x=>x!="").ToArray()});
+        }
+    }
+    async void Browse(bool learn){
+        if(Editing||api==null)return;
+        var g=Chosen(learn?groups:vendors);
+        if(g==null||learn&&g.S("mode")!="客户群"){
+            MessageBox.Show(this,learn?"请选择已核实的客户群。":"请先选择一家厂家。");return;
+        }
+        string title=learn?g.S("name"):data.Get("vendors").S(g.S("id"));
+        long pos=0;
+        var client=api;
+        while(true){
+            Row page;
+            busy=true;Gates();
+            try{
+                object query=learn?(object)new{op="learnPage35",room=g.N("room"),before=pos}:new{op="deliveries34",vendor=g.N("id"),before=pos};
+                page=await Task.Run(()=>client.Call(query));
+                if(closed)return;
+            }catch(UnauthorizedAccessException){Disconnect();error="请重新登录管理员账号。";return;}
+            catch(Exception){error="未能查询，请刷新后重试。";return;}
+            finally{busy=false;if(!closed)Gates();}
+            using(var f=Dialog(title+" · 最近 7 天",491)){
+                L(f,learn?"按观察时间倒序。问答为候选匹配，需人工核实。":"按自动通知展示，不含手动回放。",22,10,495,42,10,true);
+                var text=Notes35(f);var lines=new List<string>();
+                foreach(var row in page.Rows("rows")){
+                    var t=row.Get("data");
+                    if(learn){
+                        lines.Add(PD.Stamp(row.N("at"))+"　"+row.S("kind")+"　"+row.S("sender")+"　"+row.S("state"));
+                        if(row.S("question")!="")lines.Add("原话　"+row.S("asker")+"　"+Lines(row.S("question")));
+                        lines.Add(Lines(row.S("body")));
+                    }else{
+                        lines.Add(PD.Stamp(row.N("created"))+"　"+PD.Destination(t)+"　"+State(row)+"　"+t.S("ref"));
+                        lines.Add(Lines(t.S("text"))+"　"+row.S("reason"));
+                    }
+                    lines.Add("");
+                }
+                text.Text=lines.Count==0?"暂无记录":String.Join("\r\n",lines);
+                pos=page.N("next");
+                if(Ask(f,pos>0?"更早记录":"关闭")!=DialogResult.OK||pos<=0)return;
+            }
+        }
+    }
     void ShowAudit(){
         var a=data.Get("assurance");
         var h=data.Get("device").Get("health33");

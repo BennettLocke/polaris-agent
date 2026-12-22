@@ -31,7 +31,7 @@ sealed partial class Observer {
                 "未确认搜索浮窗边界。");
             bottom=Math.Min(405,pos.Y-origin.Y+r.bottom-6);
         }
-        Rectangle crop=Rectangle.FromLTRB(81,63,367,bottom);
+        Rectangle crop=Rectangle.FromLTRB(81,63,389,bottom);
         Require(crop.Height>=150&&crop.Right<bound.W,"浮窗尺寸不符。");
         foreach(int y in Enumerable.Range(0,(crop.Height+7)/8))
             for(int x=crop.Left;x<crop.Right;x+=12){
@@ -71,7 +71,7 @@ sealed partial class Observer {
     void ClickResult(Frame hit){
         var point=new Point(hit.x,hit.y);
         var zone=BoundsOf(hit.guard);
-        Require(zone.Left>=132&&zone.Right<=365&&zone.Top>=90&&zone.Bottom<405&&
+        Require(zone.Left>=132&&zone.Right<=389&&zone.Top>=90&&zone.Bottom<405&&
             zone.Contains(point)&&ClientToScreen(bound.Handle,ref point),"result");
         var hwnd=WindowFromPoint(point);
         uint pid;
