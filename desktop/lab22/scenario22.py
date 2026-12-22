@@ -289,6 +289,20 @@ def discovery_replay(app,base,q,sample):
     assert app.action(f,5,"E")["state"]=="blank"
     assert app.action(draft,5,"D")["state"]=="ready"
     assert app.action(base.painted(f,job["text"],True),5,"V")["state"]=="received"
+    q.schedule.update(directory={"5":[name,"内部群",4,False,[]]},read=time.monotonic())
+    message=dict(id="7"*32,kind="内部通知",room=4,items=[],ref="2207",center31=dict(room=5,group=name,revision=4),
+         event=dict(type="sent",vendor="鑫创艺",title="刻度半斤",color="红色",amount="3件",
+                    warehouse="百鑫",time="16:25",source="2206",style="厂家优先"))
+    message["text"]=render(message)
+    q.job=message
+    assert not sample(base.frame(1),1).get("ticket")
+    v=sample(f,5)
+    assert v["source"]==7 and "编号2207" in v["reply"] and v["dest"]==5
+    assert app.action(f,5,"E")["state"]=="blank"
+    assert app.action(base.painted(f,message["text"]),5,"D")["state"]=="ready"
+    assert app.action(base.painted(f,message["text"],True),5,"V")["state"]=="received"
+    q.schedule.update(directory={"5":[name,"进货群",5,False,[]]},read=time.monotonic())
+    assert not sample(f,5).get("ticket")
     q.job=None
 
 

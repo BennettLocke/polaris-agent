@@ -352,8 +352,21 @@ def create(db, body, items, vendors, user):
     return {"batch": batch, "count": len(parts)}
 
 
+def statistics(db):
+    # Beijing calendar day, including receipts beyond the last 100 rows.
+    now=clock()
+    start=(now+28800)//86400*86400-28800
+    return dict(db.execute("""SELECT COUNT(*) total,
+        COALESCE(SUM(state IN ('confirmed','verified')),0) sent,
+        COALESCE(SUM(state IN ('queued','reserved','submitted')),0) waiting,
+        COALESCE(SUM(state='review'),0) review,
+        COALESCE(SUM(state IN ('unsent','lookup_failed','expired')),0) failed
+        FROM jobs WHERE created>=? AND created<?""",(start,start+86400)).fetchone())
+
+
 def snapshot(db):
     return dict(
+        today=statistics(db),
         parallel=parallel.info(db),
         center=center.snapshot(db),
         duty=duty.state(db),
@@ -419,7 +432,7 @@ def device(db, b, lookup):
             check(b["desk"] in duty.HEALTH and type(b.get("current")) is int and 0<=b["current"]<=204)
             put(db,"desk24",dict(status=b["desk"],room=b["current"],at=current))
         center.recovered(db)
-        put(db, "device", dict(version=b["worker"], at=current, station=b["station"],supplier30=b.get("supplier30") is True,cards29=b.get("cards29") is True))
+        put(db, "device", dict(version=b["worker"], at=current, station=b["station"],ops31=b.get("ops31") is True,supplier30=b.get("supplier30") is True,cards29=b.get("cards29") is True))
     else:
         row = db.execute("SELECT * FROM jobs WHERE id=?", (b["id"],)).fetchone()
         check(row, "任务不存在")
@@ -487,6 +500,9 @@ def device(db, b, lookup):
             and cfg(db, "revision", 1) == task["config"]
         )
         check(task["text"] == render(task))
+        if "center31" in task:
+            if not cfg(db,"device",{}).get("ops31"):return dict(ok=False,reason="upgrade")
+            check(task["center31"]==center.target(db),"内部群已更改")
         if "duty" in task: duty.verify(db,row,task)
         else: center.verify(db,row,task)
         if "duty" in task or "event" in task or "alert" in task or task.get("trial"):
@@ -500,7 +516,7 @@ def device(db, b, lookup):
         transition(db, row, "review", "原单、有效期或群配置有变化")
         return dict(ok=False)
     if op == "poll":
-        keys = {"id", "kind", "items", "ref", "original", "format", "room", "text", "receipt","more","event","trial","alert","manual","duty","supplier"}
+        keys = {"id", "kind", "items", "ref", "original", "format", "room", "text", "receipt","more","event","trial","alert","manual","duty","supplier","center31"}
         return dict(
             ok=True, job=dict({k: v for k, v in task.items() if k in keys}, tag=digest(task))
         )
@@ -600,7 +616,7 @@ def register(app, file, transaction, require):
             == (
                 {"op","worker","station","scan","events"} if b["op"]=="scan25"
                 else ({"op","worker","station","room","anchor","window"}|({"revision"} if type(b.get("room")) is int and b["room"]>4 else set())) if b["op"].startswith("duty")
-                else ({"op","worker","station","desk","current"} | ({"cards29"} if b.get("cards29") is True else set()) | ({"supplier30"} if b.get("supplier30") is True and b.get("cards29") is True else set())) if b["op"]=="poll" and "desk" in b
+                else ({"op","worker","station","desk","current"} | ({"cards29"} if b.get("cards29") is True else set()) | ({"supplier30"} if b.get("supplier30") is True and b.get("cards29") is True else set()) | ({"ops31"} if b.get("ops31") is True and b.get("supplier30") is True else set())) if b["op"]=="poll" and "desk" in b
                 else {"op", "worker", "station"} if b["op"] == "poll"
                 else {"op", "worker", "station", "room", "id", "tag"}
             )
@@ -620,7 +636,7 @@ def register(app, file, transaction, require):
         try:
             with store(path) as db:
                 result=device(db,b,lookup)
-                if b["op"]=="poll": result.update(duty=duty.state(db,True),cards29=True,supplier30=True)
+                if b["op"]=="poll": result.update(duty=duty.state(db,True),cards29=True,supplier30=True,ops31=True)
                 return jsonify(result)
         except (ValueError, KeyError, TypeError):
             return jsonify(ok=False), 409

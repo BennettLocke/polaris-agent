@@ -139,7 +139,9 @@ def test_only_purchase_worker_pastes_a_validated_multiline_block():
     assert "finally{CloseClipboard();}" in paste
     assert paste.count("Clipboard.SetText(")==1
     assert "editor==FocusedControl()&&Clipboard.GetText()==block" in paste
-    assert '#if LAB22\n            if(v.reply.Contains("\\n"))await PasteNotice(editor,v.reply);' in worker
+    assert '#if LAB22\n            if(v.reply.Contains("\\n"))await PasteNotice(editor,v.reply,v.source);' in worker
+    assert "if(v.source==7)return PurchaseFormat.CenterCard(v.reply,v.group);" in worker
+    assert "source==7?PurchaseFormat.CenterCard(text,active):PurchaseFormat.ForRoom(text,active)" in paste
     assert worker.index("ledger.Take(active") < worker.index("PasteNotice(") < worker.index("await Inspect(v,'D')")
 
 

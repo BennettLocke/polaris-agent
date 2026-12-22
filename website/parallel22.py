@@ -168,6 +168,7 @@ def bind(db, b, vs, user):
     name=b["group"].strip()
     if name:
         check(v in vs,"厂家已停用或更名")
+        check(name!=p.center.group(db),"内部通知群不能用于进货")
         check(group_name(name) and name not in TARGETS,"请填完整厂家群名，限 2 至 24 个常用中英文、数字及标点，不能填测试群或通知中心")
         if old.get("formal") and old["group"]==name and old["name"]==vs[v]:
             return dict(ok=True,base=base,pending=bool(old.get("pending")))
@@ -192,6 +193,55 @@ def bind(db, b, vs, user):
     return dict(ok=True,base=base+1,pending=bool(name))
 
 
+def manage31(db,b,vs,user,transaction):
+    """Keep legacy routes in place until an explicit replacement. No historic replay."""
+    base=p.cfg(db,"revision",1)
+    check(b["base"]==base,"配置已变化，请刷新后再保存")
+    check(not p.center.session(db) and not db.execute(
+        "SELECT 1 FROM jobs WHERE state IN ('reserved','submitted','queued')").fetchone(),
+        "有通知正在处理，请完成后再保存")
+    v=b["vendor"]
+    check(type(v) is int and (v==0 or v in vs),"请选择有效厂家")
+    check(type(b["note"]) is str and type(b["arrival"]) is str)
+    note,arrival=b["note"].strip(),b["arrival"].strip()
+    recipe=template(dict(template=DEFAULT_TEMPLATE+("，{进货备注}" if note else "")+
+                         ("，{到货时间}" if arrival else ""),note=note,arrival=arrival))
+    check(len(note)+len(arrival)+bool(note)+bool(arrival)<=10,"备注及到货时间合计过长，请精简至 8 字以内")
+    if not v:
+        saved=recipe
+        p.put(db,"default22",recipe)
+    else:
+        check(type(b["inherit"]) is bool and type(b["enabled"]) is bool and type(b["group"]) is str)
+        g=b["group"].strip()
+        key=str(v)
+        old=profiles(db).get(key,{})
+        check(g,"请填写企业微信群全名")
+        check(old.get("name",vs[v])==vs[v] or old.get("group")!=g,"厂家名称已变化，请核对后改绑")
+        if g!=old.get("group"):
+            bind(db,dict(op="bind30",vendor=v,group=g,base=base),vs,user)
+        routes=profiles(db)
+        saved=routes[key]
+        saved.update(recipe,inherit=b["inherit"])
+        if saved.get("pending"):
+            saved["enableOnProof"]=b["enabled"]
+        else:
+            on=saved["mode"] in ("all","sales")
+            if b["enabled"]!=on:
+                if b["enabled"]:
+                    if not saved.get("formal"):
+                        check(p.match(p.rooms(db),v)["name"]==g,"原群不可用，请改绑")
+                    saved.update(mode=saved.pop("resumeMode","all"),floor=watermark(transaction),since=p.clock())
+                else:
+                    saved.update(mode="off",resumeMode=saved["mode"])
+        if saved["inherit"]:
+            check(p.cfg(db,"default22",BASE)["template"].startswith(DEFAULT_TEMPLATE),"请先保存通用四行模板")
+        p.put(db,"routes22",routes)
+    p.put(db,"revision",base+1)
+    db.execute("INSERT INTO templates22 VALUES(?,?,?,?,?)",(base+1,v,p.clock(),user,p.enc(saved)))
+    p.log(db,str(v),"supplier31",user)
+    return dict(ok=True,pending=bool(saved.get("pending")))
+
+
 def activate(db, proofs, transaction):
     if not proofs or not p.cfg(db,"device",{}).get("supplier30"):return
     routes=profiles(db)
@@ -202,7 +252,7 @@ def activate(db, proofs, transaction):
         if not dest or dest["mode"]!="进货群":continue
         # Exclude the entire pre-confirmation ERP history, including the search interval.
         upper=watermark(transaction)
-        rule.update(mode="all",floor=upper,since=p.clock(),room=dest["room"],revision=dest["revision"])
+        rule.update(mode="all" if rule.pop("enableOnProof",True) else "off",floor=upper,since=p.clock(),room=dest["room"],revision=dest["revision"])
         rule.pop("pending")
         p.put(db,"cursor22",min(upper,p.cfg(db,"cursor22",upper)))
         p.put(db,"routes22",routes)
@@ -599,12 +649,12 @@ def run(transaction):
     threading.Thread(target=work, name="parallel-purchase", daemon=True).start()
 
 
-OPS = {"bind30", "proof", "route", "samples", "simulate", "replay", "report", "mark"}
+OPS = {"supplier31","bind30", "proof", "route", "samples", "simulate", "replay", "report", "mark"}
 
 
 def admin(path, transaction, b, user):
     op = b["op"]
-    vs = p.suppliers(transaction) if op in ("bind30", "proof", "route", "simulate", "replay") else {}
+    vs = p.suppliers(transaction) if op in ("supplier31", "bind30", "proof", "route", "simulate", "replay") else {}
     if op in ("simulate", "replay"):
         check(type(b["ids"]) is list and 1 <= len(b["ids"]) <= 10)
         rows = read(transaction, ids=b["ids"])
@@ -613,6 +663,7 @@ def admin(path, transaction, b, user):
     if op == "samples":
         rows = read(transaction)
     with p.store(path) as db:
+        if op=="supplier31":return manage31(db,b,vs,user,transaction)
         if op=="bind30":return bind(db,b,vs,user)
         if op in ("route", "proof"):
             return setting(db, b, vs, user, upper if op == "route" else 0)

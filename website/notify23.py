@@ -26,8 +26,20 @@ def session(db):
     return p.cfg(db, "pilot23", {})
 
 
+def group(db):
+    return p.cfg(db,"internalGroup31",CENTER)
+
+
+def target(db):
+    name=group(db)
+    if name==CENTER:return dict(room=4,group=name,revision=0)
+    x=next((x for x in p.discovery.catalog(db).values() if x["name"]==name),None)
+    check(x and p.discovery.verified(x) and x["mode"]=="内部群" and not x["duty"],"内部群待重新核实")
+    return dict(room=x["room"],group=name,revision=x["revision"])
+
+
 def snapshot(db):
-    return dict(group=CENTER, rules=config(db),trial={k:v for k,v in session(db).items() if k!="checks"}, faultTypes=FAULTS,
+    return dict(group=group(db), rules=config(db),trial={k:v for k,v in session(db).items() if k!="checks"}, faultTypes=FAULTS,
         openCount=db.execute("SELECT COUNT(*) FROM fault232 WHERE state='待处理'").fetchone()[0],
         cases=cases(db),errors=[
         dict(r) for r in db.execute("""select n.event,n.reason,n.created,json_extract(j.data,'$.ref') ref
@@ -71,6 +83,10 @@ def event_job(job, kind, style, number, at):
 
 
 def append(db, job, batch, order, actor, until, now=None):
+    if (job.get("room")==4 and not job.get("trial") and not job.get("manual")
+        and (group(db)!=CENTER or p.cfg(db,"device",{}).get("ops31"))):
+        job=dict(job,center31=target(db))
+        job["text"]=render(job)
     key=p.secrets.token_hex(16)
     if now is None: now=p.clock()
     db.execute("""INSERT INTO jobs(id,batch,ord,rev,state,created,until,updated,data,actor)
@@ -191,6 +207,9 @@ def verify(db, row, task):
     original=json.loads(link["data"])
     args=(config(db)["style"],int(task["ref"]),row["created"])
     expected=summary(completed(db,link),*args) if kind=="sent" and original.get("batch29") else event_job(original,kind,*args)
+    if "center31" in task:
+        expected.update(center31=target(db))
+        expected["text"]=render(expected)
     check(dict(expected,id=row["id"],config=task["config"])==task,"内部模板已改变")
 
 
@@ -203,6 +222,15 @@ def admin(db,b,actor,vs):
         saved={k:b[k] for k in ("sent","posted","issue","style")}
         check(all(type(saved[k]) is bool for k in ("sent","posted","issue")))
         check(saved["style"] in ("厂家优先","商品优先"))
+        if "group" in b and b["group"]!=group(db):
+            name=b["group"]
+            check(name==CENTER or (p.cfg(db,"device",{}).get("ops31") and
+                  any(x["name"]==name and p.discovery.allowed(x) for x in p.discovery.catalog(db).values())),
+                  "请选择 B 已确认的群聊，不能选择进货群")
+            check(name==CENTER or not any(x.get("formal") and x["group"]==name for x in p.parallel.profiles(db).values()))
+            p.put(db,"internalGroup31",name)
+            p.put(db,"directory25",p.discovery.catalog(db))
+            p.duty.tick(db)
         p.put(db,"center23",dict(saved,revision=cfg["revision"]+1))
         p.log(db,"center23","rules",actor)
         return {"ok":True}

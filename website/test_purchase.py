@@ -800,6 +800,89 @@ class Purchases(unittest.TestCase):
         self.assertTrue(self.post("bind30",base=3,vendor=5,group="").json["ok"])
         self.assertIn(5,self.poll30()["duty"]["rooms"])
 
+    def poll31(self):
+        return self.b(desk="ready",current=2,cards29=True,supplier30=True,ops31=True).json
+
+    def test_pending_group_can_pause_and_excludes_old_orders(self):
+        self.discover25()
+        self.setup_pilot()
+        post=lambda base,enabled:self.post("supplier31",base=base,group="研发星光群",vendor=5,
+            enabled=enabled,inherit=False,note="送仓前联系",arrival="")
+        self.assertTrue(post(2,True).json["pending"])
+        token=self.poll31()["duty"]["bindings"]["研发星光群"]
+        self.assertTrue(post(3,False).json["pending"])
+        self.confirm30(token)
+        self.assertEqual(self.get()["parallel"]["routes"]["5"]["mode"],"off")
+        self.run_scan()
+        self.assertIsNone(self.poll31()["job"])
+        p.parallel.watermark.return_value=12
+        self.assertEqual(post(4,True).status_code,200)
+        self.rows.append(dict(self.rows[0],id=13))
+        self.run_scan()
+        card=self.poll31()["job"]
+        self.assertTrue(card["text"].endswith("送至百鑫，送仓前联系（单号2201）"))
+        self.assertEqual(self.get()["today"]["waiting"],1)
+        self.assertEqual(post(5,False).status_code,400)
+
+    def test_ops31_internal_card_duty_and_role_exclusion(self):
+        self.discover25()
+        self.setup_pilot()
+        self.poll31()
+        save=lambda group:self.post("center23",revision=0,sent=True,posted=False,issue=True,style="厂家优先",group=group)
+        self.assertEqual(save("不是已核实群").status_code,400)
+        self.assertEqual(save("北极星测试群").status_code,400)
+        self.assertTrue(save("研发星光群").json["ok"])
+        self.assertEqual(self.poll31()["duty"]["directory"]["5"][1:4],["内部群",2,False])
+        self.assertEqual(self.post("bind30",base=2,vendor=5,group="研发星光群").status_code,400)
+        self.assertTrue(self.b("dutyNew",**self.body24).json["ok"])
+        self.move24(30)
+        self.assertTrue(self.b("dutyCheck",**self.body24).json["ok"])
+        self.assertEqual(self.b().json["reason"],"upgrade")
+        card=self.poll31()["job"]
+        self.assertEqual(card["center31"]["room"],5)
+        self.assertIn("编号",card["text"])
+        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,card).json["ok"])
+        self.assertEqual(self.poll31()["duty"]["rows"]["1"]["state"],"待回群复核")
+        self.assertEqual(self.get()["today"]["sent"],1)
+
+    def test_ops31_exception_cannot_follow_group_change_or_leave_center(self):
+        self.discover25()
+        self.setup_pilot()
+        self.poll31()
+        rules=dict(sent=True,posted=False,issue=True,style="厂家优先")
+        self.assertTrue(self.post("center23",revision=0,group="研发星光群",**rules).json["ok"])
+        with p.store(self.path+".orders") as db:
+            p.center.register(db,"no-route","未找到厂家",dict(title="刻度半斤"))
+        job=self.poll31()["job"]
+        self.assertEqual(job["center31"]["group"],"研发星光群")
+        self.assertEqual(job["kind"],"异常提醒")
+        self.assertTrue(job["text"].endswith("编号"+job["ref"]+"请核对"))
+        self.assertEqual(self.post("center23",revision=1,group="北极星通知中心",**rules).status_code,400)
+        for stage in ("take","submit","confirmed"):
+            self.assertTrue(self.b(stage,job).json["ok"])
+        self.assertTrue(self.post("center23",revision=1,group="北极星通知中心",**rules).json["ok"])
+        self.assertEqual(self.get()["jobs"][0]["data"]["center31"]["group"],"研发星光群")
+        self.assertEqual(self.poll31()["duty"]["directory"]["5"][1],"客户群")
+
+    def test_ops31_old_binding_unchanged_and_internal_receipt(self):
+        self.discover25()
+        self.setup_pilot()
+        self.poll31()
+        self.assertTrue(self.post("center23",revision=0,sent=True,posted=False,issue=True,style="商品优先",group="研发星光群").json["ok"])
+        self.assertTrue(self.post("supplier31",base=2,vendor=0,note="到货请联系",arrival="").json["ok"])
+        self.assertTrue(self.post("supplier31",base=3,vendor=5,group="北极星测试群2",enabled=True,inherit=True,note="",arrival="").json["ok"])
+        self.rows=self.rows[:1]
+        self.run_scan()
+        job=self.poll31()["job"]
+        self.assertIn("到货请联系",job["text"])
+        self.assertIn("请勿备货",job["text"])
+        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,job).json["ok"])
+        self.move24(31)
+        internal=self.poll31()["job"]
+        self.assertEqual(internal["center31"]["group"],"研发星光群")
+        self.assertIn("编号",internal["text"])
+        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,internal).json["ok"])
+
     def test_supplier30_unknown_stale_or_reserved(self):
         self.setup_pilot()
         for name in ["北极星通知中心","北极星测试群2","1234","名字\n另起","    ","x"*25]:

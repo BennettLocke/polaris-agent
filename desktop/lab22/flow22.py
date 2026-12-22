@@ -8,6 +8,11 @@ from contract22 import VERSION, validate
 from cloud21 import Sync
 
 
+def actual_room(job):
+    # Keep the server's logical center ID for grants, idempotent receipts and old clients.
+    return job.get("center31",{}).get("room",job["room"])
+
+
 def wire():
     import http.client
     from https_preview import HOST, STATION, Gateway
@@ -67,7 +72,9 @@ class Outbox:
                 data.update(desk="unknown",current=0)
                 if getattr(self,"cards29",False):
                     data["cards29"]=True
-                    if getattr(self,"supplier30",False):data["supplier30"]=True
+                    if getattr(self,"supplier30",False):
+                        data["supplier30"]=True
+                        if getattr(self,"ops31",False):data["ops31"]=True
                 try:
                     path=self.folder/"progress.json"
                     if time.time()-path.stat().st_mtime<40:
@@ -100,6 +107,7 @@ class Outbox:
                 if batch and self.call("scan25",batch).get("ok"):
                     self.report.ack(batch)
                 reply = self.call("poll")
+                self.ops31=reply.get("ops31") is True
                 self.supplier30=reply.get("supplier30") is True
                 self.cards29=reply.get("cards29") is True
                 self.schedule=dict(reply.get("duty",{}),read=time.monotonic())
@@ -122,7 +130,7 @@ class Outbox:
                             version=VERSION,duty=bool(self.schedule.get("active")),
                             at=int(time.time()),
                             state=result,
-                            room=self.next[1]["room"] if self.next else 0,
+                            room=actual_room(self.next[1]) if self.next else 0,
                         )
                     ),
                     encoding="utf8",
@@ -475,7 +483,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         if op=="Q" and answer["state"] in ("no_match","multiple","name_count","structure","no_section","incomplete","query"):
             # Report failures before touching the conversation or its composer.
             current=self.outbox.current()
-            if current and current["room"]==dest and current["id"]==self.search_state.get("id"):
+            if current and actual_room(current)==dest and current["id"]==self.search_state.get("id"):
                 self.outbox.grant(current,{"no_match":"missing","multiple":"multiple"}.get(answer["state"],"unresolved"))
         if op=="S":
             current=self.outbox.current()
@@ -508,6 +516,10 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                 self.finder.choose(v)
                 if v.get("dest",0)>4:v["query"]=query_for(v["query"])
             return v
+        dest=actual_room(task)
+        if "center31" in task:
+            if not self.internal_allowed(task):return v
+            if dest>4:v["query"]=query_for(task["center31"]["group"])
         if "supplier" in task:
             if not self.supplier_allowed(task):return v
             v["query"]=query_for(task["supplier"]["group"])
@@ -533,14 +545,21 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                 v["dest"]=4
                 return v
             self.checked=task["id"]
-        v["dest"] = task["room"]
-        if g != task["room"] or v["readState"] == "checking" or v.get("fresh") or v.get("hold"):
+        v["dest"] = dest
+        if g != dest or v["readState"] == "checking" or v.get("fresh") or v.get("hold"):
             return v
         self.purchase = validate(task)
         self.offer = (g, task["id"], task["text"], time.monotonic())
         self.stage = "E"
-        v.update(ticket=task["id"], reply=task["text"], source=6 if "duty" in task else 5)
+        v.update(ticket=task["id"], reply=task["text"], source=7 if "center31" in task else 6 if "duty" in task else 5)
         return v
+
+    def internal_allowed(self,task):
+        f=self.finder
+        x=task["center31"]
+        if x["room"]==4:return x["group"]==TARGETS[3]
+        return bool(f and f.sync().get("monitor") and f.catalog.get(x["room"],[])[:4]==
+                    [x["group"],"内部群",x["revision"],False])
 
     def supplier_allowed(self,task):
         f=self.finder
@@ -553,11 +572,13 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         if (
             not task
             or op != self.stage
-            or g != task["room"]
+            or g != actual_room(task)
             or not self.offer
             or self.offer[2] != validate(task)["text"]
         ):
             return {"state": "expired"}
+        if "center31" in task and not self.internal_allowed(task):
+            return {"state":"revoked"}
         if "supplier" in task and not self.supplier_allowed(task):
             return {"state":"revoked"}
         if task.get("duty") and task["duty"]["room"]>4:

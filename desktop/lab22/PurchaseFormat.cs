@@ -39,6 +39,12 @@ static class PurchaseFormat {
         },s)>=0;
     }
     internal static bool Internal(string s){return s!=null&&(Regex.IsMatch(s,Center)||Regex.IsMatch(s,Alert));}
+    internal static bool CenterCard(string s,int g){
+        if(g<4||g>204||String.IsNullOrEmpty(s)||s.Length>100)return false;
+        if(s.Contains("\n"))foreach(string row in s.Split('\n'))if(row.Length>32)return false;
+        string old=Regex.Replace(s,@"编号(?=[0-9]{4}(原单[0-9]{4} [0-2][0-9]:[0-5][0-9]|请核对)?\z)","测试");
+        return old!=s&&(Internal(old)||Duty(old,4));
+    }
     internal static bool Formal(string s){
         if(String.IsNullOrEmpty(s)||s.Length>100||s.Contains("测试")||s.Contains("请勿备货")||
            !Regex.IsMatch(s,@"（单号[0-9]{4}）\z"))return false;

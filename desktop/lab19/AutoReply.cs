@@ -109,6 +109,7 @@ sealed partial class Observer {
     }
     bool CurrentSource(Frame v){
 #if LAB22
+        if(v.source==7)return PurchaseFormat.CenterCard(v.reply,v.group);
         return v.source==5||(v.source==6&&PurchaseFormat.Duty(v.reply,v.group));
 #else
 #if LAB21
@@ -157,7 +158,7 @@ sealed partial class Observer {
 #endif
             typed=true;Audit(v,"reserved");
 #if LAB22
-            if(v.reply.Contains("\n"))await PasteNotice(editor,v.reply);
+            if(v.reply.Contains("\n"))await PasteNotice(editor,v.reply,v.source);
             else
 #endif
             foreach(char c in v.reply){
@@ -204,7 +205,7 @@ sealed partial class Observer {
             preview="";
             Audit(v,submitted?"uncertain":typed?"draft-stop":"defer",e.Message.Length<=32?e.Message:"guard");
 #if LAB22
-            if(!submitted&&typed&&(e.Message=="D-revoked"||e.Message=="D-size"||e.Message=="D-draft")&&v.source==5&&v.reply.Contains("\n")){
+            if(!submitted&&typed&&(e.Message=="D-revoked"||e.Message=="D-size"||e.Message=="D-draft")&&(v.source==5||v.source==7)&&v.reply.Contains("\n")){
                 revoked=true;
             }
 #endif

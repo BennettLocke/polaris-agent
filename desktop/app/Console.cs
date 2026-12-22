@@ -57,9 +57,11 @@ sealed partial class Console28 : Form {
         TextAt(rail,"✦  北极星",19,17,151,54,17,Color.White,true);
         TextAt(rail,Build.Channel=="stable"?"正式通道":"测试通道   /   离线",24,66,150,24,9,Color.FromArgb(141,218,206));
         string[] labels={"工作台","通知中心","群聊监控","客服值班","知识库","本机演练","设置与更新"};
+        int pos=0;
         for(int i=0;i<labels.Length;i++){
             int page=i;
-            var button=ActionAt(rail,labels[i],12,119+i*52,152,delegate{Navigate(page);});
+            if(i==2||i==3||i==5&&Build.Channel!="preview")continue;
+            var button=ActionAt(rail,labels[i],12,119+pos++*52,152,delegate{Navigate(page);});
             button.TextAlign=ContentAlignment.MiddleLeft;button.Padding=new Padding(12,0,0,0);
             nav[i]=button;
         }
@@ -70,7 +72,11 @@ sealed partial class Console28 : Form {
         }
         desk.TopLevel=false;desk.FormBorderStyle=FormBorderStyle.None;
         desk.Dock=DockStyle.Fill;canvas.Controls.Add(desk);
-        Home();Settings();Library();Practice();Navigate(0);
+        Home();Settings();Library();
+#if PREVIEW
+        Practice();
+#endif
+        Navigate(0);
         ResumeLayout(true);
         Size=new Size(Math.Min(Width,area.Width),Math.Min(Height,area.Height));
         if(session!=null){
@@ -82,12 +88,13 @@ sealed partial class Console28 : Form {
     }
     void Navigate(int page){
         for(int i=0;i<nav.Length;i++){
+            if(nav[i]==null)continue;
             nav[i].BackColor=i==page?Brand:Ink;
             nav[i].ForeColor=i==page?Color.White:Color.FromArgb(204,222,227);
         }
         home.Visible=page==0;knowledge.Visible=page==4;test.Visible=page==5;updates.Visible=page==6;
-        if(page==1||page==2||page==3){
-            desk.Show();desk.Visit(page==1?0:page==2?8:7);desk.BringToFront();
+        if(page==1){
+            desk.Show();desk.Visit(0);desk.BringToFront();
         }else{
             desk.Hide();
             (page==0?home:page==4?knowledge:page==5?test:updates).BringToFront();
@@ -105,15 +112,15 @@ sealed partial class Console28 : Form {
         var status=Card(home,32,303,914,105);
         TextAt(status,"网站与进货队列",24,11,625,30,10,Slate);
         site=TextAt(status,"",24,43,671,48,11,Ink,true);
-        ActionAt(status,"查看通知记录",700,32,183,delegate{Navigate(1);desk.Visit(2);});
-        string[] names={"进货对照","群聊监控","下班值班"};
-        string[] captions={"预览进货明细，检查群与模板。","查看未读状态与群分类。","查看值班时间和人工接手规则。"};
+        ActionAt(status,"查看通知记录",700,32,183,delegate{Navigate(1);});
+        string[] names={"进货管理","群聊与值班","异常处理"};
+        string[] captions={"管理厂家绑定和进货模板。","查看群聊、员工和值班时间。","核对未送达的通知。"};
         for(int i=0;i<3;i++){
             int n=i;
             var panel=Card(home,32+i*310,429,294,155);
             TextAt(panel,names[i],18,13,260,35,13,Ink,true);
             TextAt(panel,captions[i],18,50,268,33,10,Slate);
-            ActionAt(panel,"查看详情  →",18,95,132,()=>Navigate(n+1));
+            ActionAt(panel,"查看详情  →",18,95,132,delegate{Navigate(1);desk.Visit(n==0?1:n==1?3:4);});
         }
         TextAt(home,Build.Channel=="preview"?"演练数据独立保存，本版无企业微信操作和业务网站登录功能。":
             "关闭窗口后继续在托盘运行。执行器运行时，按 F10 可紧急停止通知和值班。",33,602,905,48,10,Slate);
@@ -328,8 +335,9 @@ sealed partial class Console28 : Form {
     internal static int Check(bool capture){
         using(var ui=new Console28(null,false)){
             ui.Opacity=0;ui.ShowInTaskbar=false;ui.Show();
-            if(ui.desk.PageCount!=10||!ui.desk.SafeExample||ui.service.Running)return 35;
+            if(ui.desk.PageCount!=5||!ui.desk.SafeExample||ui.service.Running)return 35;
             for(int page=0;page<7;page++){
+                if(ui.nav[page]==null)continue;
                 ui.Navigate(page);
                 Application.DoEvents();
                 if(capture)using(var image=new Bitmap(ui.Width,ui.Height)){

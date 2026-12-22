@@ -113,6 +113,17 @@ def supplier_card(task):
 
 
 def render(task):
+    if "center31" in task:
+        x=task["center31"]
+        check(type(x) is dict and set(x)=={"room","group","revision"} and type(x["room"]) is int and type(x["revision"]) is int)
+        check((x["room"]==4 and x["group"]==CENTER and x["revision"]==0) or
+              (4<x["room"]<=MAX_ROOM and group_name(x["group"]) and x["group"] not in TARGETS and x["revision"]>0))
+        check(task["room"]==4 and task["kind"] in ("值班提醒","内部通知","异常提醒")
+              and not task.get("trial") and not task.get("manual") and not task.get("alert",{}).get("demo"))
+        raw=render({k:v for k,v in task.items() if k!="center31"})
+        lead,sep,number=raw.rpartition("测试"+task["ref"])
+        check(sep)
+        return lead+"编号"+task["ref"]+number
     formal=supplier_card(task)
     if "more" in task:
         return combined(task)

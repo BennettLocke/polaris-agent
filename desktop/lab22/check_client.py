@@ -108,7 +108,49 @@ sealed partial class PurchaseDesk {
 """
 
 
-def main():
+
+OPS_HARNESS=HARNESS[:HARNESS.index("    async Task Flow")].replace(
+    "ui.dirty=ui.centerDirty=ui.dutyDirty=ui.changed25=false;", "ui.timer.Stop();"
+)+r"""
+    async Task Sync(){
+        for(int i=0;busy&&i<100;i++)await Task.Delay(50);
+        if(busy||error!=""||data==null)throw new Exception("sync "+error);
+    }
+    async Task Flow(){
+        if(!SafeExample||PageCount!=5||tabs.Enabled)throw new Exception("offline gate");
+        Read(null,new PurchaseApi(),"desk","test");await Sync();
+        if(!tabs.Enabled||vendors.Items.Count!=2||groups.Items.Count!=5||
+            !center.Text.Contains("北极星通知中心")||!duty.Text.Contains("30 秒")||cases.Items.Count!=1)
+            throw new Exception("dashboard");
+        Visit(1);factoryQuery.Text="新厂家";
+        if(vendors.Items.Count!=1||vendors.Items[0].SubItems[1].Text!="未绑定")throw new Exception("filter");
+        Save(new{op="supplier31",vendor=6,group="新厂家进货群",enabled=true,inherit=true,
+            note="",arrival="",@base=data.N("base")});
+        await Sync();
+        if(vendors.Items[0].SubItems[3].Text!="等待 B 核实")throw new Exception("supplier");
+        Visit(2);var r=data.Get("center").Get("rules");
+        Save(new{op="center23",revision=r.N("revision"),group="北极星通知中心",
+            sent=true,posted=false,issue=false,style="商品优先"});await Sync();
+        if(!center.Text.Contains("商品优先"))throw new Exception("center");
+        Visit(3);var c=data.Get("duty").Get("config");
+        Save(new{op="dutySave",revision=c.N("revision"),enabled=true,start="20:00",end="09:00",
+            rooms=c["rooms"],style="short",skip=new[]{"2027-01-01"}});await Sync();
+        if(!duty.Text.Contains("已开启"))throw new Exception("shift");
+        var g=DirectoryRows.Single(x=>x.S("name")=="星光客户群");
+        Save(new{op="group25",room=g.N("room"),revision=g.N("revision"),name=g.S("name"),staff=new[]{"小吴"}});
+        await Sync();groupQuery.Text="星光";
+        if(groups.Items.Count!=1||groups.Items[0].SubItems[4].Text!="小吴")throw new Exception("staff");
+        Visit(4);var issue=data.Get("center").Rows("cases").First();
+        Save(new{op="caseAction",id=issue.S("id"),revision=issue.N("revision"),state="已处理"});await Sync();
+        if(data.Get("center").N("openCount")!=0)throw new Exception("case");
+        Visit(0);Save(new{op="pause",value=true});await Sync();
+        if(!data.Yes("paused")||!Connection.Contains("暂停"))throw new Exception("queue");
+        Disconnect();if(!SafeExample||vendors.Items.Count!=0||groups.Items.Count!=0)throw new Exception("logout");
+    }
+}
+"""
+
+def main(operations=False):
     fixture = Purchases()
     try:
         fixture.setUp()
@@ -138,11 +180,11 @@ def main():
             code = code.replace("https://ai.513sjbz.com", console.ORIGIN)
             dest = Path(out)
             (dest / "Api.cs").write_text(code, encoding="utf8")
-            (dest / "Check.cs").write_text(HARNESS, encoding="utf8")
+            (dest / "Check.cs").write_text(OPS_HARNESS if operations else HARNESS, encoding="utf8")
             subprocess.run([str(Path(os.environ["WINDIR"])/"Microsoft.NET/Framework64/v4.0.30319/csc.exe"),
                             "/nologo","/codepage:65001","/out:Test.exe","/r:System.Windows.Forms.dll",
                             "/r:System.Web.Extensions.dll","/r:System.Drawing.dll","Check.cs","Api.cs",
-                            str(Path(__file__).resolve().with_name("PurchaseFormat.cs")),str(Path(__file__).resolve().with_name("PurchaseDesk.cs"))],cwd=out,check=True)
+                            str(Path(__file__).resolve().with_name("PurchaseFormat.cs")),str(ROOT/"desktop/app/OperationsDesk.cs" if operations else Path(__file__).resolve().with_name("PurchaseDesk.cs"))],cwd=out,check=True)
             Thread(target=server.serve_forever,daemon=True).start()
             try:
                 subprocess.run([str(dest / "Test.exe")],cwd=out,check=True,timeout=40,
@@ -153,6 +195,10 @@ def main():
             finally:
                 server.shutdown()
                 server.server_close()
+            if operations:
+                assert not fixture.get()["jobs"]
+                print("Unified desk: 5 pages, admin writes, logout. Live sends: 0.")
+                return
             order=[]
             for i in range(4):
                 if i:
@@ -175,3 +221,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+    main(True)

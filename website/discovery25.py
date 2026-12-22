@@ -14,8 +14,8 @@ def catalog(db):
     for x in rows.values():
         if x["room"]<=4 or not verified(x):
             continue
-        duty=x["name"] not in suppliers
-        mode="客户群" if duty else "进货群"
+        mode="内部群" if x["name"]==p.center.group(db) else "进货群" if x["name"] in suppliers else "客户群"
+        duty=mode=="客户群"
         if x.get("mode")!=mode or x.get("duty")!=duty or x["revision"]<1:
             x.update(mode=mode,duty=duty,revision=x["revision"]+1)
             if x.get("status")=="已忽略":x["status"]=""

@@ -99,7 +99,7 @@ sealed partial class Observer {
         CheckNow();
     }
     async Task CleanNotice(Frame v){
-        if(!PurchaseFormat.ForRoom(v.reply,v.group)||!v.reply.Contains("\n")||
+        if(!(v.source==7?PurchaseFormat.CenterCard(v.reply,v.group):PurchaseFormat.ForRoom(v.reply,v.group))||!v.reply.Contains("\n")||
             !System.Text.RegularExpressions.Regex.IsMatch(v.ticket??"","^[a-f0-9]{32}$")||
             !ledger.Used(v.group,v.ticket)||cleaned==v.ticket)return;
         CheckObserver();CheckNow();
@@ -138,8 +138,8 @@ sealed partial class Observer {
         }finally{ReleaseNoticeText(copied);}
     }
     // Paste a single verified block. Never type CR/LF or simulate the Enter key.
-    async Task PasteNotice(IntPtr editor,string text){
-        Require(PurchaseFormat.ForRoom(text,active)&&text.Contains("\n")&&editor!=IntPtr.Zero,"format");
+    async Task PasteNotice(IntPtr editor,string text,int source){
+        Require((source==7?PurchaseFormat.CenterCard(text,active):PurchaseFormat.ForRoom(text,active))&&text.Contains("\n")&&editor!=IntPtr.Zero,"format");
         var type=ControlClass(editor);
         Require(type.Length>0,"focus");
         string block=text.Replace("\n","\r\n");

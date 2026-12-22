@@ -284,7 +284,7 @@ class Finder:
                 self.clear_at[name]=s.get("now",0)
             g=byname.get(name,0)
             if g:
-                if self.catalog.get(g,[None,None])[1] in ("忽略","进货群"):continue
+                if self.catalog.get(g,[None,None])[1] in ("忽略","进货群","内部群"):continue
                 self.flags[g]=badge
                 visible+=1
                 self.report.event(name,"列表",badge,"有未读" if badge else "")
@@ -339,7 +339,7 @@ class Finder:
         # Unread groups supersede background discovery. Only proven groups can be opened.
         if now-self.last_switch<9:return
         if self.sessions.get(g,{}).get("candidate") and self.sessions[g]["sent"] and now-self.sessions[g]["sent"]<4:return
-        dests=[i for i,p in self.catalog.items() if p[1] not in ("忽略","进货群") and i!=g and
+        dests=[i for i,p in self.catalog.items() if p[1] not in ("忽略","进货群","内部群") and i!=g and
                now-self.cool.get(i,0)>0 and (i not in self.visited or i in self.hints or
                (p[3] and s.get("active") and now-self.visited[i]>70))]
         for i in (1,2,3):
@@ -418,7 +418,7 @@ class Finder:
         confirmed=member_panel(px,geo,ocr)
         if not confirmed:
             self.report.event(self.names[g],"定位",False,"未确认群成员")
-        if not confirmed or self.catalog[g][1] in ("忽略","进货群") or not self.q.schedule.get("monitor"):
+        if not confirmed or self.catalog[g][1] in ("忽略","进货群","内部群") or not self.q.schedule.get("monitor"):
             rows,away,diag=[],False,{"noDir":1}
         else:
             rows,away,_,diag=w.read_chat(px,ocr,geo.chat)
@@ -446,7 +446,7 @@ class Finder:
             self.cool[g]=time.monotonic()+180
             v.update(dest=1)
             return v,False
-        if policy[1]=="进货群":
+        if policy[1] in ("进货群","内部群"):
             self.sessions.pop(g,None)
             self.visited_group(g)
             return v,False
