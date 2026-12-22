@@ -147,7 +147,12 @@ static class Host {
                 return Supervise(args.Length==1);
             }
         }catch(Exception e){
-            try{new Slots(Root).Log("进程退出 "+e.GetType().Name);}catch{}
+            try{
+                var cause=e.GetBaseException();
+                var method=cause.TargetSite;
+                var origin=method==null||method.DeclaringType==null?"":method.DeclaringType.Name+"."+method.Name;
+                new Slots(Root).Log("进程退出 "+cause.GetType().Name+" "+origin);
+            }catch{}
             return 9;
         }
     }

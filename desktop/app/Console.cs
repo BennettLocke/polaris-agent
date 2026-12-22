@@ -201,6 +201,10 @@ sealed partial class Console28 : Form {
             }catch{info.Text="未能保存目录。";}
         }
     }
+    void EnableNavigation(bool value){
+        // Hidden pages have no button. Updating must work with either menu.
+        foreach(var item in nav)if(item!=null)item.Enabled=value;
+    }
     async void Upgrade(bool local,bool back){
         if(transition||service.Stopping||migrating)return;
         if(desk.Editing){info.Text="请先完成当前操作并保存修改。";return;}
@@ -232,7 +236,7 @@ sealed partial class Console28 : Form {
             if(desk.Editing){info.Text="有操作尚未完成，暂不更新。";return;}
             if(service.Stopping){info.Text="请等当前操作完成后再更新。";return;}
             Navigate(6);
-            foreach(var item in nav)item.Enabled=false;
+            EnableNavigation(false);
             info.Text="正在等待执行器安全退出…";
             if(!await service.Drain(false)){info.Text="未确认当前操作结束，继续保留本版。";return;}
             Host.Restart=id;closing=true;Close();
@@ -240,7 +244,7 @@ sealed partial class Console28 : Form {
         catch(Exception){info.Text="无法取得或验证发布包。已保留当前版本，可稍后再试或导入签名包。";}
         finally{
             transition=false;
-            if(!IsDisposed){foreach(var item in nav)item.Enabled=true;RefreshHistory(false);}
+            if(!IsDisposed&&!Disposing&&!closing){EnableNavigation(true);RefreshHistory(false);}
         }
     }
     void SetBoot(object sender,EventArgs e){
@@ -350,6 +354,10 @@ sealed partial class Console28 : Form {
                     image.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"desktop-"+page+".png"));
                 }
             }
+            ui.EnableNavigation(false);
+            if(ui.nav.Any(item=>item!=null&&item.Enabled))return 37;
+            ui.EnableNavigation(true);
+            if(ui.nav.Any(item=>item!=null&&!item.Enabled))return 39;
             if(ui.service.Running||!ui.desk.SafeExample)return 36;
             ui.Hide();
         }
