@@ -232,7 +232,7 @@ export default function PurchasePage({ visible }: { visible: boolean }) {
             通知中心
           </h2>
           <p>
-            测试环境　待处理 {queue}　/　待核对 {open}　/　已回读{" "}
+            通知队列　待处理 {queue}　/　待核对 {open}　/　已回读{" "}
             {jobs.filter((j) => j.state === "confirmed").length}
           </p>
         </div>
@@ -275,7 +275,7 @@ export default function PurchasePage({ visible }: { visible: boolean }) {
       <div className={data?.paused ? "pk-warn" : "pk-hint"}>
         {data?.paused
           ? "已暂停新任务。已获提交许可的消息可能仍会发出。"
-          : "进货限三个测试群。其余新确认的群聊自动纳入下班值班，私聊不打开。"}{" "}
+          : "正式进货只发到已核实的绑定群。手动试发仅限测试群，私聊不打开。"}{" "}
         发送间隔至少 30 秒，30 分钟后未发任务过期。
       </div>
       {data?.center.trial.ref && <div className="pk-warn pk-between">
@@ -822,7 +822,7 @@ function Faults({data,busy,run,ask,go}:ToolsProps) {
 }
 
 type DutyConfig={revision:number;enabled:boolean;start:string;end:string;style:string;rooms:number[];skip:string[];trial:number;testRoom?:number};
-type Shift={config:DutyConfig;rooms:number[];templates:Record<string,Record<string,string>>;active:boolean;trial:boolean;phase:string;
+type Shift={wait:number;config:DutyConfig;rooms:number[];templates:Record<string,Record<string,string>>;active:boolean;trial:boolean;phase:string;
   rows:Record<string,{state:string;due:number;alertRef?:string;replyRef?:string}>;desktop:{status?:string;room?:number;at?:number}};
 const deskStates:Record<string,string>={
   locked:"桌面已锁定，解锁后自动恢复",background:"企微在后台，等待空闲恢复",missing:"请登录并打开企微",
@@ -867,7 +867,7 @@ function DutyPanel({data,busy,ask,go}:ToolsProps){
         <h4>自动回复预览</h4>
         {Object.entries({night:"晚上",dawn:"凌晨",morning:"早上 06:00 起"}).map(([k,text])=>
           <div key={k} className="pk-entry"><b>{text}</b><p>{duty.templates[form.style][k]}</p></div>)}
-        <p>上方勾选项仅控制原三个测试群。其余已确认群聊自动按客户群值班，通知中心只接收提醒。仅新客户文字触发。等待 5 分钟后，先向北极星通知中心提醒，回读成功再复核原群。人工接手、身份不明或超时就停止。无自动对话或群指令。</p>
+        <p>上方勾选项仅控制原三个测试群。已绑定进货群不值班，其他新群自动按客户群值班，通知中心只接收提醒。仅新客户文字触发。确认新消息后等待 {duty.wait} 秒，先通知北极星通知中心，确认送达后再复核原群。人工接手、身份不明或超时就停止。无自动对话或群指令。</p>
       </div>
     </div>
     {data.rooms.map(r=>{
@@ -904,27 +904,27 @@ function Monitor25({data,ask,busy,go}:ToolsProps){
     <div className="pk-between"><h3>群聊监控</h3><button onClick={()=>go(10)}>值班时间与话术</button></div>
     <div className="p25-stats">{[
       ["确认群聊",groups.length],["仍有未读标记",groups.filter(g=>g.unread).length],
-      ["自动识别客户群",groups.filter(g=>g.room>4).length],["最近扫描",when25(scan.at)]
+      ["自动识别客户群",groups.filter(g=>g.mode==="客户群").length],["最近扫描",when25(scan.at)]
     ].map(([label,n])=><div key={label}><small>{label}</small><strong>{n}</strong></div>)}</div>
     <p className={live&&!scan.full?"pk-hint":"pk-warn"}>
       {data.paused?"队列暂停":live?"扫描中":"等待 B 更新"}　{dutyDesk(data)}　{scan.total?"企微有总未读标记":"未检测到总红点"}
       {!!scan.other&&"　当前页另有 "+scan.other+" 个未归属红点"}{scan.full&&"　已达到群容量上限"}
     </p>
-    <p>除原三个测试群和通知中心外，确认的群聊自动按客户群值班，无需填写群名。打开群聊会标为已读。私聊不打开。</p>
+    <p>除进货群、三个测试群和通知中心外，确认的群聊自动按客户群值班，无需填写群名。打开群聊会标为已读。私聊不打开。</p>
     <div className="pk-row">
       <input value={text} onChange={e=>{query(e.target.value);ask(null)}} placeholder="按群名搜索" aria-label="按群名搜索"/>
       <select aria-label="群聊筛选" value={filter} onChange={e=>{pick(e.target.value);ask(null)}}>
-        {["全部","未读","已开值班","客户群","原有规则"].map(x=><option key={x}>{x}</option>)}
+        {["全部","未读","已开值班","客户群","进货群","原有规则"].map(x=><option key={x}>{x}</option>)}
       </select>
     </div>
     {!shown.length&&<p>暂无匹配群。请确认 B 已入群，企微可看到完整群名。</p>}
     {shown.map(g=><section className="p25-room" key={g.room}>
-      <div className="pk-between"><div><b>{g.name}</b>　{g.unread&&<span className="pk-chip">未读</span>} {g.room>4?"自动识别 · 客户群":g.mode}　
+      <div className="pk-between"><div><b>{g.name}</b>　{g.unread&&<span className="pk-chip">未读</span>} {g.mode==="客户群"?"自动识别 · 客户群":g.mode}　
         {g.room===4?"仅通知":(g.duty||g.room<=3&&data.duty.config.rooms.includes(g.room))?(data.duty.config.enabled?(data.paused?"队列暂停":data.duty.active&&data.duty.rooms.includes(g.room)?"值班中":"按时段值班"):"值班总开关关闭"):"不回复"}</div>
-        {g.room>4&&<button disabled={busy} onClick={()=>{ask(null);choose(active===g.room?0:g.room)}}>{active===g.room?"收起":"员工昵称"}</button>}</div>
+        {g.mode==="客户群"&&<button disabled={busy} onClick={()=>{ask(null);choose(active===g.room?0:g.room)}}>{active===g.room?"收起":"员工昵称"}</button>}</div>
       <p>上次查看　{when25(g.checked)}　　上次未读　{when25(g.badge)}　　{g.status||"等待检查"}
         {data.duty.rows[g.room]&&"　·　"+data.duty.rows[g.room].state}</p>
-      {active===g.room&&<GroupForm25 key={g.revision} row={g} ask={ask} busy={busy}/>}
+      {g.mode==="客户群"&&active===g.room&&<GroupForm25 key={g.revision} row={g} ask={ask} busy={busy}/>}
     </section>)}
   </article>
 }

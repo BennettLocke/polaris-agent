@@ -15,7 +15,7 @@ sealed partial class PurchaseDesk {
                 desk.Opacity=0;desk.ShowInTaskbar=false;desk.Show();desk.tick.Stop();Application.DoEvents();
                 if(!desk.preview.Text.Contains("颜色：黄色")||desk.preview.Bottom>=desk.simulate.Top)return 24;
                 if(capture){
-                    foreach(int i in new[]{0,1,4,5,6,7,8}){
+                    foreach(int i in new[]{0,1,4,5,6,7,8,9}){
                         desk.tabs.SelectedIndex=i;
                         Application.DoEvents();
                         using(var b=new Bitmap(desk.Width,desk.Height)){
@@ -39,6 +39,10 @@ sealed partial class PurchaseDesk {
                 if(PD.CheckPlan(proposal,desk.Rule,7,ids)!=job.S("text")||!PD.Online(live))return 12;
                 string notice="商品：岩味半斤\n颜色：黄色\n进货：1件\n备注：送至百鑫（测试2204，请勿备货）";
                 var pair="商品：茶礼半斤\n颜色：红色、黄色\n进货：红色1件、黄色1件\n备注：送至百鑫（测试2201，请勿备货）";
+                var actual=pair.Replace("（测试2201，请勿备货）","（单号2201）");
+                if(!PurchaseFormat.ForRoom(actual,5)||PurchaseFormat.ForRoom(actual,2)||
+                   PurchaseFormat.ForRoom(actual,4)||PurchaseFormat.ForRoom(pair,5)||
+                   PurchaseFormat.ForRoom(actual+"\n附言",5)||PurchaseFormat.ForRoom(actual.Replace("单号",""),5))return 51;
                 if(!PurchaseFormat.Valid(pair)||PurchaseFormat.Internal(pair)||PurchaseFormat.Valid(pair.Replace("黄色1件","蓝色1件"))||
                     PurchaseFormat.Valid(pair.Replace("、黄色1件",""))||PurchaseFormat.Valid(pair.Replace("请勿备货","请备货"))||
                     !PurchaseFormat.Internal("进货通知已发送\n厂家：鑫创艺，送至百鑫\n商品：茶礼半斤红色1件、黄色1件\n测试2202原单2201 20:04"))return 41;

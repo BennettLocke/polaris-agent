@@ -98,7 +98,22 @@ def duty_text(task):
     return DUTY_TEXT[x["style"]][x["phase"]]
 
 
+def supplier_card(task):
+    if "supplier" not in task:
+        return False
+    x=task["supplier"]
+    check(type(x) is dict and set(x)=={"group","revision"})
+    check(group_name(x["group"]) and x["group"] not in TARGETS)
+    check(type(x["revision"]) is int and x["revision"]>0)
+    check(type(task["room"]) is int and 4<task["room"]<=MAX_ROOM)
+    check(task["kind"]=="进货" and "receipt" in task and task["receipt"]["template"].startswith(DEFAULT_TEMPLATE))
+    check(not any(k in task for k in ("trial","event","alert","manual","duty","original")))
+    check(task.get("origin","自动")=="自动")
+    return True
+
+
 def render(task):
+    formal=supplier_card(task)
     if "more" in task:
         return combined(task)
     if "duty" in task:
@@ -119,7 +134,7 @@ def render(task):
     if "event" in task or task.get("room")==4:
         check("event" in task)
         return internal(task)
-    check(task["kind"] in ACTIONS and type(task["room"]) is int and 1 <= task["room"] <= 3)
+    check(task["kind"] in ACTIONS and type(task["room"]) is int and (formal or 1 <= task["room"] <= 3))
     check(type(task["ref"]) is str and re.fullmatch("[0-9]{4}", task["ref"]))
     check(task["format"] in ("简短", "核对"))
     check(1 <= len(task["items"]) <= 4)
@@ -232,7 +247,7 @@ def notification(task):
         check("{" + name + "}" not in fmt or values[name], "请先填写" + name)
     body = TOKEN.sub(lambda m: values[m.group(1)], fmt)
     if "\n" in fmt:
-        suffix = "（测试" + task["ref"] + "，请勿备货）"
+        suffix = ("（单号" + task["ref"] + "）") if supplier_card(task) else "（测试" + task["ref"] + "，请勿备货）"
         msg = body + suffix
         check(max(map(len, msg.split("\n"))) <= 32, "单行超过32字，请缩短备注或转人工")
         return msg
@@ -245,7 +260,7 @@ def combined(task):
     """Keep one four-line card. The three list positions refer to the same ERP line."""
     extra=task["more"]
     check(type(extra) is list and 1<=len(extra)<=3 and len(task["items"])==len(extra)+1)
-    check(task["kind"]=="进货" and type(task["room"]) is int and task["room"] in (1,2,3))
+    check(task["kind"]=="进货" and type(task["room"]) is int and (supplier_card(task) or task["room"] in (1,2,3)))
     check(not any(k in task for k in ("event","alert","duty","trial","manual","original")))
     lead=task["receipt"]
     check(lead["template"].startswith(DEFAULT_TEMPLATE))

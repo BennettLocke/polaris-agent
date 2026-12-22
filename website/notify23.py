@@ -44,7 +44,7 @@ def sample(vendor, rule, vendors, number):
 
 
 def event_job(job, kind, style, number, at):
-    check(kind in EVENTS and number <= 9999 and job["room"] in (1,2,3) and job["kind"]=="进货")
+    check(kind in EVENTS and number <= 9999 and (job["room"] in (1,2,3) or "supplier" in job) and job["kind"]=="进货")
     r=job["receipt"]
     from contract22 import notification
     # Use the same pack conversion as the supplier template even for legacy templates.
@@ -104,7 +104,7 @@ def summary(parts,style,number,at):
 
 def emit(db, parent, kind):
     job=json.loads(parent["data"])
-    if "receipt" not in job or job["kind"]!="进货" or job["room"] not in (1,2,3):
+    if "receipt" not in job or job["kind"]!="进货" or (job["room"] not in (1,2,3) and "supplier" not in job):
         return
     if job.get("manual") or (job.get("trial") and (kind!="sent" or session(db).get("batch")!=parent["batch"])):
         return
@@ -167,6 +167,11 @@ def verify(db, row, task):
         check(session(db).get("batch")==row["batch"],"联调已停止")
     if task.get("manual") or task.get("alert"):
         return verify_extra(db,row,task)
+    if "supplier" in task:
+        dest=p.parallel.destination(db,task["vendor"])
+        check(task.get("origin")=="自动" and dest["room"]==task["room"] and
+              task["supplier"]==dict(group=dest["name"],revision=dest.get("revision")))
+        return
     if task["room"]!=4:
         check("event" not in task and p.match(p.rooms(db),task["vendor"])["room"]==task["room"])
         if task.get("trial"):

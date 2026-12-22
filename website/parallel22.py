@@ -10,7 +10,7 @@ from pathlib import Path
 import os
 
 import purchase as p
-from contract22 import DEFAULT_TEMPLATE, FIELDS, ROOMS, check, field, pattern, render
+from contract22 import DEFAULT_TEMPLATE, FIELDS, ROOMS, TARGETS, group_name, check, field, pattern, render
 
 TZ = timezone(timedelta(hours=8))
 BASE = {"template": DEFAULT_TEMPLATE, "arrival": "", "note": ""}
@@ -152,6 +152,74 @@ def profiles(db):
     return p.cfg(db, "routes22", {})
 
 
+def requested(db):
+    return {v["group"]:v["pending"] for v in profiles(db).values() if v.get("formal") and v.get("pending")}
+
+
+def bind(db, b, vs, user):
+    # A legacy future name is a memo. Only this explicit operation can create a real route.
+    routes=profiles(db)
+    v=b["vendor"]
+    base=p.cfg(db,"revision",1)
+    check(set(b)=={"op","base","vendor","group"} and b["base"]==base,"配置已变化，请刷新")
+    check(type(v) is int and v>0 and type(b["group"]) is str)
+    key=str(v)
+    old=routes.get(key,{})
+    name=b["group"].strip()
+    if name:
+        check(v in vs,"厂家已停用或更名")
+        check(group_name(name) and name not in TARGETS,"请填完整厂家群名，限 2 至 24 个常用中英文、数字及标点，不能填测试群或通知中心")
+        if old.get("formal") and old["group"]==name and old["name"]==vs[v]:
+            return dict(ok=True,base=base,pending=bool(old.get("pending")))
+        check(not any(k!=key and x.get("formal") and x["group"]==name for k,x in routes.items()),"该群已绑定其他厂家，请先核对")
+        rule=dict(BASE,group=name,formal=True,pending=p.secrets.token_hex(8),mode="off",
+                  name=vs[v],inherit=False,future=old.get("future",""),since=p.clock(),floor=0)
+        routes[key]=rule
+    else:
+        check(old.get("formal"),"没有正式绑定")
+        del routes[key]
+    check(not db.execute("SELECT 1 FROM jobs WHERE state IN ('reserved','submitted','queued')").fetchone(),
+          "有通知在途，请待完成后保存")
+    groups=p.rooms(db)
+    for g in groups:
+        if v in g["vendors"]:g["vendors"].remove(v)
+    p.put(db,"rooms",groups)
+    p.put(db,"routes22",routes)
+    p.put(db,"revision",base+1)
+    p.put(db,"directory25",p.discovery.catalog(db))
+    p.duty.tick(db)
+    p.log(db,key,"bind30" if name else "unbind30",user)
+    return dict(ok=True,base=base+1,pending=bool(name))
+
+
+def activate(db, proofs, transaction):
+    if not proofs or not p.cfg(db,"device",{}).get("supplier30"):return
+    routes=profiles(db)
+    rows=p.discovery.catalog(db)
+    for key,rule in routes.items():
+        if not rule.get("pending") or proofs.get(rule["group"])!=rule["pending"]:continue
+        dest=next((x for x in rows.values() if x["name"]==rule["group"] and p.discovery.verified(x)),None)
+        if not dest or dest["mode"]!="进货群":continue
+        # Exclude the entire pre-confirmation ERP history, including the search interval.
+        upper=watermark(transaction)
+        rule.update(mode="all",floor=upper,since=p.clock(),room=dest["room"],revision=dest["revision"])
+        rule.pop("pending")
+        p.put(db,"cursor22",min(upper,p.cfg(db,"cursor22",upper)))
+        p.put(db,"routes22",routes)
+        p.log(db,key,"verified30",0)
+
+
+def destination(db, v):
+    profile=profiles(db).get(str(v))
+    check(profile,"该厂家尚未配置进货群")
+    if not profile.get("formal"):return p.match(p.rooms(db),v)
+    x=p.discovery.catalog(db).get(str(profile.get("room")))
+    check(profile["mode"]=="all" and not profile.get("pending") and x and p.discovery.verified(x)
+          and x["mode"]=="进货群" and not x["duty"] and x["revision"]==profile["revision"]
+          and x["name"]==profile["group"],"厂家群待核实")
+    return dict(x,priority=1)
+
+
 def info(db):
     return dict(
         routes=profiles(db),
@@ -186,7 +254,8 @@ def part(row, profile, default, vs, ref):
     check(not row["issue"], row["issue"])
     vendor = row["vendor"]
     check(vendor in vs and vs[vendor] == profile["name"], "厂家不存在、停用或已更名")
-    check(profile["group"] in ROOMS, "测试群尚未绑定")
+    formal=profile.get("formal") is True
+    check(formal or profile["group"] in ROOMS, "测试群尚未绑定")
     receipt = dict(
         title=clean(row["title"]),
         color=clean(row["color"]),
@@ -197,13 +266,15 @@ def part(row, profile, default, vs, ref):
     )
     job = dict(
         vendor=vendor,
-        room=ROOMS.index(profile["group"]) + 1,
+        room=profile["room"] if formal else ROOMS.index(profile["group"]) + 1,
         kind="进货",
         ref=str(ref),
         format="简短",
         items=[[row["code"], row["qty"], row["unit"]]],
         receipt=receipt,
     )
+    if formal:
+        job["supplier"]=dict(group=profile["group"],revision=profile["revision"])
     job["text"] = render(job)
     return job
 
@@ -232,6 +303,7 @@ def setting(db, b, vs, user, upper):
     old = routes.get(str(v), {})
     default = p.cfg(db, "default22", BASE)
     if v:
+        check(not old.get("formal"),"请先解除正式绑定再设置测试群")
         check(b["group"] in ROOMS and type(b["inherit"]) is bool, "只能填写三个测试群的完整群名")
         check(b["mode"] in ("off", "all", "sales", "observe"))
         check(isinstance(b.get("future", ""), str) and len(b.get("future", "")) <= 60)
@@ -293,7 +365,9 @@ def make(db, row, vs, seq, mode):
     v = row["vendor"]
     profile = profiles(db).get(str(v))
     check(profile, "该厂家尚未配置试发群")
-    dest = p.match(p.rooms(db), v)
+    if profile.get("formal"):
+        check(mode=="自动" and row["id"]>profile["floor"] and row["ts"]>=profile["since"],"正式群仅允许核实后新进货，禁止回放")
+    dest = destination(db, v)
     check(dest["name"] == profile["group"], "厂家群已改变，请重新核对")
     check(seq <= 9999, "测试编号已用尽")
     job = part(row, profile, p.cfg(db, "default22", BASE), vs, seq)
@@ -473,7 +547,7 @@ def day(db, date):
                 mark=x["mark"],
                 state=x["state"] or "skipped",
                 text=job.get("text", ""),
-                group=ROOMS[job["room"] - 1] if job else "",
+                group=job["supplier"]["group"] if "supplier" in job else ROOMS[job["room"] - 1] if job else "",
                 reason=x["jreason"] or x["reason"],
                 elapsed=x["updated"] - (detail["ts"] if x["mode"] == "自动" else x["created"])
                 if x["state"] == "confirmed"
@@ -525,12 +599,12 @@ def run(transaction):
     threading.Thread(target=work, name="parallel-purchase", daemon=True).start()
 
 
-OPS = {"proof", "route", "samples", "simulate", "replay", "report", "mark"}
+OPS = {"bind30", "proof", "route", "samples", "simulate", "replay", "report", "mark"}
 
 
 def admin(path, transaction, b, user):
     op = b["op"]
-    vs = p.suppliers(transaction) if op in ("proof", "route", "simulate", "replay") else {}
+    vs = p.suppliers(transaction) if op in ("bind30", "proof", "route", "simulate", "replay") else {}
     if op in ("simulate", "replay"):
         check(type(b["ids"]) is list and 1 <= len(b["ids"]) <= 10)
         rows = read(transaction, ids=b["ids"])
@@ -539,6 +613,7 @@ def admin(path, transaction, b, user):
     if op == "samples":
         rows = read(transaction)
     with p.store(path) as db:
+        if op=="bind30":return bind(db,b,vs,user)
         if op in ("route", "proof"):
             return setting(db, b, vs, user, upper if op == "route" else 0)
         if op in ("simulate", "replay"):

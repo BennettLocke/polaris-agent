@@ -157,6 +157,9 @@ def configure(db, body, user, vendors):
         )
         routes = parallel.profiles(db)
         for k, value in routes.items():
+            if value.get("formal"):
+                check(not any(int(k) in r["vendors"] for r in clean),"已有正式进货群的厂家不能同时绑定测试群")
+                continue
             if not any(
                 int(k) in r["vendors"]
                 and r["name"] == value["group"]
@@ -408,7 +411,7 @@ def transition(db, row, state, reason=""):
 def device(db, b, lookup):
     op = b["op"]
     current = clock()
-    if op=="scan25":return discovery.observe(db,b)
+    if op=="scan25":return discovery.observe(db,b,lookup.erp)
     if op in ("dutyNew","dutyCheck","dutyStop"):
         return duty.signal(db,b)
     if op == "poll":
@@ -416,7 +419,7 @@ def device(db, b, lookup):
             check(b["desk"] in duty.HEALTH and type(b.get("current")) is int and 0<=b["current"]<=204)
             put(db,"desk24",dict(status=b["desk"],room=b["current"],at=current))
         center.recovered(db)
-        put(db, "device", dict(version=b["worker"], at=current, station=b["station"],cards29=b.get("cards29") is True))
+        put(db, "device", dict(version=b["worker"], at=current, station=b["station"],supplier30=b.get("supplier30") is True,cards29=b.get("cards29") is True))
     else:
         row = db.execute("SELECT * FROM jobs WHERE id=?", (b["id"],)).fetchone()
         check(row, "任务不存在")
@@ -470,6 +473,8 @@ def device(db, b, lookup):
             or (op == "submit" and state == "reserved" and current - row["updated"] <= 22),
             "过期或已锁定",
         )
+    if "supplier" in task and not cfg(db,"device",{}).get("supplier30"):
+        return dict(ok=False,reason="upgrade")
     if "more" in task and op=="poll" and not b.get("cards29"):
         return dict(ok=False,reason="upgrade")
     # Never start pasting a notice when it cannot finish its reservation safely.
@@ -495,7 +500,7 @@ def device(db, b, lookup):
         transition(db, row, "review", "原单、有效期或群配置有变化")
         return dict(ok=False)
     if op == "poll":
-        keys = {"id", "kind", "items", "ref", "original", "format", "room", "text", "receipt","more","event","trial","alert","manual","duty"}
+        keys = {"id", "kind", "items", "ref", "original", "format", "room", "text", "receipt","more","event","trial","alert","manual","duty","supplier"}
         return dict(
             ok=True, job=dict({k: v for k, v in task.items() if k in keys}, tag=digest(task))
         )
@@ -595,7 +600,7 @@ def register(app, file, transaction, require):
             == (
                 {"op","worker","station","scan","events"} if b["op"]=="scan25"
                 else ({"op","worker","station","room","anchor","window"}|({"revision"} if type(b.get("room")) is int and b["room"]>4 else set())) if b["op"].startswith("duty")
-                else ({"op","worker","station","desk","current"} | ({"cards29"} if b.get("cards29") is True else set())) if b["op"]=="poll" and "desk" in b
+                else ({"op","worker","station","desk","current"} | ({"cards29"} if b.get("cards29") is True else set()) | ({"supplier30"} if b.get("supplier30") is True and b.get("cards29") is True else set())) if b["op"]=="poll" and "desk" in b
                 else {"op", "worker", "station"} if b["op"] == "poll"
                 else {"op", "worker", "station", "room", "id", "tag"}
             )
@@ -615,7 +620,7 @@ def register(app, file, transaction, require):
         try:
             with store(path) as db:
                 result=device(db,b,lookup)
-                if b["op"]=="poll": result.update(duty=duty.state(db,True),cards29=True)
+                if b["op"]=="poll": result.update(duty=duty.state(db,True),cards29=True,supplier30=True)
                 return jsonify(result)
         except (ValueError, KeyError, TypeError):
             return jsonify(ok=False), 409

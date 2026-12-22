@@ -65,7 +65,9 @@ class Outbox:
             data = {"op": action}
             if action=="poll":
                 data.update(desk="unknown",current=0)
-                if getattr(self,"cards29",False):data["cards29"]=True
+                if getattr(self,"cards29",False):
+                    data["cards29"]=True
+                    if getattr(self,"supplier30",False):data["supplier30"]=True
                 try:
                     path=self.folder/"progress.json"
                     if time.time()-path.stat().st_mtime<40:
@@ -83,7 +85,7 @@ class Outbox:
                 data.update({k: task[k] for k in ["id", "room", "tag"]})
             self.proc.stdin.write(json.dumps(data).encode() + b"\n")
             self.proc.stdin.flush()
-            return json.loads(self.proc.stdout.readline(10000))
+            return json.loads(self.proc.stdout.readline(1048577))
 
     def loop(self):
         while not self.closed.is_set():
@@ -98,6 +100,7 @@ class Outbox:
                 if batch and self.call("scan25",batch).get("ok"):
                     self.report.ack(batch)
                 reply = self.call("poll")
+                self.supplier30=reply.get("supplier30") is True
                 self.cards29=reply.get("cards29") is True
                 self.schedule=dict(reply.get("duty",{}),read=time.monotonic())
                 job = reply.get("job")
@@ -505,6 +508,9 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                 self.finder.choose(v)
                 if v.get("dest",0)>4:v["query"]=query_for(v["query"])
             return v
+        if "supplier" in task:
+            if not self.supplier_allowed(task):return v
+            v["query"]=query_for(task["supplier"]["group"])
         if self.finder and task.get("duty") and task["duty"]["room"]>4:
             x=task["duty"]
             policy=self.finder.catalog.get(x["room"])
@@ -536,6 +542,12 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         v.update(ticket=task["id"], reply=task["text"], source=6 if "duty" in task else 5)
         return v
 
+    def supplier_allowed(self,task):
+        f=self.finder
+        target=task["supplier"]
+        return bool(f and f.sync().get("monitor") and f.catalog.get(task["room"],[])[:4]==
+                    [target["group"],"进货群",target["revision"],False])
+
     def action(self, frame, g, op):
         task = self.purchase
         if (
@@ -546,6 +558,8 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             or self.offer[2] != validate(task)["text"]
         ):
             return {"state": "expired"}
+        if "supplier" in task and not self.supplier_allowed(task):
+            return {"state":"revoked"}
         if task.get("duty") and task["duty"]["room"]>4:
             x=task["duty"]
             f=self.finder

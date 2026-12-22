@@ -328,7 +328,7 @@ sealed partial class Console28 : Form {
     internal static int Check(bool capture){
         using(var ui=new Console28(null,false)){
             ui.Opacity=0;ui.ShowInTaskbar=false;ui.Show();
-            if(ui.desk.PageCount!=9||!ui.desk.SafeExample||ui.service.Running)return 35;
+            if(ui.desk.PageCount!=10||!ui.desk.SafeExample||ui.service.Running)return 35;
             for(int page=0;page<7;page++){
                 ui.Navigate(page);
                 Application.DoEvents();

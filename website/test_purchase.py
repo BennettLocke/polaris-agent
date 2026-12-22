@@ -86,7 +86,8 @@ class Purchases(unittest.TestCase):
     def new24(self):
         self.schedule24()
         self.assertTrue(self.b("dutyNew",**self.body24).json["ok"])
-        self.move24(299)
+        self.assertEqual(self.get()["duty"]["wait"],30)
+        self.move24(29)
         self.assertEqual(self.b("dutyCheck",**self.body24).status_code,409)
         self.assertIsNone(self.b().json["job"])
         self.move24(1)
@@ -120,7 +121,7 @@ class Purchases(unittest.TestCase):
         self.discover25()
         self.assertEqual(self.b("dutyNew",**dict(self.body25,revision=0)).status_code,409)
         self.assertEqual(self.b("dutyNew",**self.body25).status_code,200)
-        self.move24(301)
+        self.move24(30)
         self.assertEqual(self.b("dutyCheck",**self.body25).status_code,200)
         notice=self.b().json["job"]
         self.assertEqual(notice["room"],4)
@@ -143,9 +144,9 @@ class Purchases(unittest.TestCase):
         for room,name in [(5,"研发星光群"),(6,"跟进组B")]:
             self.assertTrue(self.b("dutyNew",**dict(self.body25,room=room)).json["ok"])
         self.assertEqual(self.b().json["duty"]["rooms"],[1,2,3,5,6,7])
-        self.move24(270)
+        self.move24(29)
         self.assertTrue(self.b("dutyStop",**dict(self.body25,room=6)).json["ok"])
-        self.move24(31)
+        self.move24(1)
         self.assertTrue(self.b("dutyCheck",**self.body25).json["ok"])
         for room in (4,5):
             job=self.b(current=room,desk="ready").json["job"]
@@ -747,6 +748,71 @@ class Purchases(unittest.TestCase):
         self.run_scan()
         self.run_scan()
         return self.poll29()["job"]
+
+    def bind30(self):
+        self.discover25()
+        self.setup_pilot()
+        self.assertTrue(self.post("center23",revision=0,sent=True,issue=True,posted=False,style="厂家优先").json["ok"])
+        self.poll30=lambda:self.b(desk="ready",current=2,cards29=True,supplier30=True).json
+        self.assertEqual(self.poll30()["duty"]["bindings"],{})
+        self.assertTrue(self.b("dutyNew",**self.body25).json["ok"])
+        self.assertTrue(self.post("bind30",base=2,vendor=5,group="研发星光群").json["pending"])
+        cfg=self.poll30()["duty"]
+        self.assertEqual(cfg["directory"]["5"][:4],["研发星光群","进货群",2,False])
+        self.assertNotIn(5,cfg["rooms"])
+        self.assertEqual(cfg["rows"]["5"]["state"],"值班已结束")
+        self.assertNotIn(5,self.get()["rooms"][1]["vendors"])
+        return cfg["bindings"]["研发星光群"]
+
+    def confirm30(self,token):
+        data=dict(self.rScan,events=[["研发星光群","群聊",False,"",token]])
+        self.assertTrue(self.b("scan25",**data).json["ok"])
+
+    def test_real_group_fresh_proof_and_new_receipts_only(self):
+        token=self.bind30()
+        self.b("scan25",**self.rScan)
+        self.confirm30("x"*16)
+        self.run_scan()
+        self.assertIsNone(self.poll30()["job"])
+        self.assertEqual(self.post("simulate",ids=[11]).status_code,400)
+        p.parallel.watermark.return_value=12
+        self.confirm30(token)
+        self.assertFalse(self.poll30()["duty"]["bindings"])
+        self.run_scan()
+        self.assertIsNone(self.poll30()["job"])
+        self.rows += [dict(self.rows[0],id=i,code="SJ111"+str(i-12),color=c) for i,c in [(13,"红色"),(14,"黄色")]]
+        self.run_scan()
+        self.run_scan()
+        self.assertEqual(self.b().json["reason"],"upgrade")
+        job=self.poll30()["job"]
+        self.assertEqual(job["supplier"],dict(group="研发星光群",revision=2))
+        self.assertEqual(job["text"],"商品：刻度半斤\n颜色：红色、黄色\n进货：红色3件、黄色3件\n备注：送至百鑫（单号2201）")
+        self.assertEqual(self.post("bind30",base=3,vendor=5,group="其他群").status_code,400)
+        for op in ("take","submit","confirmed","confirmed"):self.assertTrue(self.b(op,job).json["ok"])
+        self.move24(31)
+        card=self.poll30()["job"]
+        self.assertEqual(card["room"],4)
+        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,card).json["ok"])
+        self.run_scan()
+        self.assertEqual(len(self.get()["jobs"]),2)
+        self.assertEqual([x["group"] for x in self.post("report",date="2026-12-21").json["rows"]],["研发星光群"]*2)
+        self.assertEqual(self.post("simulate",ids=[11]).status_code,400)
+        self.assertTrue(self.post("bind30",base=3,vendor=5,group="").json["ok"])
+        self.assertIn(5,self.poll30()["duty"]["rooms"])
+
+    def test_supplier30_unknown_stale_or_reserved(self):
+        self.setup_pilot()
+        for name in ["北极星通知中心","北极星测试群2","1234","名字\n另起","    ","x"*25]:
+            self.assertEqual(self.post("bind30",base=2,vendor=5,group=name).status_code,400)
+        self.assertTrue(self.post("bind30",base=2,vendor=5,group="新供应群").json["pending"])
+        self.assertEqual(self.post("bind30",base=2,vendor=5,group="旧群").status_code,400)
+        self.assertEqual(self.post("route",**dict(self.setting,base=3)).status_code,400)
+        cfg=self.b(desk="ready",current=2,cards29=True,supplier30=True).json["duty"]
+        self.assertIn("新供应群",cfg["bindings"])
+        scan=dict(visible=2,dots=0,other=0,total=0,skipped=0,page=0)
+        self.assertEqual(self.b("scan25",scan=scan,events=[["新供应群","列表",False,""]]).status_code,409)
+        self.assertTrue(self.b("scan25",scan=scan,events=[["新供应群","群聊",False,"",cfg["bindings"]["新供应群"]]]).json["ok"])
+        self.assertEqual(self.b().json["duty"]["directory"]["5"][1],"进货群")
 
     def test_same_supplier_one_receipt_each_line(self):
         job=self.grouped29()

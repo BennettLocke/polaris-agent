@@ -9,7 +9,7 @@ DEFAULT=dict(enabled=False,start="20:00",end="09:00",style="standard",rooms=[1,2
              skip=[],trial=0,revision=0)
 HEALTH=("unknown","locked","background","missing","minimized","restoring","multiple","scale",
         "busy","title","layout","ready","input","draft","stopped","waiting","blocked","scroll")
-WAIT=300
+WAIT=30
 
 def settings(db):
     return p.cfg(db,"duty24",DEFAULT.copy())
@@ -52,7 +52,7 @@ def state(db,private=False):
         # The worker compares the age of a first unread badge with this
         # server clock. A badge from before this shift cannot start a timer.
         data["shiftStart"]=int(datetime.strptime(day+" "+cfg["start"],"%Y-%m-%d %H:%M").replace(tzinfo=TZ).timestamp()) if key and not trial else 0
-        data.update(directory=p.discovery.policy(db),monitor=not p.center.session(db) and not p.cfg(db,"paused",False),staff={str(r["room"]):r.get("staff",[]) for r in p.rooms(db)})
+        data.update(directory=p.discovery.policy(db),bindings=p.parallel.requested(db),monitor=not p.center.session(db) and not p.cfg(db,"paused",False),staff={str(r["room"]):r.get("staff",[]) for r in p.rooms(db)})
     if not private:
         data.update(config=cfg,templates=DUTY_TEXT,desktop=p.cfg(db,"desk24",{}),wait=WAIT)
     return data

@@ -10,11 +10,14 @@ def catalog(db):
     # Discovery owns classification. A legacy row can only come from a
     # verified group result or member pane. Never treat a list hint as a room.
     rows=p.cfg(db,"directory25",base())
+    suppliers={r["group"] for r in p.parallel.profiles(db).values() if r.get("formal")}
     for x in rows.values():
         if x["room"]<=4 or not verified(x):
             continue
-        if x.get("mode")!="客户群" or not x.get("duty") or x["revision"]<1:
-            x.update(mode="客户群",duty=True,revision=x["revision"]+1)
+        duty=x["name"] not in suppliers
+        mode="客户群" if duty else "进货群"
+        if x.get("mode")!=mode or x.get("duty")!=duty or x["revision"]<1:
+            x.update(mode=mode,duty=duty,revision=x["revision"]+1)
             if x.get("status")=="已忽略":x["status"]=""
     return rows
 
@@ -37,7 +40,8 @@ def state(db):
     return dict(scan=p.cfg(db,"scan25",{}),groups=sorted(catalog(db).values(),
         key=lambda x:(-x.get("first",0),x["room"])))
 
-def observe(db,b):
+def observe(db,b,transaction=None):
+    proofs={}
     rows=catalog(db)
     index={x["name"]:x for x in rows.values()}
     now=p.clock()
@@ -46,8 +50,11 @@ def observe(db,b):
     check(type(scan) is dict and set(scan)==set(names) and all(type(scan[k]) is int and 0<=scan[k]<=999 for k in names))
     check(type(b["events"]) is list and len(b["events"])<=24)
     for event in b["events"]:
-        check(type(event) is list and len(event)==4)
-        name,proof,unread,status=event
+        check(type(event) is list and len(event) in (4,5))
+        name,proof,unread,status=event[:4]
+        if len(event)==5:
+            check(proof=="群聊" and type(event[4]) is str and len(event[4])==16)
+            proofs[name]=event[4]
         check(group_name(name) and type(unread) is bool)
         check(proof in ("群聊","群成员","列表","查看","定位") and status in ("","已查看","有新文字","人工发言","定位待复核","未确认群成员","消息待核对","有未读","已建立基线"))
         x=index.get(name)
@@ -68,6 +75,9 @@ def observe(db,b):
             x["unread"]=unread
         if status:x["status"]=status
     p.put(db,"directory25",rows)
+    if proofs:
+        p.put(db,"directory25",catalog(db))
+        p.parallel.activate(db,proofs,transaction)
     p.put(db,"scan25",dict(scan,at=now,full=len(rows)>=MAX_ROOM))
     return dict(ok=True)
 

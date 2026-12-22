@@ -128,9 +128,10 @@ class Reporter:
         self.due=0
     def stat(self,metrics):
         with self.lock:self.metrics=metrics
-    def event(self,name,proof,badge=False,status=""):
+    def event(self,name,proof,badge=False,status="",binding=None):
         with self.lock:
-            if len(self.pending)<320:self.pending[(name,proof)]=[name,proof,bool(badge),status]
+            if len(self.pending)<320:
+                self.pending[(name,proof)]=[name,proof,bool(badge),status]+([binding] if binding else [])
     def batch(self):
         with self.lock:
             if self.metrics is None or time.monotonic()<self.due:return None
@@ -158,6 +159,8 @@ class Finder:
         self.visit_report={}
         self.current=""
         self.probe=""
+        self.verifying=None
+        self.attempted_bindings={}
         self.attempts={}
         self.last_scan=0
         self.debug=collections.deque(maxlen=24)
@@ -281,7 +284,7 @@ class Finder:
                 self.clear_at[name]=s.get("now",0)
             g=byname.get(name,0)
             if g:
-                if self.catalog.get(g,[None,None])[1]=="忽略":continue
+                if self.catalog.get(g,[None,None])[1] in ("忽略","进货群"):continue
                 self.flags[g]=badge
                 visible+=1
                 self.report.event(name,"列表",badge,"有未读" if badge else "")
@@ -309,6 +312,11 @@ class Finder:
 
     def proved(self,name):
         self.calibrated=True
+        if self.verifying and self.verifying[0]==name:
+            self.report.event(name,"群聊",binding=self.verifying[1])
+            self.verifying=None
+            self.record("supplier-proof",length=len(name))
+            return
         if name in self.names.values():return
         hint=self.probes.get(name,(0,False,False))
         self.report.event(name,"群聊",hint[1],"有未读" if hint[1] else "")
@@ -331,7 +339,7 @@ class Finder:
         # Unread groups supersede background discovery. Only proven groups can be opened.
         if now-self.last_switch<9:return
         if self.sessions.get(g,{}).get("candidate") and self.sessions[g]["sent"] and now-self.sessions[g]["sent"]<4:return
-        dests=[i for i,p in self.catalog.items() if p[1]!="忽略" and i!=g and
+        dests=[i for i,p in self.catalog.items() if p[1] not in ("忽略","进货群") and i!=g and
                now-self.cool.get(i,0)>0 and (i not in self.visited or i in self.hints or
                (p[3] and s.get("active") and now-self.visited[i]>70))]
         for i in (1,2,3):
@@ -349,6 +357,20 @@ class Finder:
         def urgent(i):
             r=s.get("rows",{}).get(str(i),{})
             return r.get("state")=="待回群复核" or r.get("state")=="等待人工" and s.get("now",0)>=r.get("due",0)
+        # Explicit binding probes can find names absent from the sidebar. Do not open a result.
+        if now>=self.next_probe and not any(urgent(i) for i in dests):
+            self.verifying=None
+            requests=s.get("bindings",{})
+            self.attempted_bindings={k:t for k,t in self.attempted_bindings.items() if k in requests.values()}
+            for name,token in requests.items():
+                if (name not in TARGETS and group_name(name) and
+                        self.attempted_bindings.get(token,0)<=now):
+                    self.attempted_bindings[token]=now+90
+                    self.verifying=(name,token)
+                    self.probe=name
+                    self.next_probe=now+15
+                    v.update(dest=PROBE,query=name)
+                    return
         # Even a long rotation must leave room to discover new unread chats.
         if dests and not any(urgent(i) or i in self.hints for i in dests):
             if now>=self.next_probe and any((h[1] or now-self.next_probe>=35) and self.cool.get(n,0)<now for n,h in self.probes.items()):
@@ -396,7 +418,7 @@ class Finder:
         confirmed=member_panel(px,geo,ocr)
         if not confirmed:
             self.report.event(self.names[g],"定位",False,"未确认群成员")
-        if not confirmed or self.catalog[g][1]=="忽略" or not self.q.schedule.get("monitor"):
+        if not confirmed or self.catalog[g][1] in ("忽略","进货群") or not self.q.schedule.get("monitor"):
             rows,away,diag=[],False,{"noDir":1}
         else:
             rows,away,_,diag=w.read_chat(px,ocr,geo.chat)
@@ -423,6 +445,10 @@ class Finder:
             self.sessions.pop(g,None)
             self.cool[g]=time.monotonic()+180
             v.update(dest=1)
+            return v,False
+        if policy[1]=="进货群":
+            self.sessions.pop(g,None)
+            self.visited_group(g)
             return v,False
         rows=out["items25"]
         def key(row):

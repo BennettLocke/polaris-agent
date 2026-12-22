@@ -5,6 +5,8 @@ export type Recipe = { template: string; arrival: string; note: string };
 type Rule = Recipe & {
   group: string;
   future: string;
+  formal?: boolean;
+  pending?: string;
   inherit: boolean;
   mode: string;
   since?: number;
@@ -104,6 +106,7 @@ export default function Parallel({ data, initialVendor, tab, request, refresh, s
     ([a], [b]) => Number(!!cfg.routes[b]) - Number(!!cfg.routes[a]),
   );
   const [id, setId] = useState(initialVendor && data.vendors[initialVendor] ? initialVendor : +(names[0]?.[0] || 0));
+  const [supplier, setSupplier] = useState("");
   const [form, setForm] = useState(() => initial(data, id)),
     [revision, rev] = useState(data.base);
   const [busy, wait] = useState(false),
@@ -150,6 +153,7 @@ export default function Parallel({ data, initialVendor, tab, request, refresh, s
   }
   function pick(k: number) {
     if (dirty && !window.confirm("放弃未保存的模板及群配置？")) return;
+    setSupplier("");
     setId(k);
     setForm(initial(data, k));
     rev(data.base);
@@ -168,6 +172,20 @@ export default function Parallel({ data, initialVendor, tab, request, refresh, s
       rev(data.base);
     }
   }, [data.base, id, dirty]);
+  function bindSupplier(remove=false) {
+    const group=remove ? "" : supplier.trim();
+    if (!id || (!remove && !group) || busy || revision!==data.base) return;
+    if (remove && !window.confirm("解除「"+current?.group+"」的正式绑定？后续新进货将停止发送，该群恢复客户群规则。")) return;
+    void run(async () => {
+      const result=await request<{pending:boolean}>({op:"bind30",base:revision,vendor:id,group});
+      setSupplier("");
+      show(undefined);
+      select([]);
+      ask(false);
+      await refresh();
+      say(remove ? "已解除绑定。" : result.pending ? "已保存，等待 B 搜索并确认群聊。确认前的进货请人工处理。" : "已启用正式通知。");
+    });
+  }
   function reload() {
     if (tab === 4 && id)
       void run(async () => {
@@ -276,7 +294,7 @@ export default function Parallel({ data, initialVendor, tab, request, refresh, s
                     {+k === 0
                       ? "所有继承通用模板的厂家"
                       : cfg.routes[k]
-                        ? cfg.routes[k].group + " · " + modes[cfg.routes[k].mode]
+                        ? cfg.routes[k].group + " · " + (cfg.routes[k].formal ? (cfg.routes[k].pending ? "待核实" : "正式通知") : modes[cfg.routes[k].mode])
                         : "未配置跟踪"}
                   </small>
                 </span>
@@ -294,6 +312,26 @@ export default function Parallel({ data, initialVendor, tab, request, refresh, s
                 重新载入
               </button>
             </div>
+            {!!id && tab===2 && (
+              <section className="pk-hint">
+                <div className="pk-between">
+                  <b>正式进货群 · {data.vendors[id]}</b>
+                  {current?.formal && <span>{current.group} · {current.pending ? "等待 B 核实" : "已启用"}</span>}
+                </div>
+                <p>保存即替换该厂家旧绑定。B 搜索并确认群聊后，自动发送新开单补货和单独进货，不带测试字样。该群不参与下班回复。</p>
+                <div className="pk-row">
+                  <input aria-label="正式进货群全名" placeholder="输入企微群全名" maxLength={24} value={supplier}
+                    onChange={e=>setSupplier(e.target.value)} disabled={busy || dirty}/>
+                  <button className="pk-primary" disabled={busy || dirty || !supplier.trim() || revision!==data.base}
+                    onClick={()=>bindSupplier()}>保存并自动启用</button>
+                  {current?.formal && <button disabled={busy || dirty || revision!==data.base} onClick={()=>bindSupplier(true)}>解除绑定</button>}
+                </div>
+                {current?.pending && <p>核实前的进货需人工处理。请确认 B 已入群、群名正确且队列已开启。</p>}
+                {dirty && <p>请先保存模板或重新载入，再绑定正式群。</p>}
+                {current?.future && <p>旧备忘（不会启用）　{current.future}</p>}
+              </section>
+            )}
+            {current?.formal ? <p className="pn-body">正式通知使用标准四行模板，备注末尾附单号。请在群管理中改绑或解除绑定。</p> :
             <fieldset disabled={busy}>
               {!!id && (
                 <>
@@ -340,16 +378,7 @@ export default function Parallel({ data, initialVendor, tab, request, refresh, s
                           </button>
                         ))}
                       </div>
-                      {!known && <small>请选择已启用且允许进货的测试群。其他群名无法保存为发送目标。</small>}
-                      <label>
-                        将来正式群名（仅作备忘，不发送）
-                        <input
-                          value={form.future}
-                          maxLength={60}
-                          onChange={(e) => change({ future: e.target.value })}
-                          placeholder="可留空"
-                        />
-                      </label>
+                      {!known && <small>下方配置仅用于测试群。正式通知请使用上方正式进货群入口。</small>}
                       {current?.since && <small>上次启用或切换范围　{stamp(current.since)}</small>}
                     </>
                   )}
@@ -476,7 +505,7 @@ export default function Parallel({ data, initialVendor, tab, request, refresh, s
                   </div>
                 </div>
               )}
-            </fieldset>
+            </fieldset>}
             <details>
               <summary>
                 <History size={14} /> 模板版本
@@ -519,7 +548,7 @@ export default function Parallel({ data, initialVendor, tab, request, refresh, s
               ))}
             </select>
             <ArrowRight size={16} />
-            <b>{current?.group || "请先配置试发群"}</b>
+            <b>{current?.formal ? "正式群禁止历史回放" : current?.group || "请先配置试发群"}</b>
             <button disabled={busy} onClick={reload}>
               <RefreshCw size={15} />
               刷新明细
@@ -535,7 +564,7 @@ export default function Parallel({ data, initialVendor, tab, request, refresh, s
               <label className="pn-check">
                 <input
                   type="checkbox"
-                  disabled={busy || !current || x.used || !!x.issue}
+                  disabled={busy || !current || current.formal || x.used || !!x.issue}
                   checked={keys.includes(x.id)}
                   onChange={(e) => {
                     select(e.target.checked ? [...keys, x.id] : keys.filter((k) => k !== x.id));

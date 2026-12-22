@@ -42,7 +42,7 @@ def run():
             )
             assert case.b("dutyNew", **body[g]).json["ok"]
         handoff = rnd.sample(list(body), 4)
-        case.move24(298)
+        case.move24(28)
         for g in handoff:
             assert case.b("dutyStop", **body[g]).json["ok"]
         assert case.b().json["job"] is None

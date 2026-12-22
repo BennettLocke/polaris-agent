@@ -31,6 +31,10 @@ sealed partial class PurchaseDesk:Form {
     readonly TabControl tabs=new TabControl();
     readonly ComboBox vendors=new ComboBox(),groups=new ComboBox(),mode=new ComboBox(),mark=new ComboBox();
     readonly TextBox pattern=new TextBox(),note=new TextBox(),arrival=new TextBox(),future=new TextBox(),preview=new TextBox();
+    readonly TextBox supplierName=new TextBox();
+    Button bindSupplier,unbindSupplier;
+    Label supplierStatus;
+    bool supplierDirty;
     readonly CheckBox inherit=new CheckBox();
     readonly ListView items=new ListView(),jobs=new ListView(),report=new ListView();
     readonly DateTimePicker date=new DateTimePicker();
@@ -91,7 +95,7 @@ sealed partial class PurchaseDesk:Form {
         ClientSize=new Size(978,670);
         var head=new Panel{BackColor=Ink,Bounds=new Rectangle(0,0,978,78)};Controls.Add(head);
         L(head,"通知中心",21,3,144,42,17,true).ForeColor=Color.White;
-        L(head,"进货限测试群   /   新群自动纳入值班",158,9,388,32,10).ForeColor=Color.FromArgb(143,222,213);
+        L(head,"正式绑定与测试分开   /   进货群不值班",158,9,388,32,10).ForeColor=Color.FromArgb(143,222,213);
         line=L(head,"",23,41,631,29,10);line.ForeColor=Color.White;
 #if PREVIEW
         L(head,"本机演练",683,21,120,35,10,true).ForeColor=Color.White;
@@ -104,7 +108,7 @@ sealed partial class PurchaseDesk:Form {
         route=L(work,"",275,3,370,40,10,true);
         refresh=B(work,"刷新数据",656,6,116,()=>Run(()=>LoadAll()));
         pause=B(work,"队列状态",782,6,152,SwitchQueue);
-        tabs.Bounds=new Rectangle(0,53,938,481);tabs.ItemSize=new Size(102,38);tabs.SizeMode=TabSizeMode.Fixed;
+        tabs.Bounds=new Rectangle(0,53,938,481);tabs.ItemSize=new Size(91,38);tabs.SizeMode=TabSizeMode.Fixed;
         work.Controls.Add(tabs);
         var compare=Tab("进货对照");
         L(compare,"勾选明细查看通知。预览不会发送，只有确认回放后才会进入测试群。",17,8,870,36,10);
@@ -149,6 +153,15 @@ sealed partial class PurchaseDesk:Form {
         review=B(daily,"保存核对结果",731,374,179,Mark,true);
         BuildCenter();
         BuildTools();BuildDuty();Build25();
+        var suppliers=Tab("正式绑定");
+        L(suppliers,"正式进货群",20,19,375,36,13,true);
+        supplierStatus=L(suppliers,"",20,66,883,42,11,true);
+        L(suppliers,"选择上方供应商，填写企业微信群全名。保存会替换这家厂商原来的绑定。",20,118,880,36,10);
+        Box(suppliers,supplierName,20,165,484);supplierName.MaxLength=24;
+        bindSupplier=B(suppliers,"保存并自动启用",520,159,194,()=>Run(()=>SupplierChange(false)),true);
+        unbindSupplier=B(suppliers,"解除绑定",725,159,166,()=>Run(()=>SupplierChange(true)));
+        supplierName.TextChanged+=delegate{if(!binding){supplierDirty=true;Gates();}};
+        L(suppliers,"B 搜索确认后，开单补货和单独进货自动发送，确认前的进货请人工处理。\r\n按商品、颜色、进货、备注四行发送，附单号，无测试字样。进货群不参与下班回复。\r\n如长时间等待，请核对群名、B 是否已入群和队列状态。解除绑定后恢复客户群规则。",20,229,880,129,10);
         tip=L(this,"",22,626,IsB?772:934,34,9.5f);
 #if !UNIFIED
         if(IsB)B(this,"启动 B 进货",815,625,139,OpenWorker);
@@ -168,7 +181,7 @@ sealed partial class PurchaseDesk:Form {
             if(tabs.SelectedIndex==3)Run(Report);
             if(tabs.SelectedIndex==2||tabs.SelectedIndex>=4)Run(UpdateState);
         };
-        FormClosing+=(s,e)=>{if((dirty||centerDirty||dutyDirty||changed25)&&e.CloseReason==CloseReason.UserClosing&&!Confirm("放弃未保存的更改？"))e.Cancel=true;};
+        FormClosing+=(s,e)=>{if((supplierDirty||dirty||centerDirty||dutyDirty||changed25)&&e.CloseReason==CloseReason.UserClosing&&!Confirm("放弃未保存的更改？"))e.Cancel=true;};
         tick.Interval=12000;tick.Tick+=delegate{
             if(online&&!busy&&Visible&&WindowState!=FormWindowState.Minimized&&!dirty&&plan==null&&(tabs.SelectedIndex==2||tabs.SelectedIndex==3||tabs.SelectedIndex>=4))Run(tabs.SelectedIndex==3?(Func<Task>)Report:UpdateState);
         };
@@ -221,9 +234,18 @@ sealed partial class PurchaseDesk:Form {
         stopTrial.Enabled=online&&TrialActive;
         foreach(var c in new Control[]{groups,mode,future,inherit,prove,date,mark})c.Enabled=online;
         pattern.ReadOnly=note.ReadOnly=arrival.ReadOnly=!online||inherit.Checked;
-        simulate.Enabled=Vendor>0 && !dirty;
+        bool formal=Rule.Yes("formal");
+        supplierName.Enabled=online&&Vendor>0;
+        bindSupplier.Enabled=online&&Vendor>0&&!dirty&&supplierName.Text.Trim().Length>=2;
+        unbindSupplier.Enabled=online&&!dirty&&formal;
+        if(formal){
+            trial.Enabled=false;
+            foreach(var c in new Control[]{groups,mode,future,inherit,prove})c.Enabled=false;
+            pattern.ReadOnly=note.ReadOnly=arrival.ReadOnly=true;
+        }
+        simulate.Enabled=Vendor>0 && !dirty && !formal;
         replay.Enabled=online && plan!=null && !data.Yes("paused") && PD.Online(data) && !dirty;
-        save.Enabled=online && dirty && proven;
+        save.Enabled=online && dirty && proven && !formal;
         cancel.Enabled=online&&jobs.SelectedItems.Count==1&&((Row)jobs.SelectedItems[0].Tag).S("state")=="queued";
         verifySent.Enabled=verifyUnsent.Enabled=online&&jobs.SelectedItems.Count==1&&((Row)jobs.SelectedItems[0].Tag).S("state")=="review";
         review.Enabled=online&&report.SelectedItems.Count==1;
@@ -252,7 +274,7 @@ sealed partial class PurchaseDesk:Form {
     }
     void SignIn(){
         if(online){
-            if(!(dirty||centerDirty||dutyDirty||changed25)||Confirm("退出登录将放弃未保存的修改。确定退出？"))Offline();
+            if(!(supplierDirty||dirty||centerDirty||dutyDirty||changed25)||Confirm("退出登录将放弃未保存的修改。确定退出？"))Offline();
             return;
         }
         string name,pass;
@@ -321,18 +343,36 @@ sealed partial class PurchaseDesk:Form {
     void FillRecipe(Row recipe){
         pattern.Text=Lines(recipe.S("template"));note.Text=recipe.S("note");arrival.Text=recipe.S("arrival");
     }
+    async Task SupplierChange(bool remove){
+        int vendor=Vendor;
+        if(!online||vendor<=0||dirty)return;
+        if(remove&&!Confirm("解除「"+Rule.S("group")+"」的正式绑定？后续新进货将停止发送，该群恢复客户群规则。"))return;
+        string name=remove?"":supplierName.Text.Trim();
+        if(!remove&&name.Length<2)return;
+        await Query(new{op="bind30",vendor,group=name,@base=data.N("base")});
+        await LoadAll(false);
+        Tell(remove?"已解除绑定。":"已保存。请查看正式绑定状态，核实前的进货请人工处理。");
+    }
+    void PaintSupplier(){
+        var r=Rule;
+        supplierStatus.Text=!online?"登录网站账号后可设置正式群。":vendors.Text+"　/　"+(r.Yes("formal")?
+            r.S("group")+(r.S("pending")!=""?"　等待 B 核实":"　正式通知已启用"):"尚未绑定正式群");
+        if(r.Yes("formal"))route.Text=r.S("group")+(r.S("pending")!=""?"　待核实":"　正式进货");
+    }
     void PaintRoute(){
         var rule=Rule;var cfg=data.Get("parallel");
+        supplierName.Text=rule.Yes("formal")?rule.S("group"):"";supplierDirty=false;
         groups.SelectedIndex=Array.IndexOf(PD.Groups,rule.S("group"));
         mode.SelectedIndex=Math.Max(0,Array.IndexOf(Modes,rule.S("mode")));
         inherit.Checked=rule==null||rule.Yes("inherit");future.Text=rule.S("future");
         FillRecipe(inherit.Checked?cfg.Get("default"):rule);
         route.Text=rule==null?"尚未绑定，请进入群与模板":groups.Text+"    /    "+mode.Text;
-        proof.Text=online?"先预览模板，再保存修改。示例使用刻度半斤红色 3 件。":"商品：刻度半斤\r\n颜色：红色\r\n进货：3件\r\n备注：送至百鑫";
+        PaintSupplier();
+        proof.Text=rule.Yes("formal")?"已设置正式进货群。采用标准四行模板，备注附单号。改绑或停用请到「正式绑定」。":online?"先预览模板，再保存修改。示例使用刻度半斤红色 3 件。":"商品：刻度半斤\r\n颜色：红色\r\n进货：3件\r\n备注：送至百鑫";
         dirty=proven=false;
     }
     void PaintStatus(){
-        PaintCenter();PaintTools();PaintDuty();Paint25();
+        PaintSupplier();PaintCenter();PaintTools();PaintDuty();Paint25();
         if(!online){line.Text="离线样例   ·   仅供预览，未连接队列";pause.Text="未连接";return;}
         bool paused=data.Yes("paused");var pulse=data.Get("parallel").Get("pulse");
         string scan=pulse.Yes("ok")&&data.N("now")-pulse.N("at")<65?"跟踪正常":"等待扫描";
@@ -351,7 +391,7 @@ sealed partial class PurchaseDesk:Form {
         if(binding||vendors.SelectedIndex<0)return;
         binding=true;
         try{
-            if(dirty&&!Confirm("放弃未保存的修改并切换厂家？")){vendors.SelectedIndex=selected;return;}
+            if((dirty||supplierDirty)&&!Confirm("放弃未保存的修改并切换厂家？")){vendors.SelectedIndex=selected;return;}
             selected=vendors.SelectedIndex;PaintRoute();InvalidatePlan();items.Items.Clear();
         }finally{binding=false;}
         Gates();if(online)Run(Samples);
@@ -385,7 +425,7 @@ sealed partial class PurchaseDesk:Form {
         }
     }
     async Task LoadAll(bool ask=true){
-        if(ask&&(dirty||centerDirty||dutyDirty||changed25)&&!Confirm("刷新会放弃未保存的修改，继续？"))return;
+        if(ask&&(supplierDirty||dirty||centerDirty||dutyDirty||changed25)&&!Confirm("刷新会放弃未保存的修改，继续？"))return;
         var snapshot=await Query();
         offset=0;Install(snapshot,Vendor);
         await Samples();
@@ -439,7 +479,7 @@ sealed partial class PurchaseDesk:Form {
     void BuildCenter(){
         var p=Tab("内部通知");
         L(p,"北极星通知中心",22,11,290,44,15,true);
-        L(p,"固定内部群   /   只发测试结果   /   不接受进货绑定",322,13,575,40,10);
+        L(p,"固定内部群   /   接收通知结果   /   不接受进货绑定",322,13,575,40,10);
         L(p,"通知时机",22,62,256,37,11,true);
         int y=105;
         foreach(var v in new[]{sent,posted,issue}){
@@ -554,7 +594,7 @@ sealed partial class PurchaseDesk:Form {
         Box(page,aliases25,451,272,290);aliases25.Height=99;
         scanInfo=L(page,"",16,277,422,105,10);
         save25=B(page,"保存员工昵称",755,335,157,Save25,true);
-        L(page,"原三个测试群和通知中心保持原用途。其余确认的群聊自动按客户群值班，点开会标已读。私聊不打开。",17,385,889,37,10);
+        L(page,"进货群不值班。原三个测试群和通知中心保持原用途。其他新群自动值班，点开会标已读。私聊不打开。",17,385,889,37,10);
         watchList.SelectedIndexChanged+=delegate{
             if(loading25||watchList.SelectedItems.Count==0)return;
             var row=(Row)watchList.SelectedItems[0].Tag;
@@ -566,7 +606,7 @@ sealed partial class PurchaseDesk:Form {
     }
     void Gates25(){
         var r=Selected25;
-        bool edit=online&&r!=null&&current25>4;
+        bool edit=online&&r!=null&&current25>4&&r.S("mode")=="客户群";
         aliases25.Enabled=edit;
         save25.Enabled=edit&&changed25&&revision25==r.N("revision");
         groupFilter.Enabled=!changed25&&online;
@@ -581,7 +621,7 @@ sealed partial class PurchaseDesk:Form {
             }finally{loading25=false;}
         }
         scanInfo.Text=r==null?"登录网站后选择群聊。B 只登记确认过的群聊，不打开私聊。":
-            r.S("name")+"\r\n"+(current25<=4?"原有群由进货和值班规则管理。":
+            r.S("name")+"\r\n"+(current25<=4?"原有群由进货和值班规则管理。":r.S("mode")=="进货群"?"只接收进货通知，不参与下班回复。":
             "首次确认 "+PD.Stamp(r.N("first"))+"    "+r.S("proof")+"\r\n"+
             (revision25!=r.N("revision")?"网站已修改此群，请刷新后再试。":"自动值班，无需登记群名。员工发言视为接手。"))+
             "\r\n"+Duty.Get("rows").Get(current25.ToString()).S("state");
@@ -645,7 +685,7 @@ sealed partial class PurchaseDesk:Form {
         L(t,"固定话术  ·  每群每晚最多一句",450,48,454,30,11,true);
         dutyExamples=L(t,"",450,81,457,142,10);
         dutyRecords=L(t,"",450,227,462,90,10,true);
-        L(t,"新客户群自动值班。新文字无人接手 5 分钟后，先提醒通知中心，回读复核后再回原群。",18,320,889,34,10);
+        L(t,"新客户群自动值班。确认新文字后等待 30 秒，先提醒通知中心，回读复核后再回原群。",18,320,889,34,10);
         Box(t,dutyTarget,19,375,176);
         dutyTrial=B(t,"模拟下班 30 分钟",209,371,184,ToggleDuty);
         L(t,"临时测试仅限值班时段外，选中的群与通知中心会实际收到消息。",450,363,452,55,10);
@@ -915,7 +955,7 @@ sealed partial class PurchaseDesk:Form {
         bool resume=data.Yes("paused");
         string pending=String.Join("\n",data.Rows("jobs").Where(j=>j.S("state")=="queued").Select(j=>PD.Destination(j.Get("data"))+"  "+j.Get("data").S("text")).Take(6));
         if(resume&&!PD.Online(data)){Tell("B 进货模块未就绪。请先打开 B 的进货通知程序，再刷新数据。",true);return;}
-        if(!Confirm(resume?"恢复后，未过期的待发通知和后续匹配的新进货会实际发到所绑定的测试群。请先核对通知记录。\r\n"+pending:
+        if(!Confirm(resume?"恢复后，未过期的待发通知和后续匹配的新进货会实际发到已绑定的正式群或测试群。请先核对通知记录。\r\n"+pending:
             "暂停进货和内部通知？已取得发送许可的通知仍可能完成。"))return;
         InvalidatePlan();
         Run(async delegate{
@@ -980,10 +1020,10 @@ sealed partial class PurchaseDesk:Form {
         });
     }
 #if UNIFIED
-    internal bool Editing {get{return busy||dirty||centerDirty||dutyDirty||changed25;}}
+    internal bool Editing {get{return busy||supplierDirty||dirty||centerDirty||dutyDirty||changed25;}}
     internal string Connection {get{return line.Text;}}
     internal int PageCount {get{return tabs.TabCount;}}
-    internal bool SafeExample {get{return !online&&!replay.Enabled&&!save.Enabled&&!pause.Enabled;}}
+    internal bool SafeExample {get{return !online&&!bindSupplier.Enabled&&!unbindSupplier.Enabled&&!replay.Enabled&&!save.Enabled&&!pause.Enabled;}}
     internal void Visit(int page){tabs.SelectedIndex=page;}
     internal void DisposeDesk(){tick.Dispose();api=null;Dispose();}
 #else

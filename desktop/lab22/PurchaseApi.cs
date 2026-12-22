@@ -32,6 +32,7 @@ static class PurchaseData {
     internal static string[] Groups={"北极星测试群","北极星测试群2","北极星测试群3"};
     internal static string Destination(Row j) {
         long g=j.N("room");
+        if(g>=5&&g<=204&&j.S("kind")=="进货"&&j.Get("supplier")!=null)return j.Get("supplier").S("group");
         if(g>=5&&g<=204&&j.S("kind")=="下班回复"&&j.Get("duty").N("room")==g)return j.Get("duty").S("group");
         return g==4&&(j.S("kind")=="值班提醒"||j.S("kind")=="内部通知"||j.S("kind")=="群定位"||j.S("kind")=="异常提醒")?"北极星通知中心":g>=1 && g<=3?Groups[g-1]:"未识别群";
     }

@@ -259,6 +259,39 @@ def discovery_replay(app,base,q,sample):
         if expected:assert [x[0] for x in signals]==["dutyNew"]
 
 
+    # Explicit supplier search works without a sidebar entry. A stale proof or
+    # switching the group back to customer must revoke the draft before submit.
+    signals.clear()
+    probe=sc.Finder(q)
+    q.schedule.update(rows={},rooms=[],active=False,directory={},bindings={name:"e"*16},read=time.monotonic())
+    offer=dict(group=1)
+    probe.choose(offer)
+    assert offer["dest"]==sc.PROBE and offer["query"]==name
+    probe.proved(name)
+    assert q.report.pending[(name,"群聊")][4]=="e"*16
+    q.schedule.update(directory={"5":[name,"进货群",3,False,[]]},bindings={},read=time.monotonic())
+    app.finder=probe
+    job=dict(id="a"*32,room=5,items=[["SJ1098","20","套"]],kind="进货",ref="2266",
+             format="简短",supplier=dict(group=name,revision=3),receipt=dict(title="岩味半斤",color="黄色",
+             warehouse="百鑫",vendor="青竹包装",pack=20,template=DEFAULT_TEMPLATE,note="",arrival=""))
+    job["text"]=render(job)
+    q.job=job
+    assert "测试" not in job["text"]
+    v=sample(f,5)
+    assert v["source"]==5 and v["reply"]==job["text"] and not signals
+    assert app.action(f,5,"E")["state"]=="blank"
+    draft=base.painted(f,job["text"])
+    q.schedule["directory"]["5"]=[name,"客户群",4,True,[]]
+    assert app.action(draft,5,"D")["state"]=="revoked"
+    assert not sample(f,5).get("ticket")
+    q.schedule.update(directory={"5":[name,"进货群",3,False,[]]},read=time.monotonic())
+    sample(f,5)
+    assert app.action(f,5,"E")["state"]=="blank"
+    assert app.action(draft,5,"D")["state"]=="ready"
+    assert app.action(base.painted(f,job["text"],True),5,"V")["state"]=="received"
+    q.job=None
+
+
 def duty_replay(app,base,q,sample):
     from contract22 import DUTY_TEXT
     signals=[]

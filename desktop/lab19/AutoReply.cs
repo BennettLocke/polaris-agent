@@ -123,8 +123,8 @@ sealed partial class Observer {
     }
     async Task<bool> AutoReply(Frame v){
 #if LAB22
-        // PurchaseFormat enforces the 请勿备货 test marker on receipt notices.
-        if(v.group!=active||!CurrentSource(v)||v.fresh!=0||(active>4&&v.source!=6)||(v.source==5&&(!PurchaseFormat.Valid(v.reply)||(active==4)!=PurchaseFormat.Internal(v.reply)))
+        // The original three rooms require 请勿备货. A verified supplier accepts only a numbered ERP card.
+        if(v.group!=active||!CurrentSource(v)||v.fresh!=0||(v.source==5&&!PurchaseFormat.ForRoom(v.reply,active))
            ||ledger.Used(active,v.ticket)||ledger.Cooling())return false;
 #else
         if(v.group!=active||!CurrentSource(v)||v.preview!=2||v.withdrawn!=0||v.badgeCheck!=0||

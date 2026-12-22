@@ -99,8 +99,8 @@ sealed partial class Observer {
         CheckNow();
     }
     async Task CleanNotice(Frame v){
-        if(v.group<1||v.group>4||!PurchaseFormat.Valid(v.reply)||!v.reply.Contains("\n")||
-            (v.group==4)!=PurchaseFormat.Internal(v.reply)||!System.Text.RegularExpressions.Regex.IsMatch(v.ticket??"","^[a-f0-9]{32}$")||
+        if(!PurchaseFormat.ForRoom(v.reply,v.group)||!v.reply.Contains("\n")||
+            !System.Text.RegularExpressions.Regex.IsMatch(v.ticket??"","^[a-f0-9]{32}$")||
             !ledger.Used(v.group,v.ticket)||cleaned==v.ticket)return;
         CheckObserver();CheckNow();
         Lab.Log("recovery29",new{at=Lab.Now,action="draft-check",g=v.group});
@@ -139,7 +139,7 @@ sealed partial class Observer {
     }
     // Paste a single verified block. Never type CR/LF or simulate the Enter key.
     async Task PasteNotice(IntPtr editor,string text){
-        Require(PurchaseFormat.Valid(text)&&text.Contains("\n")&&editor!=IntPtr.Zero,"format");
+        Require(PurchaseFormat.ForRoom(text,active)&&text.Contains("\n")&&editor!=IntPtr.Zero,"format");
         var type=ControlClass(editor);
         Require(type.Length>0,"focus");
         string block=text.Replace("\n","\r\n");

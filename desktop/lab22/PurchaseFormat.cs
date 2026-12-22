@@ -39,6 +39,17 @@ static class PurchaseFormat {
         },s)>=0;
     }
     internal static bool Internal(string s){return s!=null&&(Regex.IsMatch(s,Center)||Regex.IsMatch(s,Alert));}
+    internal static bool Formal(string s){
+        if(String.IsNullOrEmpty(s)||s.Length>100||s.Contains("测试")||s.Contains("请勿备货")||
+           !Regex.IsMatch(s,@"（单号[0-9]{4}）\z"))return false;
+        foreach(string line in s.Split('\n'))if(line.Length>32)return false;
+        string canonical=Regex.Replace(s,@"（单号([0-9]{4})）\z","（测试$1，请勿备货）");
+        return Regex.IsMatch(canonical,Form)||Combined(canonical);
+    }
+    internal static bool ForRoom(string s,int group){
+        if(group>4)return group<=204&&Formal(s);
+        return group>0&&Valid(s)&&((group==4)==Internal(s));
+    }
     internal static bool Valid(string s){
         if(String.IsNullOrEmpty(s)||s.Length>100)return false;
         if(s.IndexOf('\n')>=0){

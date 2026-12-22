@@ -39,7 +39,14 @@ sealed partial class PurchaseDesk {
         try{await Query();throw new Exception("unauthorized");}catch(UnauthorizedAccessException){}
         var initial=await Task.Run(()=>api.Login("desk","test"));
         online=true;
-        Install(initial,0);
+        Install(initial,6);
+        supplierName.Text="新厂家进货群";
+        Gates();
+        if(!bindSupplier.Enabled||unbindSupplier.Enabled)throw new Exception("binding gate");
+        await SupplierChange(false);Gates();
+        if(!Rule.Yes("formal")||Rule.S("pending")==""||!unbindSupplier.Enabled||simulate.Enabled||
+            !supplierStatus.Text.Contains("等待 B 核实"))throw new Exception("binding");
+        Install(await Query(),5);
         if(watchList.Items.Count!=5||current25!=5||!Selected25.Yes("duty")||Selected25.S("mode")!="客户群"||revision25!=1)
             throw new Exception("auto-customer");
         aliases25.Text="小吴";
@@ -116,6 +123,7 @@ def main():
             return resp
 
         fixture.setup_pilot()
+        p.suppliers.return_value={5:"测试厂家",6:"新厂家"}
         fixture.b()
         with p.store(fixture.path+".orders") as db:
             p.discovery.observe(db,dict(scan=dict(visible=4,dots=1,other=0,total=1,skipped=0,page=0),events=[["星光客户群","群聊",True,"有未读"]]))

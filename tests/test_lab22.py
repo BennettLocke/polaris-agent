@@ -99,7 +99,10 @@ def test_process_rejects_ordinary_reply_sources():
     gate = (root / "desktop/lab19/AutoReply.cs").read_text("utf8")
     assert "#if LAB22" in gate
     assert "return v.source==5||(v.source==6&&PurchaseFormat.Duty(v.reply,v.group));" in gate
-    assert "v.source==5&&(!PurchaseFormat.Valid(v.reply)" in gate
+    assert "v.source==5&&!PurchaseFormat.ForRoom(v.reply,active)" in gate
+    policy=(root / "desktop/lab22/PurchaseFormat.cs").read_text("utf8")
+    assert "if(group>4)return group<=204&&Formal(s);" in policy
+    assert "group>0&&Valid(s)&&((group==4)==Internal(s))" in policy
     assert "请勿备货" in gate
     manager = (root / "desktop/lab16/Manager.cs").read_text("utf8")
     assert 'id,"flow22.py"' in manager
@@ -119,7 +122,7 @@ def test_only_purchase_worker_pastes_a_validated_multiline_block():
     assert 'type=="WeWorkWindow" && editor==bound.Handle' in paste
     assert "before==Lab.Tick() && Front()" in paste
     assert "guard.Pasted(before,when,Lab.Tick(),position,Cursor.Position,Now)" in paste
-    assert paste.index("PurchaseFormat.Valid(text)") < paste.index("Clipboard.SetText(block")
+    assert paste.index("PurchaseFormat.ForRoom(text,active)") < paste.index("Clipboard.SetText(block")
     assert "before==GetClipboardSequenceNumber()" in paste
     assert worker.index("!NoticeInputReady()") < worker.index("await Inspect(v,'E')") < worker.index("ledger.Take(active")
     assert 'if(!OpenClipboard(IntPtr.Zero))return false;' in paste
