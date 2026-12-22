@@ -109,6 +109,8 @@ static class Quality {
             Deny(()=>p.Check(baseline));
             Deny(()=>slots.PathFor("../fake",baseline));
             Assert(!new Service28().Available);
+            Assert(!Service28.StaleRecovery(99,false,0)&&Service28.StaleRecovery(100,false,1));
+            Assert(!Service28.StaleRecovery(100,true,0)&&!Service28.StaleRecovery(200,false,2));
             Assert(Service28.Retry(2,false)&&!Service28.Retry(3,false)&&!Service28.Retry(1,true));
             Assert(Feed.Download(slots,null).sha==p.sha);
             Assert(Gitee.Installed&&Gitee.Download(slots).sha==p.sha);

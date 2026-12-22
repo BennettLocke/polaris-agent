@@ -85,3 +85,10 @@
 }
 
 .ops31 .o-alert[role=alert]{position:fixed;z-index:9999;top:20px;left:50%;transform:translateX(-50%);max-width:92vw;box-shadow:0 2px 14px #16344222}
+
+.ops31 .o-reconcile{margin-bottom:16px}
+.ops31 .o-balances{display:flex;flex-wrap:wrap;gap:10px 24px;margin:12px 0 10px;color:var(--muted);font-size:13px}
+.ops31 .o-balances b{font-size:18px;color:var(--ink);margin-left:4px}
+.ops31 .o-balances .o-red,.ops31 .o-balances .o-red b{color:#b4381b}
+.ops31 .o-reconcile details{margin-top:12px}
+.ops31 .o-reconcile summary{font-size:13px;color:var(--accent);cursor:pointer;padding:10px 0 0}

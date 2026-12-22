@@ -1,5 +1,7 @@
 # 北极星桌面智能体
 
+**[进货对账与无人值守 v0.32–v0.33](docs/operations33.md)**　在「通知记录」查看进货对账和工位状态。「内部通知」可开关每天 09:00 的昨日进货日报。
+
 **[通知中心与统一客户端 v0.31.0](docs/operations31.md)**　从[网站通知中心](https://ai.513sjbz.com/admin/polaris#purchase)或正式版北极星打开通知记录、进货管理、内部通知、群聊与值班、异常处理。进货群经 B 核实后仅处理新进货，原有绑定需手动替换才会变更。
 
 Windows 上运行 `python -B desktop/app/build.py` 生成正式版和独立离线演练版，运行 `python -B desktop/app/verify.py` 验证。推送代码、签名发布、工位安装和实机验证分开执行。参见[统一桌面与回退](docs/desktop28.md)和[群聊发现](docs/lab251.md)。

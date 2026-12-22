@@ -42,6 +42,7 @@ static class PurchaseFormat {
     internal static bool CenterCard(string s,int g){
         if(g<4||g>204||String.IsNullOrEmpty(s)||s.Length>100)return false;
         if(s.Contains("\n"))foreach(string row in s.Split('\n'))if(row.Length>32)return false;
+        if(Regex.IsMatch(s,@"\A进货(?:日报|核对提醒) 20[0-9]{2}-[01][0-9]-[0-3][0-9]\n已送达[0-9]{1,5}行，待发[0-9]{1,5}行，异常[0-9]{1,5}行\n漏发[0-9]{1,5}行，差异[0-9]{1,5}行，重复[0-9]{1,5}行\n编号[0-9]{4}，详见通知中心\z"))return true;
         string old=Regex.Replace(s,@"编号(?=[0-9]{4}(原单[0-9]{4} [0-2][0-9]:[0-5][0-9]|请核对)?\z)","测试");
         return old!=s&&(Internal(old)||Duty(old,4));
     }

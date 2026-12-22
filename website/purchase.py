@@ -23,6 +23,7 @@ import parallel22 as parallel
 import notify23 as center
 import duty24 as duty
 import discovery25 as discovery
+import assurance33 as assurance
 
 
 def clock():
@@ -73,6 +74,7 @@ def store(path):
             )
             parallel.init(db)
             center.init(db)
+            assurance.init(db)
             for status, new, timeout, reason in (
                 ("queued", "expired", 0, "超过有效期"),
                 ("reserved", "review", 90, "输入未确认"),
@@ -95,6 +97,7 @@ def cfg(db, key, default=None):
 
 
 def put(db, key, value):
+    if key=="routes22":assurance.remember(db,value,clock())
     db.execute("INSERT OR REPLACE INTO config VALUES(?,?)", (key, enc(value)))
 
 
@@ -367,6 +370,7 @@ def statistics(db):
 def snapshot(db):
     return dict(
         today=statistics(db),
+        assurance=assurance.snapshot(db),
         parallel=parallel.info(db),
         center=center.snapshot(db),
         duty=duty.state(db),
@@ -432,7 +436,7 @@ def device(db, b, lookup):
             check(b["desk"] in duty.HEALTH and type(b.get("current")) is int and 0<=b["current"]<=204)
             put(db,"desk24",dict(status=b["desk"],room=b["current"],at=current))
         center.recovered(db)
-        put(db, "device", dict(version=b["worker"], at=current, station=b["station"],ops31=b.get("ops31") is True,supplier30=b.get("supplier30") is True,cards29=b.get("cards29") is True))
+        put(db, "device", dict(version=b["worker"], at=current, station=b["station"],ops33=b.get("ops33") is True,health33=assurance.telemetries(b),ops31=b.get("ops31") is True,supplier30=b.get("supplier30") is True,cards29=b.get("cards29") is True))
     else:
         row = db.execute("SELECT * FROM jobs WHERE id=?", (b["id"],)).fetchone()
         check(row, "任务不存在")
@@ -456,9 +460,12 @@ def device(db, b, lookup):
         return dict(ok=False,reason="paused")
     if op!="poll" and pilot and row["batch"]!=pilot["batch"]:
         return dict(ok=False,reason="paused")
+    if op in ("found","missing","multiple","unresolved","take"):
+        check(not db.execute("SELECT 1 FROM retries33 WHERE id=? AND due>?",(row["id"],current)).fetchone(),"等待重新定位")
     if op in ("found","missing","multiple","unresolved"):
         check(state=="queued" and current<row["until"] and row["grant_at"]==0)
         check(not task.get("trial") or pilot.get("batch")==row["batch"])
+        if assurance.retry(db,row,task,op):return dict(ok=True,deferred=True)
         if op=="found":
             check(task["kind"]=="群定位" and task.get("manual")=="search")
             center.verify(db,row,task)
@@ -475,8 +482,10 @@ def device(db, b, lookup):
     if op == "poll":
         row = db.execute("""SELECT * FROM jobs WHERE state='queued'
             AND ((? IS NULL AND COALESCE(json_extract(data,'$.trial'),0)=0) OR batch=?)
-            ORDER BY (created+COALESCE(json_extract(data,'$.priority'),2)*20),rowid LIMIT 1""",
-            (pilot.get("batch"),pilot.get("batch"))).fetchone()
+            AND NOT EXISTS(SELECT 1 FROM retries33 WHERE id=jobs.id AND due>?)
+            AND (json_type(data,'$.report33') IS NULL OR ?)
+            ORDER BY json_type(data,'$.report33') IS NOT NULL, (created+COALESCE(json_extract(data,'$.priority'),2)*20),rowid LIMIT 1""",
+            (pilot.get("batch"),pilot.get("batch"),current,b.get("ops33") is True)).fetchone()
         if not row:
             return dict(ok=True, job=None)
         task = json.loads(row["data"])
@@ -503,11 +512,15 @@ def device(db, b, lookup):
         if "center31" in task:
             if not cfg(db,"device",{}).get("ops31"):return dict(ok=False,reason="upgrade")
             check(task["center31"]==center.target(db),"内部群已更改")
-        if "duty" in task: duty.verify(db,row,task)
+        if "report33" in task:
+            check(cfg(db,"device",{}).get("ops33"))
+            assurance.verify_report(db,row,task)
+        elif "duty" in task: duty.verify(db,row,task)
         else: center.verify(db,row,task)
-        if "duty" in task or "event" in task or "alert" in task or task.get("trial"):
+        if "report33" in task or "duty" in task or "event" in task or "alert" in task or task.get("trial"):
             pass
         elif op != "poll" and "receipt" in task:
+            assurance.check_owner(db,task)
             parallel.verify(db, task, lookup.erp)
         elif op != "poll" and row["ord"] != DEMO:
             src, vs = lookup(row["ord"])
@@ -516,7 +529,7 @@ def device(db, b, lookup):
         transition(db, row, "review", "原单、有效期或群配置有变化")
         return dict(ok=False)
     if op == "poll":
-        keys = {"id", "kind", "items", "ref", "original", "format", "room", "text", "receipt","more","event","trial","alert","manual","duty","supplier","center31"}
+        keys = {"id", "kind", "items", "ref", "original", "format", "room", "text", "receipt","more","event","trial","alert","manual","duty","supplier","center31","report33"}
         return dict(
             ok=True, job=dict({k: v for k, v in task.items() if k in keys}, tag=digest(task))
         )
@@ -616,7 +629,7 @@ def register(app, file, transaction, require):
             == (
                 {"op","worker","station","scan","events"} if b["op"]=="scan25"
                 else ({"op","worker","station","room","anchor","window"}|({"revision"} if type(b.get("room")) is int and b["room"]>4 else set())) if b["op"].startswith("duty")
-                else ({"op","worker","station","desk","current"} | ({"cards29"} if b.get("cards29") is True else set()) | ({"supplier30"} if b.get("supplier30") is True and b.get("cards29") is True else set()) | ({"ops31"} if b.get("ops31") is True and b.get("supplier30") is True else set())) if b["op"]=="poll" and "desk" in b
+                else ({"op","worker","station","desk","current"} | ({"cards29"} if b.get("cards29") is True else set()) | ({"supplier30"} if b.get("supplier30") is True and b.get("cards29") is True else set()) | ({"ops31"} if b.get("ops31") is True and b.get("supplier30") is True else set()) | ({"ops33","health33"} if b.get("ops33") is True and b.get("ops31") is True else set())) if b["op"]=="poll" and "desk" in b
                 else {"op", "worker", "station"} if b["op"] == "poll"
                 else {"op", "worker", "station", "room", "id", "tag"}
             )
@@ -636,7 +649,7 @@ def register(app, file, transaction, require):
         try:
             with store(path) as db:
                 result=device(db,b,lookup)
-                if b["op"]=="poll": result.update(duty=duty.state(db,True),cards29=True,supplier30=True,ops31=True)
+                if b["op"]=="poll": result.update(duty=duty.state(db,True),cards29=True,supplier30=True,ops31=True,ops33=True)
                 return jsonify(result)
         except (ValueError, KeyError, TypeError):
             return jsonify(ok=False), 409

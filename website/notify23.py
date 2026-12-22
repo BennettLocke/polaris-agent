@@ -219,6 +219,9 @@ def admin(db,b,actor,vs):
     if b["op"]=="center23":
         check(not session(db) and not db.execute("""SELECT 1 FROM jobs WHERE state IN
         ('queued','reserved','submitted') AND json_extract(data,'$.room')=4""").fetchone(),"请先处理在途内部通知")
+        if "daily" in b:
+            check(type(b["daily"]) is bool)
+            p.put(db,"daily33",b["daily"])
         saved={k:b[k] for k in ("sent","posted","issue","style")}
         check(all(type(saved[k]) is bool for k in ("sent","posted","issue")))
         check(saved["style"] in ("厂家优先","商品优先"))

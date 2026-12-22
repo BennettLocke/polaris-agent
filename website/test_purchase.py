@@ -800,6 +800,209 @@ class Purchases(unittest.TestCase):
         self.assertTrue(self.post("bind30",base=3,vendor=5,group="").json["ok"])
         self.assertIn(5,self.poll30()["duty"]["rooms"])
 
+    def poll33(self,desk="ready",**changes):
+        h=dict(v="0.33.0",age=2,pending=0,restarts=0,uptime=200)
+        return self.b(desk=desk,current=2,cards29=True,supplier30=True,ops31=True,ops33=True,health33=h|changes).json
+
+    def audit33(self):
+        day=p.assurance.midnight(p.clock())
+        with p.store(self.path+".orders") as db:
+            if not p.cfg(db,"start33"):p.put(db,"start33",p.clock()-200)
+            return p.assurance.reconcile(db,day,self.rows,p.clock())
+
+    def test33_merged_rows_have_a_single_notice_and_no_replay(self):
+        self.schedule24("2026-12-22 12:30")
+        job=self.grouped29()
+        self.poll33()
+        self.assertEqual(self.audit33()["waiting"],2)
+        for op in ("take","submit","confirmed","confirmed"):
+            self.assertTrue(self.b(op,job).json["ok"])
+        self.assertEqual(self.audit33()["sent"],2)
+        data=self.get()["assurance"]["reports"][0]
+        self.assertEqual((data["total"],data["notices"]),(2,1))
+        self.rows[1]["qty"]="44"
+        self.assertEqual(self.audit33()["mismatch"],1)
+        self.rows.pop()
+        self.assertEqual(self.audit33()["waiting"],1)  # concurrent ERP snapshot grace
+        self.move24(90)
+        self.assertEqual(self.audit33()["mismatch"],1)
+        self.run_scan()
+        self.assertEqual(self.get()["center"]["openCount"],1)
+        self.assertEqual(sum(x["data"]["kind"]=="进货" for x in self.get()["jobs"]),1)
+
+    def test33_first_boot_keeps_early_receipt_when_supplier_is_rebound(self):
+        self.schedule24("2026-12-22 12:30")
+        self.setup_pilot()
+        self.poll33()
+        self.rows=self.rows[:1]
+        self.run_scan()
+        job=self.poll33()["job"]
+        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,job).json["ok"])
+        self.move24(900)
+        self.assertTrue(self.post("supplier31",base=2,vendor=5,group="新正式厂家群",
+            enabled=True,inherit=True,note="",arrival="").json["ok"])
+        with p.store(self.path+".orders") as db:
+            db.execute("DELETE FROM routes33")
+            p.assurance.bootstrap(db,p.clock())
+        self.assertEqual(self.audit33()["sent"],1)
+        self.assertEqual(self.audit33()["mismatch"],0)
+        self.assertEqual(len(self.get()["jobs"]),1)
+
+    def test33_missing_and_repeated_line_check(self):
+        self.schedule24("2026-12-22 12:30")
+        self.setup_pilot()
+        self.assertEqual(self.audit33()["missing"],0)
+        self.move24(100)
+        self.assertEqual(self.audit33()["missing"],2)
+        self.audit33()
+        self.assertEqual(self.get()["center"]["openCount"],2)
+        self.assertFalse(self.get()["jobs"])
+        self.run_scan()
+        with p.store(self.path+".orders") as db:
+            db.execute("""INSERT INTO jobs(id,data,state,created,updated,until)
+                SELECT 'dup',data,state,created,updated,until FROM jobs LIMIT 1""")
+        self.assertEqual(self.audit33()["duplicate"],1)
+
+    def test33_late_confirm_suppresses_pending_alert_without_replaying(self):
+        self.schedule24("2026-12-22 12:30")
+        self.setup_pilot()
+        self.post("center23",revision=0,sent=False,issue=True,posted=False,style="厂家优先")
+        self.poll33()
+        self.rows=self.rows[:1]
+        self.move24(93)
+        self.assertEqual(self.audit33()["missing"],1)
+        self.poll33()
+        self.run_scan()
+        task=self.poll33()["job"]
+        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,task).json["ok"])
+        self.assertEqual(self.audit33()["sent"],1)
+        with p.store(self.path+".orders") as db:
+            p.assurance.deliver_reports(db,p.clock())
+        self.assertEqual(self.get()["center"]["openCount"],0)
+        self.assertEqual(len(self.get()["jobs"]),1)
+
+    def test33_safe_search_backoff_and_no_repeat(self):
+        self.schedule24("2026-12-22 12:30")
+        self.setup_pilot()
+        self.rows=self.rows[:1]
+        self.poll33()
+        self.run_scan()
+        task=self.poll33()["job"]
+        for seconds in (45,120):
+            self.assertTrue(self.b("unresolved",task).json["deferred"])
+            self.assertEqual(self.b("take",task).status_code,409)
+            self.assertEqual(self.b("missing",task).status_code,409)
+            self.move24(seconds-1)
+            self.assertIsNone(self.poll33()["job"])
+            self.move24(1)
+            self.assertEqual(task,self.poll33()["job"])
+        self.assertTrue(self.b("missing",task).json["ok"])
+        self.assertEqual(self.get()["jobs"][-1]["state"],"lookup_failed")
+        self.assertEqual(self.b("take",task).status_code,409)
+
+    def test33_pending_search_does_not_block_other_jobs(self):
+        self.schedule24("2026-12-22 12:30")
+        self.setup_pilot()
+        self.poll33()
+        self.run_scan()
+        task=self.poll33()["job"]
+        self.assertTrue(self.b("missing",task).json["deferred"])
+        other=self.poll33()["job"]
+        self.assertNotEqual(task["id"],other["id"])
+        self.assertTrue(self.b("multiple",other).json["ok"])
+        self.assertEqual(self.get()["assurance"]["retry"],1)
+        self.move24(45)
+        self.assertTrue(self.b("take",task).json["ok"])
+        self.assertEqual(self.b("unresolved",task).status_code,409)
+        self.assertTrue(self.b("submit",task).json["ok"])
+        self.assertTrue(self.b("uncertain",task).json["ok"])
+        self.move24(200)
+        self.assertIsNone(self.poll33()["job"])
+        self.assertEqual(self.get()["jobs"][-1]["state"],"review")
+
+    def test33_journal_catches_changed_destination_and_duplicate_task_before_entry(self):
+        self.schedule24("2026-12-22 12:30")
+        self.setup_pilot()
+        self.poll33()
+        self.run_scan()
+        task=self.poll33()["job"]
+        with p.store(self.path+".orders") as db:
+            db.execute("UPDATE parallel_run SET job=NULL WHERE job=?",(task["id"],))
+        self.assertFalse(self.b("take",task).json["ok"])
+        self.assertEqual(self.get()["jobs"][-1]["state"],"review")
+
+    def test33_daily_is_once_in_internal_group_and_never_before_install(self):
+        self.schedule24("2026-12-22 08:59")
+        self.setup_pilot()
+        self.rows=[]
+        self.poll33()
+        def tick():
+            with patch.object(p.parallel,"read",return_value=[]):
+                p.assurance.run_once(self.path+".orders",None,p.clock())
+        tick()
+        self.move24(61)
+        tick()
+        self.assertFalse(self.get()["jobs"])
+        self.move24(86400-61)
+        self.poll33()
+        tick()
+        self.assertFalse(self.get()["jobs"])
+        self.move24(60)
+        tick()
+        self.assertFalse(self.get()["jobs"])  # stale desktop heartbeat
+        self.poll33()
+        tick()
+        self.assertEqual(len(self.get()["jobs"]),1)
+        self.assertIsNone(self.poll31()["job"])
+        job=self.poll33()["job"]
+        self.assertEqual((job["room"],job["kind"],job["report33"]["day"]),(4,"进货日报","2026-12-22"))
+        self.assertNotIn("测试",job["text"])
+        for op in ("take","submit","confirmed","confirmed"):
+            self.assertTrue(self.b(op,job).json["ok"])
+        tick()
+        self.assertEqual(self.get()["assurance"]["last"]["state"],"confirmed")
+        self.assertEqual(len(self.get()["jobs"]),1)
+
+    def test33_reports_disabled_and_invalid_counts_blocked(self):
+        self.setup_pilot()
+        self.poll33()
+        self.assertTrue(self.post("center23",revision=0,sent=True,posted=False,issue=True,
+            style="厂家优先",group="北极星通知中心",daily=False).json["ok"])
+        report=dict(day="2026-12-22",sent=2,waiting=0,failed=0,missing=0,mismatch=0,duplicate=0)
+        with p.store(self.path+".orders") as db:
+            p.assurance.queue_report(db,"daily-1","进货日报",report,p.clock())
+            p.assurance.deliver_reports(db,p.clock())
+            self.assertIsNone(db.execute("SELECT * FROM jobs").fetchone())
+            card=dict(room=4,items=[],ref="2201",kind="进货日报",center31=p.center.target(db),report33=report)
+            p.render(card)
+            for bad in [dict(room=2),dict(report33=report|{"sent":-1}),dict(report33=report|{"extra":"text"})]:
+                with self.assertRaises(ValueError):p.render(card|bad)
+
+    def test33_offline_dedup_and_recovery(self):
+        self.schedule24("2026-12-22 12:30")
+        self.setup_pilot()
+        self.poll33()
+        def monitor():
+            with p.store(self.path+".orders") as db:
+                p.put(db,"scan22",dict(ok=True,at=p.clock()))
+                p.assurance.monitor(db,p.clock())
+            return self.get()["assurance"]["alert"]
+        self.move24(91)
+        self.assertEqual(monitor(),"设备离线")
+        monitor()
+        self.assertEqual(self.get()["center"]["openCount"],1)
+        self.poll33("missing")
+        self.assertEqual(monitor(),"")
+        self.move24(95)
+        self.poll33("missing")
+        self.assertIn("企微",monitor())
+        monitor()
+        self.assertEqual(self.get()["center"]["openCount"],1)
+        self.poll33()
+        self.assertEqual(monitor(),"")
+        self.assertEqual(self.get()["center"]["openCount"],0)
+        self.assertFalse(self.get()["jobs"])
+
     def poll31(self):
         return self.b(desk="ready",current=2,cards29=True,supplier30=True,ops31=True).json
 

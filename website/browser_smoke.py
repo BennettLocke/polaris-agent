@@ -249,6 +249,10 @@ def check(browser, width, admin):
         for name in ["群管理","进货对照","手动测试","测试日报","群权限","新建通知"]:
             assert not p.locator(".ops31").get_by_text(name, exact=True).count()
         p.get_by_label("发送状态").select_option("待核对")
+        press("昨天")
+        p.get_by_text("暂无昨日对账").wait_for(timeout=5000)
+        press("今天")
+        p.get_by_text("工位与扫描详情",exact=False).first.click(timeout=4000)
         fits("records")
         press("进货管理")
         press("通用模板")
@@ -270,6 +274,7 @@ def check(browser, width, admin):
         fits("suppliers")
         press("内部通知")
         p.get_by_label("通知模板").select_option("商品优先")
+        p.get_by_label("每天 09:00",exact=False).uncheck()
         press("保存内部通知")
         saved("已保存内部通知")
         fits("center")

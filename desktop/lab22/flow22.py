@@ -65,6 +65,16 @@ class Outbox:
         self.closed = threading.Event()
         threading.Thread(target=self.loop, daemon=True).start()
 
+    def telemetry(self):
+        try:
+            h=json.loads((self.folder/"health.json").read_text("utf-8-sig"))
+        except (OSError,ValueError):h={}
+        def number(key):
+            x=h.get(key,0) if isinstance(h,dict) else 0
+            return x if type(x) is int and 0<=x<10**9 else 0
+        return dict(v="0.33.0",age=number("secondsSinceRead"),pending=number("pending"),
+                    restarts=number("restarts"),uptime=number("uptime"))
+
     def call(self, action, task=None):
         with self.lock:
             data = {"op": action}
@@ -74,7 +84,10 @@ class Outbox:
                     data["cards29"]=True
                     if getattr(self,"supplier30",False):
                         data["supplier30"]=True
-                        if getattr(self,"ops31",False):data["ops31"]=True
+                        if getattr(self,"ops31",False):
+                            data["ops31"]=True
+                            if getattr(self,"ops33",False):
+                                data.update(ops33=True,health33=self.telemetry())
                 try:
                     path=self.folder/"progress.json"
                     if time.time()-path.stat().st_mtime<40:
@@ -107,6 +120,7 @@ class Outbox:
                 if batch and self.call("scan25",batch).get("ok"):
                     self.report.ack(batch)
                 reply = self.call("poll")
+                self.ops33=reply.get("ops33") is True
                 self.ops31=reply.get("ops31") is True
                 self.supplier30=reply.get("supplier30") is True
                 self.cards29=reply.get("cards29") is True

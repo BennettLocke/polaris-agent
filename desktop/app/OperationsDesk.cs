@@ -58,7 +58,13 @@ sealed partial class PurchaseDesk:Form {
     bool busy,modal,closed;
     string error="";
     internal bool Editing{get{return busy||modal;}}
-    internal string Connection{get{return data==null?"登录网站后查看通知记录与设置":(PD.Online(data)?"B 在线":"B 离线")+"    "+(data.Yes("paused")?"队列已暂停":"队列已开启")+"    最近同步 "+PD.Stamp(data.N("now"));}}
+    internal string Connection{get{
+        if(data==null)return "登录网站后查看通知记录与设置";
+        var worker=data.Get("device").Get("health33");
+        var alarm=data.Get("assurance").S("alert");
+        return (PD.Online(data)?"B 在线":"B 离线")+" "+worker.S("v")+"    "+(data.Yes("paused")?"队列已暂停":"队列已开启")+
+            (alarm!=""?"    "+alarm:"    最近同步 "+PD.Stamp(data.N("now")));
+    }}
     internal int PageCount{get{return tabs.TabCount;}}
     internal bool SafeExample{get{return api==null&&data==null&&!Editing;}}
     internal void DisposeDesk(){closed=true;timer.Dispose();api=null;data=null;Dispose();}
@@ -94,7 +100,7 @@ sealed partial class PurchaseDesk:Form {
         Controls.Add(tabs);
         var r=Tab("通知记录");
         stats=L(r,"",17,6,890,32,10,true);
-        L(r,"最近 100 条",17,43,122,30,10);
+        B(r,"进货对账与工位状态",17,42,211,ShowAudit);
         L(r,"编号、厂家或群名",303,43,141,30,10);
         Box(r,jobQuery,448,43,293);Box(r,filter,753,43,157);
         filter.Items.AddRange(new[]{"全部","待发送","待核对","已送达","未发送"});filter.SelectedIndex=0;
@@ -317,18 +323,37 @@ sealed partial class PurchaseDesk:Form {
         }
     }
     IEnumerable<Row> DirectoryRows{get{return data.Get("discovery").Rows("groups");}}
+    void ShowAudit(){
+        var a=data.Get("assurance");
+        var h=data.Get("device").Get("health33");
+        using(var f=Dialog("进货对账与工位状态",483)){
+            L(f,Connection,22,16,496,48,11,true);
+            L(f,"B 运行 "+h.N("uptime")/60+" 分钟　　执行器重启 "+h.N("restarts")+" 次　　待上传回执 "+h.N("pending")+
+                " 条\r\n进货扫描 "+PD.Stamp(data.Get("parallel").Get("pulse").N("at"))+"　　等待重查群名 "+a.N("retry")+" 条",22,66,496,65,10);
+            int y=141;
+            foreach(var day in a.Rows("reports").Take(2)){
+                L(f,day.S("day")+"　进货对账　　更新于 "+PD.Stamp(day.N("at")),22,y,495,30,10,true);
+                L(f,"应通知 "+day.S("total")+" 行，已送达 "+day.S("sent")+" 行，待发 "+day.S("waiting")+" 行，异常 "+day.S("failed")+
+                    " 行\r\n疑似漏发 "+day.S("missing")+" 行，差异 "+day.S("mismatch")+" 行，重复 "+day.S("duplicate")+" 行",22,y+33,495,56,10);
+                y+=104;
+            }
+            L(f,"每 3 分钟按 ERP 明细核对，合并通知按明细逐行统计。\r\n如有差异，请到异常处理核实。",22,350,495,64,10);
+            Ask(f,"知道了");
+        }
+    }
     void Center(){
         var cfg=data.Get("center");var r=cfg.Get("rules");
-        using(var f=Dialog("设置内部通知",378)){
+        using(var f=Dialog("设置内部通知",418)){
             var options=new[]{"北极星通知中心",cfg.S("group")}.Concat(DirectoryRows.Where(g=>g.S("mode")=="客户群").Select(g=>g.S("name")));
             var group=SelectOne(f,"内部工作群",cfg.S("group"),24,options);
             var sent=Flag(f,"进货通知已发送",r.Yes("sent"),76);
             var posted=Flag(f,"新进货已入库",r.Yes("posted"),116);
             var issue=Flag(f,"异常与待核对提醒",r.Yes("issue"),156);
-            var style=SelectOne(f,"通知模板",r.S("style"),203,new[]{"厂家优先","商品优先"});
-            L(f,"此群也会接收值班跟进提醒，不参与下班回复。",24,248,480,42,10);
+            var daily=Flag(f,"每天 09:00 汇总前一天的进货对账",data.Get("assurance").Yes("daily"),196);
+            var style=SelectOne(f,"通知模板",r.S("style"),243,new[]{"厂家优先","商品优先"});
+            L(f,"此群也会接收值班跟进提醒，不参与下班回复。",24,288,480,42,10);
             if(Ask(f)!=DialogResult.OK)return;
-            Save(new{op="center23",revision=r.N("revision"),group=group.Text,sent=sent.Checked,posted=posted.Checked,issue=issue.Checked,style=style.Text},
+            Save(new{op="center23",revision=r.N("revision"),group=group.Text,sent=sent.Checked,posted=posted.Checked,issue=issue.Checked,daily=daily.Checked,style=style.Text},
                 group.Text==cfg.S("group")?null:"请确认「"+group.Text+"」是内部工作群，允许接收厂家、商品及客户跟进信息。原内部群将停止接收。");
         }
     }
@@ -389,7 +414,8 @@ sealed partial class PurchaseDesk:Form {
         var c=data.Get("center");var r=c.Get("rules");var d=data.Get("duty");var cfg=d.Get("config");
         var types=new[]{r.Yes("sent")?"进货通知已发送":"",r.Yes("posted")?"新进货已入库":"",r.Yes("issue")?"异常与待核对提醒":""}.Where(s=>s!="");
         center.Text="接收群　　　"+c.S("group")+"\r\n\r\n通知内容　　"+(types.Any()?String.Join("、",types):"未开启")+
-            "\r\n\r\n通知模板　　"+r.S("style")+"\r\n\r\n内部工作群接收待跟进提醒，不参与下班回复。";
+            "\r\n\r\n通知模板　　"+r.S("style")+"\r\n\r\n进货日报　　"+(data.Get("assurance").Yes("daily")?"每日 09:00 汇总昨日进货":"已关闭")+
+            "\r\n\r\n内部工作群接收待跟进提醒，不参与下班回复。";
         duty.Text=(cfg.Yes("enabled")?"已开启":"已关闭")+"　"+cfg.S("start")+" 至 "+cfg.S("end")+"　·　"+d.N("wait")+" 秒无人接手，先提醒内部群再回复，每群每晚最多一次。\r\n上次扫描　"+PD.Stamp(data.Get("discovery").Get("scan").N("at"));
         open.Text="待处理 "+c.N("openCount")+" 项　·　核实后再标记，操作不会触发补发。";
         Fill(cases,"id",delegate{
@@ -410,7 +436,8 @@ sealed partial class PurchaseDesk:Form {
             var reminder="值班待跟进，"+new string('星',24)+"有新消息，编号2210";
             var issue="进货异常：未找到厂家\n商品：刻度半斤\n说明：请查看异常记录\n编号2251请核对";
             var posted="进货通知已发送\n厂家：示例厂家，送至百鑫\n商品：刻度半斤红色3件\n编号2207原单2206 16:25";
-            foreach(var card in new[]{issue,posted,reminder})
+            string daily="进货日报 2026-12-22\n已送达8行，待发1行，异常0行\n漏发1行，差异0行，重复0行\n编号2247，详见通知中心";
+            foreach(var card in new[]{issue,posted,reminder,daily,daily.Replace("日报","核对提醒")})
                 if(!PurchaseFormat.CenterCard(card,4)||!PurchaseFormat.CenterCard(card,18)||
                     PurchaseFormat.CenterCard(card,2)||PurchaseFormat.ForRoom(card,5))return 44;
             if(PurchaseFormat.CenterCard(text,4))return 45;

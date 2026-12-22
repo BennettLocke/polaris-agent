@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Reflection;
@@ -8,7 +9,11 @@ using System.Reflection;
 sealed class Service28 : IDisposable {
     internal string Status {get;private set;}
     internal string Detail {get;private set;}
+    internal string Alarm {get;private set;}
     internal bool Running {get;private set;}
+    internal static bool StaleRecovery(long stale,bool uncertain,int failures){
+        return stale>=100 && Retry(failures+1,uncertain);
+    }
     internal bool Stopping {get;private set;}
     internal bool Available {get{
 #if QA28 && !PREVIEW
@@ -101,7 +106,7 @@ sealed class Service28 : IDisposable {
     }
     internal static string Pending {get{return Path.Combine(Host.Root,"delivery.pending");}}
     void Launch(){
-        last="";
+        last="";wireStale=badAt=-1;restartLink=false;symptom=Alarm="";
         Status="启动中";Detail="正在核对企微窗口，F10 可紧急停止。";
         worker=Lab.Launch(System.Windows.Forms.Application.ExecutablePath,"integration "+Lab.ProcessId+" "+Lab.Tick());
         age.Restart();
@@ -121,6 +126,7 @@ sealed class Service28 : IDisposable {
         }finally{owner.Dispose();owner=null;}
     }
     internal void Stop(bool disable){
+        Alarm="";
         if(disable&&File.Exists(enabled))File.Delete(enabled);
         if(!Running)return;
         try{
@@ -156,7 +162,22 @@ sealed class Service28 : IDisposable {
     long logged=-1,good=0,lastReading=0;
     int samples=0,degraded=0,peak=0,misses=0,lastGroup=0;
     string watched="";
-    long lastSwitch;
+    long lastSwitch,wireStale=-1,badAt=-1;
+    string symptom="";
+    bool restartLink;
+    static string Symptom(string issue,string wire){
+        if(wire=="stale")return "通知连接无心跳";
+        if(wire=="offline")return "网站连接中断";
+        switch(issue){
+            case "locked":return "请解锁 B 电脑";
+            case "missing":return "请确认企业微信已登录";
+            case "draft":case "busy":return "请核实输入框中的草稿";
+            case "multiple":return "有多个企业微信窗口";
+            case "title":case "background":case "layout":case "scale":case "restoring":case "minimized":
+                return "请检查企微窗口和登录状态";
+            default:return "";
+        }
+    }
     sealed class Link29 { public long at; public string state; }
     void Monitor(Progress16 p){
         long seconds=live.ElapsedMilliseconds/1000;
@@ -178,6 +199,12 @@ sealed class Service28 : IDisposable {
         bool slow=seconds-good>=75||age.Elapsed.TotalSeconds>40||misses>=2;
         bool fault=slow||wire=="offline"||wire=="stale"||phase=="recover";
         int pending=Directory.GetFiles(Lab.Run,"receipt22-*").Length;
+        string problem=Symptom(issue,wire);
+        if(problem!=symptom){symptom=problem;badAt=seconds;Alarm="";}
+        if(problem!=""&&seconds-badAt>=90){Alarm=problem;Status="需要检查";Detail=problem+"。恢复后将继续处理有效任务。";}
+        if(wire!="stale")wireStale=-1;
+        else if(wireStale<0)wireStale=seconds;
+        restartLink=wireStale>=0 && StaleRecovery(seconds-wireStale,pending!=0||File.Exists(Pending),faults);
         if(logged<0||seconds-logged>=60){
             logged=seconds;samples++;if(fault)degraded++;
             Lab.Log("stability29",new{at=Lab.Now,session,seconds,phase,issue,wire,reads=lastReading,mb,peak,
@@ -198,11 +225,12 @@ sealed class Service28 : IDisposable {
             Status=p.phase=="standby"?"等待企微":"运行中";
             Detail=p.hint;
         }
-        if(worker.HasExited||age.Elapsed.TotalSeconds>55){
+        bool stale=restartLink&&!File.Exists(Pending)&&!Directory.EnumerateFiles(Lab.Run,"receipt22-*").Any();
+        if(worker.HasExited||age.Elapsed.TotalSeconds>55||stale){
             bool stopped=worker.HasExited&&worker.ExitCode==0;
             if(!worker.HasExited){worker.Kill();worker.WaitForExit(2500);}
             if(stopped||!worker.HasExited||!Retry(++faults,File.Exists(Pending))){
-                Stop(true);Detail="执行异常或有未确认发送，已暂停，请核对通知记录。";return;
+                Stop(true);Alarm=Detail="执行异常或有未确认发送，已暂停，请核对通知记录。";return;
             }
             worker.Dispose();worker=null;
             new Slots(Host.Root).Log("恢复执行器 "+faults);Launch();

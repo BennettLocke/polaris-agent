@@ -301,6 +301,15 @@ def discovery_replay(app,base,q,sample):
     assert app.action(f,5,"E")["state"]=="blank"
     assert app.action(base.painted(f,message["text"]),5,"D")["state"]=="ready"
     assert app.action(base.painted(f,message["text"],True),5,"V")["state"]=="received"
+    report=dict(id="6"*32,kind="进货日报",room=4,items=[],ref="2247",center31=message["center31"],
+                report33=dict(day="2026-12-22",sent=8,waiting=1,failed=0,missing=1,mismatch=0,duplicate=0))
+    report["text"]=render(report)
+    q.job=report
+    v=sample(f,5)
+    assert v["source"]==7 and "编号2247" in v["reply"] and v["dest"]==5
+    assert app.action(f,5,"E")["state"]=="blank"
+    assert app.action(base.painted(f,report["text"]),5,"D")["state"]=="ready"
+    assert app.action(base.painted(f,report["text"],True),5,"V")["state"]=="received"
     q.schedule.update(directory={"5":[name,"进货群",5,False,[]]},read=time.monotonic())
     assert not sample(f,5).get("ticket")
     q.job=None

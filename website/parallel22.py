@@ -108,9 +108,16 @@ def resolve(row, bindings, defaults):
     )
 
 
-def read(transaction, *, ids=None, floor=None):
+def read(transaction, *, ids=None, floor=None, period=None):
     args = []
-    if ids is not None:
+    if period is not None:
+        # A second index over the confirmation date catches commits behind the ID cursor.
+        start, end = period
+        check(0 < end-start <= 86400)
+        suffix = (" AND d.confirmed_at>=FROM_UNIXTIME(?) AND d.confirmed_at<FROM_UNIXTIME(?)"
+                  " ORDER BY i.id LIMIT 10001")
+        args = [start, end]
+    elif ids is not None:
         check(1 <= len(ids) <= 40 and all(type(x) is int for x in ids))
         suffix = " AND i.id IN (" + ",".join("?" for _ in ids) + ")"
         args = list(ids)
@@ -124,6 +131,7 @@ def read(transaction, *, ids=None, floor=None):
         rows = q(SQL + suffix, *args).fetchall()
         if not rows:
             return []
+        check(period is None or len(rows)<=10000,"当日明细过多，请人工核实")
         bindings = {
             x["series_key"]: x["supplier_id"]
             for x in q("SELECT series_key,supplier_id FROM supplier_series").fetchall()
@@ -647,6 +655,7 @@ def run(transaction):
             time.sleep(20)
 
     threading.Thread(target=work, name="parallel-purchase", daemon=True).start()
+    p.assurance.start(path, transaction)
 
 
 OPS = {"supplier31","bind30", "proof", "route", "samples", "simulate", "replay", "report", "mark"}

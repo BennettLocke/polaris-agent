@@ -112,14 +112,33 @@ def supplier_card(task):
     return True
 
 
+def report_text(task):
+    """Only dated counts, never a caller-supplied message or a supplier address."""
+    x=task["report33"]
+    check(type(x) is dict and set(x)=={"day","sent","waiting","failed","missing","mismatch","duplicate"})
+    check(type(x["day"]) is str and re.fullmatch(r"20[0-9]{2}-[01][0-9]-[0-3][0-9]",x["day"]))
+    check(type(task["ref"]) is str and re.fullmatch("[0-9]{4}",task["ref"]))
+    check(all(type(n) is int and 0<=n<=99999 for k,n in x.items() if k!="day"))
+    check(task["kind"] in ("进货日报","进货核对提醒") and task["items"]==[])
+    check(not any(k in task for k in ("supplier","receipt","alert","event","duty","more","manual","trial")))
+    rows=[task["kind"]+" "+x["day"],
+          "已送达{sent}行，待发{waiting}行，异常{failed}行".format(**x),
+          "漏发{missing}行，差异{mismatch}行，重复{duplicate}行".format(**x),
+          "编号"+task["ref"]+"，详见通知中心"]
+    check(max(map(len,rows))<=32)
+    return "\n".join(rows)
+
+
 def render(task):
+    check("report33" not in task or "center31" in task)
     if "center31" in task:
         x=task["center31"]
         check(type(x) is dict and set(x)=={"room","group","revision"} and type(x["room"]) is int and type(x["revision"]) is int)
         check((x["room"]==4 and x["group"]==CENTER and x["revision"]==0) or
               (4<x["room"]<=MAX_ROOM and group_name(x["group"]) and x["group"] not in TARGETS and x["revision"]>0))
-        check(task["room"]==4 and task["kind"] in ("值班提醒","内部通知","异常提醒")
+        check(task["room"]==4 and task["kind"] in ("值班提醒","内部通知","异常提醒","进货日报","进货核对提醒")
               and not task.get("trial") and not task.get("manual") and not task.get("alert",{}).get("demo"))
+        if "report33" in task:return report_text(task)
         raw=render({k:v for k,v in task.items() if k!="center31"})
         lead,sep,number=raw.rpartition("测试"+task["ref"])
         check(sep)

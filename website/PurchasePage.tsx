@@ -32,7 +32,10 @@ type Fault={id:string;revision:number;created:number;updated:number;reason:strin
 type Center = {cases:Fault[];openCount:number;faultTypes:string[];group:string; rules: Rules;
   trial:{manual?:string;count?:number;gap?:number;room?:string;ref?:string;until?:number};
   errors:{ref:string;reason:string;created:number}[]};
+type Report33={day:string;at:number;sent:number;waiting:number;failed:number;missing:number;mismatch:number;duplicate:number;total:number;notices:number;excluded:number};
+type Assurance33={daily:boolean;today:string;reports:Report33[];last:{state?:string;updated?:number};retry:number;alert:string;since:number;auditOK:boolean};
 export type Data = {
+  assurance:Assurance33;
   duty:Shift;
   discovery:Directory25;
   center: Center;
@@ -42,7 +45,7 @@ export type Data = {
   base: number;
   paused: boolean;
   now: number;
-  device: { at?: number; version?: string };
+  device: { at?: number; version?: string; health33?:{v?:string;age?:number;pending?:number;restarts?:number;uptime?:number} };
   jobs: Job[];
   today:{total:number;sent:number;waiting:number;review:number;failed:number};
 };
@@ -123,10 +126,12 @@ export default function PurchasePage({visible}:{visible:boolean}){
   };
   const online=!!data?.device.at && data.now-data.device.at<22;
   const desk=data?.duty.desktop;
+  const monitor=data?.assurance,h=data?.device.health33;
   const props=data&&{data,busy,save};
   return <section className="ops31">
     <header className="o-head"><div><h2>通知中心</h2>
       <div className="o-meta"><span className={"o-dot "+(online?"":"down")}/>B {online?"在线":"离线"}
+        {h?.v&&<span>v{h.v}</span>}
         {online&&desk?.status&&<span>{deskStates[desk.status]||"等待复核"}</span>}
         {data&&<span>更新于 {stamp(data.now).split(" ").pop()}</span>}</div></div>
       <div className="o-actions">
@@ -138,6 +143,7 @@ export default function PurchasePage({visible}:{visible:boolean}){
     </header>
     <nav>{tabs.map((name,i)=>{const Icon=icons[i];return <button key={name} disabled={busy} aria-pressed={tab===i} onClick={()=>go(i)}><Icon size={17}/>{name}
       {i===4&&!!data?.center.openCount&&<b className="o-num">{data.center.openCount}</b>}</button>})}</nav>
+    {monitor?.alert&&<div className="o-alert" role="status">{monitor.alert}　从 {short(monitor.since)} 起，请检查{monitor.alert==="设备离线"?" B 的电源、网络和北极星程序。离线期间企微无法发送提醒。":"工位与异常记录。已提交的通知不会重发。"}</div>}
     {data?.paused&&<div className="o-alert">队列已暂停，恢复后才会继续核实群名和处理通知。</div>}
     {fetchError&&<div className="o-alert">{fetchError}</div>}
     {error&&<div role="alert" className="o-alert">{error}<button onClick={()=>warn("")}>知道了</button></div>}
@@ -161,6 +167,7 @@ function Records({data,busy,save}:PanelProps){
   return <>
     <div className="o-stats">{[["今日通知",t.total],["已送达",t.sent],["待发送",t.waiting],["待核对",t.review],["发送异常",t.failed]].map(([name,n])=>
       <div key={name}><span>{name}</span><b>{n}</b></div>)}</div>
+    <Reconciliation data={data}/>
     <article><div className="o-bar"><h3>最近通知 <small>最近 100 条</small></h3><div className="o-actions">
       <label className="o-search"><Search size={16}/><input placeholder="查编号、厂家或群名" value={text} onChange={e=>find(e.target.value)}/></label>
       <select aria-label="发送状态" value={filter} onChange={e=>pick(e.target.value)}>{["全部",...Object.keys(tags)].map(k=><option key={k}>{k}</option>)}</select>
@@ -177,16 +184,38 @@ function Records({data,busy,save}:PanelProps){
       </section></details>)}</article>
   </>
 }
+function Reconciliation({data}:{data:Data}){
+  const a=data.assurance,h=data.device.health33;
+  const [yesterday,choose]=useState(false);
+  if(!a)return null;
+  const r=a.reports.find(x=>yesterday?x.day!==a.today:x.day===a.today);
+  return <article className="o-reconcile">
+    <div className="o-bar"><h3>进货对账 <small>{r?short(r.at)+" 核对":""}</small></h3>
+      <div className="o-actions">{["今天","昨天"].map((t,i)=><button key={t} aria-pressed={yesterday===!!i} className={yesterday===!!i?"primary":""} onClick={()=>choose(!!i)}>{t}</button>)}</div></div>
+    {r?<div className="o-balances">{[["应通知明细",r.total],["已送达",r.sent],["待发送",r.waiting],["未送达或待核对",r.failed],["疑似漏发",r.missing],["数据差异",r.mismatch],["疑似重复",r.duplicate]].map(([k,v],i)=>
+      <span className={i>2&&v?"o-red":""} key={k}>{k} <b>{v}</b></span>)}</div>:<p>{yesterday?"暂无昨日对账":"等待首次 ERP 核对"}</p>}
+    <small>{r&&r.day+"　"+r.notices+" 条进货通知，"+r.excluded+" 行不在自动通知范围。"}约每 3 分钟按 ERP 入库明细核对，合并通知按明细逐行计数。差异请到异常处理查看。</small>
+    <details><summary>工位与扫描详情　{a.retry>0?a.retry+" 条等待重新定位":""}</summary>
+      <div className="o-balances"><span>B 心跳　{when25(data.device.at)}</span><span>进货扫描　{when25(data.parallel.pulse.at)} {data.parallel.pulse.ok?"正常":"待检查"}</span>
+      <span>对账　{a.auditOK?"正常":"等待核对"}</span>
+      {h?.v&&<><span>连续运行 {Math.floor((h.uptime||0)/60)} 分钟</span><span>待上传回执 {h.pending}</span><span>执行器重启 {h.restarts} 次</span></>}</div>
+      <small>仅在尚未输入时重新搜索进货群。发送结果不明时暂停该条，等待人工核实。</small>
+    </details>
+  </article>
+}
+
 function Internal({data,busy,save}:PanelProps){
   const r=data.center.rules;
-  const [f,set]=useState({...r,group:data.center.group});
-  useEffect(()=>set({...r,group:data.center.group}),[r.revision,data.center.group]);
+  const [f,set]=useState({...r,group:data.center.group,daily:data.assurance?.daily??true});
+  useEffect(()=>set({...r,group:data.center.group,daily:data.assurance?.daily??true}),[r.revision,data.center.group,data.assurance?.daily]);
   const options=Array.from(new Set(["北极星通知中心",data.center.group,...data.discovery.groups.filter(x=>x.mode==="客户群").map(x=>x.name)]));
   const a="厂家：示例厂家，送至百鑫",b="商品：刻度半斤红色3件";
   return <article><h3>内部通知</h3><div className="o-pair"><div className="o-stack">
     <label>接收群<select value={f.group} onChange={e=>set({...f,group:e.target.value})}>{options.map(n=><option key={n}>{n}</option>)}</select></label>
     <small>仅选择已核实的内部工作群。该群也将接收值班提醒，不参与下班回复。</small>
     {(["sent","posted","issue"] as const).map((k,i)=><label className="o-check" key={k}><input type="checkbox" checked={f[k]} onChange={e=>set({...f,[k]:e.target.checked})}/>{["进货通知已发送","新进货已入库","异常与待核对提醒"][i]}</label>)}
+    <label className="o-check"><input type="checkbox" checked={f.daily} onChange={e=>set({...f,daily:e.target.checked})}/>每天 09:00 汇总前一天的进货对账</label>
+    <small>按北京时间统计，日报只发到内部群。{data.assurance?.last?.state?"最近一次　"+when25(data.assurance.last.updated)+"　"+label(data.assurance.last.state):""}</small>
     <label>通知模板<select value={f.style} onChange={e=>set({...f,style:e.target.value})}><option>厂家优先</option><option>商品优先</option></select></label>
     <button disabled={busy} className="primary" onClick={()=>save({op:"center23",...f},"已保存内部通知",f.group===data.center.group?undefined:"请确认「"+f.group+"」是内部工作群。保存后该群会收到厂家、商品和客户跟进信息，原内部群将停止接收。")}>保存内部通知</button>
   </div><div><h4>消息预览</h4><pre>{["进货通知已发送",...(f.style==="厂家优先"?[a,b]:[b,a]),"编号2207原单2206 16:25"].join("\n")}</pre>

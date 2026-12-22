@@ -314,12 +314,17 @@ sealed partial class Console28 : Form {
         }
         PaintState();pulse.Start();Host.Ready(run);
     }
+    string lastAlarm="";
     void Tick(object sender,EventArgs e){
         if(opener.WaitOne(0))BringBack();
 #if !PREVIEW && !QA28
         if(service.Available)StationTick();
 #endif
         service.Pulse();PaintState();
+        var warning=service.Alarm;
+        if(!String.IsNullOrEmpty(warning)&&lastAlarm!=warning&&tray!=null)
+            tray.ShowBalloonTip(10000,"北极星 · 工位提醒",warning,ToolTipIcon.Warning);
+        lastAlarm=warning;
         if(!service.Running&&hotkey){UnregisterHotKey(Handle,10);hotkey=false;}
     }
     protected override void Dispose(bool disposing){
