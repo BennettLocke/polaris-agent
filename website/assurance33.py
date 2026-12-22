@@ -6,7 +6,7 @@ import threading
 import time
 
 import purchase as p
-from contract22 import ROOMS, check, render
+from contract22 import ROOMS, check, matches_stored
 
 DAY = 86400
 GRACE = 90
@@ -135,7 +135,7 @@ def matches(row,detail,t,rule):
         else:
             dest=ROOMS[t["room"]-1] if 1<=t["room"]<=3 and "supplier" not in t else None
         return (t["vendor"]==row["vendor"] and actual==expected and dest==rule["group"]
-                and render(t)==t["text"])
+                and matches_stored(t))
     except (ValueError,KeyError,IndexError,TypeError):
         return False
 
@@ -260,7 +260,7 @@ def telemetries(b):
         return {}
     h=b["health33"]
     check(type(h) is dict and set(h)=={"v","age","pending","restarts","uptime"})
-    check(h["v"] in ("0.33.0","0.35.0","0.35.1") and all(type(v) is int and 0<=v<10**9 for k,v in h.items() if k!="v"))
+    check(h["v"] in ("0.33.0","0.35.0","0.35.1","0.35.2") and all(type(v) is int and 0<=v<10**9 for k,v in h.items() if k!="v"))
     return h
 
 

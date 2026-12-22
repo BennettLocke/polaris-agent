@@ -63,7 +63,7 @@ function Editor({id,close,data:d,save,busy}:Props&{id:number;close:()=>void}){
       <label className="o-check"><input type="checkbox" checked={inherit} onChange={e=>useGeneral(e.target.checked)}/>沿用通用模板</label>
     </>}
     {!inherit&&<div className="o-pair"><label>进货备注<input maxLength={8} value={note} placeholder="可留空" onChange={e=>remarks(e.target.value)}/></label><label>到货时间<input maxLength={8} value={arrival} placeholder="可留空" onChange={e=>arrive(e.target.value)}/></label></div>}
-    <div><h4>消息预览</h4><pre>{"商品：刻度半斤\n颜色：红色\n进货：3件\n备注："+["送至百鑫",recipe.note,recipe.arrival].filter(Boolean).join("，")+(!replacing&&r&&!r.formal?"（测试2201，请勿备货）":"（单号2201）")}</pre>
+    <div><h4>消息预览</h4><pre>{"商品：刻度半斤\n颜色：红色\n进货：3件\n备注："+["送至百鑫",recipe.note,recipe.arrival].filter(Boolean).join("，")+(!replacing&&r&&!r.formal?"（测试2201，请勿备货）":"")}</pre>
     <small>示例中的商品、颜色、数量和送达仓库将从进货单读取。</small></div>
     {problem&&<small>{problem}</small>}
     <div className="o-actions">

@@ -16,7 +16,7 @@ import preview
 
 if not Path(__file__).with_name("contract22.py").is_file():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "desktop/lab22"))
-from contract22 import ROOMS, VERSION, SAMPLES, ACTIONS, check, render, line
+from contract22 import ROOMS, VERSION, SAMPLES, ACTIONS, check, render, line, matches_stored
 
 
 import parallel22 as parallel
@@ -511,7 +511,7 @@ def device(db, b, lookup):
             row["until"] > current
             and cfg(db, "revision", 1) == task["config"]
         )
-        check(task["text"] == render(task))
+        check(matches_stored(task))
         if "center31" in task:
             if not cfg(db,"device",{}).get("ops31"):return dict(ok=False,reason="upgrade")
             check(task["center31"]==center.target(db),"内部群已更改")
@@ -660,7 +660,7 @@ def register(app, file, transaction, require):
                 if b["op"]=="observe35":return jsonify(insights.receive(db,b))
                 result=device(db,b,lookup)
                 if b["op"]=="poll":
-                    result.update(duty=duty.state(db,True),cards29=True,supplier30=True,ops31=True,ops33=True,ops351=True)
+                    result.update(duty=duty.state(db,True),cards29=True,supplier30=True,ops31=True,ops33=True,ops351=True,ops352=True)
                     result["duty"]["learning35"]=insights.policy(db,result["duty"]["now"])
                 return jsonify(result)
         except (ValueError, KeyError, TypeError):

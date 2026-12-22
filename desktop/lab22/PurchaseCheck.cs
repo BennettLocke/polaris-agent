@@ -39,10 +39,12 @@ sealed partial class PurchaseDesk {
                 if(PD.CheckPlan(proposal,desk.Rule,7,ids)!=job.S("text")||!PD.Online(live))return 12;
                 string notice="商品：岩味半斤\n颜色：黄色\n进货：1件\n备注：送至百鑫（测试2204，请勿备货）";
                 var pair="商品：茶礼半斤\n颜色：红色、黄色\n进货：红色1件、黄色1件\n备注：送至百鑫（测试2201，请勿备货）";
-                var actual=pair.Replace("（测试2201，请勿备货）","（单号2201）");
+                var actual=pair.Replace("（测试2201，请勿备货）","");
                 if(!PurchaseFormat.ForRoom(actual,5)||PurchaseFormat.ForRoom(actual,2)||
                    PurchaseFormat.ForRoom(actual,4)||PurchaseFormat.ForRoom(pair,5)||
-                   PurchaseFormat.ForRoom(actual+"\n附言",5)||PurchaseFormat.ForRoom(actual.Replace("单号",""),5))return 51;
+                   PurchaseFormat.ForRoom(actual+"\n附言",5)||PurchaseFormat.ForRoom(actual+"（单号2201）",5)||
+                   !PurchaseFormat.ForRoom("商品：刻度半斤\n颜色：红色\n进货：3件\n备注：送至百鑫",5)||
+                   PurchaseFormat.ForRoom("商品：刻度半斤\n颜色：红色\n进货：3件\n备注：送至百鑫（单号2201）",5))return 51;
                 if(!PurchaseFormat.Valid(pair)||PurchaseFormat.Internal(pair)||PurchaseFormat.Valid(pair.Replace("黄色1件","蓝色1件"))||
                     PurchaseFormat.Valid(pair.Replace("、黄色1件",""))||PurchaseFormat.Valid(pair.Replace("请勿备货","请备货"))||
                     !PurchaseFormat.Internal("进货通知已发送\n厂家：鑫创艺，送至百鑫\n商品：茶礼半斤红色1件、黄色1件\n测试2202原单2201 20:04"))return 41;

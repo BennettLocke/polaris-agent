@@ -115,6 +115,12 @@ def exact_lines(reader, px, box, text, *, draft=False, diag=None):
     return True
 
 
+def outgoing_mask(px, chat):
+    # Keep only a binary bubble mask, never the previous frame or its messages.
+    b,g,r=chat.crop(px).astype(np.int16).transpose(2,0,1)
+    return (b>=243)&(b-r>=32)&(g>=206)&(g-r>=13)
+
+
 def card_echo(reader, px, geo, text, diag=None):
     """Last outgoing notice only. The generic timeline can discard isolated cards."""
     import cv2
@@ -130,7 +136,7 @@ def card_echo(reader, px, geo, text, diag=None):
     if not bubbles:return False
     end,x,y,right,area=max(bubbles)
     if diag is not None:diag["bounds"]=[x,y,right-x,end-y,chat.height-end]
-    if not (84<=end-y<=135 and 116<=right-x<=580 and x>54 and y>=2 and end<=chat.height-2
+    if not (84<=end-y<=135 and 96<=right-x<=580 and x>54 and y>=2 and end<=chat.height-2
             and area>.49*(end-y)*(right-x)):return False
     box=Box(chat.left+x,chat.top+y,chat.left+right,chat.top+end)
     red=(r[:,x-53:x]-b[:,x-53:x]>55)&(r[:,x-53:x]>188)
@@ -275,7 +281,7 @@ class ReplyRooms(Live):
         v["reply"] = text
         return v
 
-    def action(self, frame, g, op):
+    def action(self, frame, g, op, *, require_change=False):
         offer = self.offer
         if not offer or offer[0] != g or time.monotonic() - offer[3] > 25:
             return {"state": "expired"}
@@ -303,9 +309,19 @@ class ReplyRooms(Live):
             button = draft_button(self.ocr, px, geo, entry, text)
             if not button:
                 return {"state": "draft"}
+            if require_change:
+                self.before_notice = (offer[1], outgoing_mask(px, geo.chat))
             x, y = button.center
             return dict(common, state="ready", x=int(x), y=int(y), guard=frame.physical(button))
         if op == "V" and state == "empty":
+            # Two distinct ERP orders can now have identical visible bodies. An
+            # unchanged old outgoing bubble alone cannot acknowledge this order.
+            if require_change:
+                ticket, prior = getattr(self, "before_notice", (None, None))
+                current = outgoing_mask(px, geo.chat)
+                if (ticket != offer[1] or prior is None or prior.shape != current.shape
+                        or np.count_nonzero(prior != current) < 100):
+                    return {"state": "missing"}
             rows, away, _, _ = w.read_chat(px, self.ocr, geo.chat)
             if not away and "\n" in text and card_echo(self.ocr,px,geo,text):
                 self.receipts[g]=(text,time.monotonic())

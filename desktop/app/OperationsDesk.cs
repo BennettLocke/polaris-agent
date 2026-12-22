@@ -301,7 +301,7 @@ sealed partial class PurchaseDesk:Form {
                 note.Enabled=arrival.Enabled=!use;
                 string extra=String.Join("",new[]{use?general.S("note"):note.Text.Trim(),use?general.S("arrival"):arrival.Text.Trim()}
                     .Where(x=>x!="").Select(x=>"，"+x));
-                example.Text="商品：刻度半斤\r\n颜色：红色\r\n进货：3件\r\n备注：送至百鑫"+extra+(old?"（测试2201，请勿备货）":"（单号2201）");
+                example.Text="商品：刻度半斤\r\n颜色：红色\r\n进货：3件\r\n备注：送至百鑫"+extra+(old?"（测试2201，请勿备货）":"");
                 tip.Text=vendor==0?"保存后将更新沿用通用模板的厂家。":old?"原绑定继续带试发标记。改填正式群名后，旧绑定将停止。":
                     "仅处理群聊核实并启用后的开单补货与单独进货。进货群不参与下班回复。";
             };

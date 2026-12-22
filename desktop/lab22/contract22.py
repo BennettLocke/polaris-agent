@@ -186,6 +186,22 @@ def render(task):
     return msg
 
 
+def matches_stored(task):
+    """Reconcile archived cards and in-flight jobs against their own internal reference."""
+    body = render(task)
+    return task["text"] == body or (
+        supplier_card(task) and task["text"] == body + "（单号" + task["ref"] + "）"
+    )
+
+
+def from_queue(task):
+    # During a rolling upgrade, never paste a legacy reference into WeCom.
+    if "supplier" in task:
+        check(matches_stored(task))
+        task = dict(task, text=render(task))
+    return validate(task)
+
+
 def validate(task):
     check(type(task) == dict and re.fullmatch("[a-f0-9]{32}", task["id"]))
     check(task["text"] == render(task))
@@ -277,7 +293,7 @@ def notification(task):
         check("{" + name + "}" not in fmt or values[name], "请先填写" + name)
     body = TOKEN.sub(lambda m: values[m.group(1)], fmt)
     if "\n" in fmt:
-        suffix = ("（单号" + task["ref"] + "）") if supplier_card(task) else "（测试" + task["ref"] + "，请勿备货）"
+        suffix = "" if supplier_card(task) else "（测试" + task["ref"] + "，请勿备货）"
         msg = body + suffix
         check(max(map(len, msg.split("\n"))) <= 32, "单行超过32字，请缩短备注或转人工")
         return msg

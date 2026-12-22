@@ -15,7 +15,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "desktop/lab19"))
 from policy_source import policy
 
-VERSION = "0.35.1"
+VERSION = "0.35.2"
 SOURCES = [
     "lab19/flow19", "lab19/scenario19", "lab18/flow18", "lab18/scenario18",
     "sendtest/inspect02", "lab17/reader17", "lab21/knowledge21", "lab21/flow21",

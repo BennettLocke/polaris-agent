@@ -355,7 +355,7 @@ function Learning({data,saved,busy,save}:PanelProps&{saved:Learning35}){
   const stats=saved.groups;
   return <article className="o-learn35">
     <div className="o-bar"><h3>白天观察 <small>{c.end} – {c.start} · 仅记录</small></h3>
-      <span className={"o-tag "+(saved.active?"on":"")}>{!saved.enabled?"已关闭":!saved.active?"时段外或已暂停":["0.35.0","0.35.1"].includes(data.device.health33?.v||"")&&data.now-(data.device.at||0)<22?"观察已开启":"等待 B 连接"}</span></div>
+      <span className={"o-tag "+(saved.active?"on":"")}>{!saved.enabled?"已关闭":!saved.active?"时段外或已暂停":["0.35.0","0.35.1","0.35.2"].includes(data.device.health33?.v||"")&&data.now-(data.device.at||0)<22?"观察已开启":"等待 B 连接"}</span></div>
     <p>只记录已确认客户群的新文字。管理员可查看 7 天，时间为 B 观察时间。候选问答按发言顺序关联，需人工核实。不会自动回复或写入知识库。</p>
     <div className="o-bar"><small>全局名单 {saved.staff.length} 人 · 本机右侧发言按人工识别</small>
       <button onClick={()=>change(!edit)}>{edit?"收起设置":"设置全局名单"}</button></div>

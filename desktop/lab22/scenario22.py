@@ -219,6 +219,18 @@ def discovery_replay(app,base,q,sample):
         gate,out=app.sample(test_frame(),5)
         assert gate["state"]=="pending" and not app.commit(out).get("ticket")
         assert fnd.direct_count==1
+        # The only permitted exit from an unknown chat is a visible,
+        # unique notification center. Never touch a draft or a partial name.
+        assert not sc.idle_center(f,geo,app.ocr)
+        row(265,sc.TARGETS[3])
+        d.rectangle((106,268,125,288),fill="#f0f3f8")
+        f.pixels=np.asarray(im)[:,:,::-1].copy()
+        recovery=sc.idle_center(f,geo,app.ocr)
+        assert recovery and recovery["dest"]==4 and recovery["state"]=="return_center",recovery
+        assert not sc.unread_row(f,geo,app.ocr,name,return_center=True)
+        paint(d,342,700,"草稿")
+        f.pixels=np.asarray(im)[:,:,::-1].copy()
+        assert not sc.idle_center(f,geo,app.ocr)
         row(198,name)
         assert not sc.unread_row(f,geo,app.ocr,name)
         assert not sc.unread_row(f,geo,app.ocr,name+"2")
@@ -356,7 +368,7 @@ def discovery_replay(app,base,q,sample):
              warehouse="百鑫",vendor="青竹包装",pack=20,template=DEFAULT_TEMPLATE,note="",arrival=""))
     job["text"]=render(job)
     q.job=job
-    assert "测试" not in job["text"]
+    assert job["text"] == "商品：岩味半斤\n颜色：黄色\n进货：1件\n备注：送至百鑫"
     v=sample(f,5)
     assert v["source"]==5 and v["reply"]==job["text"] and not signals
     assert app.action(f,5,"E")["state"]=="blank"
@@ -368,7 +380,19 @@ def discovery_replay(app,base,q,sample):
     sample(f,5)
     assert app.action(f,5,"E")["state"]=="blank"
     assert app.action(draft,5,"D")["state"]=="ready"
-    assert app.action(base.painted(f,job["text"],True),5,"V")["state"]=="received"
+    delivered=base.painted(f,job["text"],True)
+    assert app.action(delivered,5,"V")["state"]=="received"
+    # A second ticket with identical contents must not claim the previous bubble.
+    again=dict(job,id="b"*32,ref="2267")
+    assert render(again)==job["text"]
+    q.job=again
+    assert sample(delivered,5)["ticket"]==again["id"]
+    assert app.action(delivered,5,"E")["state"]=="blank"
+    assert app.action(base.painted(delivered,job["text"]),5,"D")["state"]=="ready"
+    before=q.count
+    assert app.action(delivered,5,"V")["state"]=="missing" and q.count==before
+    app.offer=None
+    app.stage=""
     q.schedule.update(directory={"5":[name,"内部群",4,False,[]]},read=time.monotonic())
     message=dict(id="7"*32,kind="内部通知",room=4,items=[],ref="2207",center31=dict(room=5,group=name,revision=4),
          event=dict(type="sent",vendor="鑫创艺",title="刻度半斤",color="红色",amount="3件",

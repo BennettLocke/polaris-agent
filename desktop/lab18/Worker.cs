@@ -213,10 +213,34 @@ sealed partial class Observer : StationDesktop {
         using(var frame=bound.Paint(3)){
             Require(frame!=null,"screen");
             var gate=await Call('R',expected,0,frame);
+#if LAB22
+            if(gate.state=="return_center"){
+                CheckObserver();CheckNow();
+                var zone=BoundsOf(gate.guard);
+                var point=new Point(gate.x,gate.y);
+                var field=BoundsOf(gate.entry);
+                var header=BoundsOf(gate.title);
+                var pane=BoundsOf(gate.chat);
+                Require(expected==0&&gate.dest==4&&zone.Left==100&&zone.Top>=66&&
+                    zone.Right<pane.Left&&zone.Height>=26&&zone.Height<=40&&
+                    zone.Contains(point)&&point.X==150,"center-row");
+                using(var fresh=bound.Paint(3)){
+                    Require(fresh!=null&&Pixels(frame,zone).SequenceEqual(Pixels(fresh,zone))&&
+                        Pixels(frame,header).SequenceEqual(Pixels(fresh,header))&&
+                        SameEntry(Pixels(frame,field),Pixels(fresh,field),field.Width),"center-changed");
+                }
+                CheckNow();
+                if(Hit(point,0,pane.Left)){
+                    expected=4;totals.switches++;preview="";
+                    Update("switch","核对通知中心，恢复巡群");
+                }
+                return null;
+            }
+#endif
             if(gate.state!="pending"){
                 if(gate.state=="title")expected=0;
                 preview="";
-                Update("standby",gate.state=="busy"?"保留草稿，等待空输入框":"等待稳定的测试群底部",gate.state);
+                Update("standby",gate.state=="busy"?"保留草稿，等待空输入框":gate.state=="title"?"当前会话未确认，请切回通知中心或已确认群":"等待聊天画面稳定",gate.state);
                 return null;
             }
             Require(gate.group>=1&&gate.group<=LastRoom&&(expected==0||expected==gate.group),"group");
@@ -237,7 +261,7 @@ sealed partial class Observer : StationDesktop {
             return v;
         }
     }
-    bool Hit(Point local,int delta){
+    bool Hit(Point local,int delta,int listRight=0){
         if(!Quiet()||!Front())return false;
         var pt=local;
         if(!ClientToScreen(bound.Handle,ref pt))return false;
@@ -250,7 +274,7 @@ sealed partial class Observer : StationDesktop {
             return SendMessageTimeout(hwnd,0x020A,new IntPtr(delta<<16),new IntPtr((pt.Y<<16)|(pt.X&65535)),
                 0x22,450,out result)!=IntPtr.Zero;
         }
-        if(local.X>=chat.Left-3||local.Y<70||local.X<110||!ScreenToClient(hwnd,ref pt)||pt.X<0||pt.Y<0)return false;
+        if(local.X>=(listRight>0?listRight:chat.Left)-3||local.Y<70||local.X<110||!ScreenToClient(hwnd,ref pt)||pt.X<0||pt.Y<0)return false;
         var pos=new IntPtr((pt.Y<<16)|(pt.X&65535));
         var down=SendMessageTimeout(hwnd,0x201,new IntPtr(1),pos,0x22,400,out result);
         var up=SendMessageTimeout(hwnd,0x202,IntPtr.Zero,pos,0x22,400,out result);

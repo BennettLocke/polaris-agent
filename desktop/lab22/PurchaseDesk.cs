@@ -161,7 +161,7 @@ sealed partial class PurchaseDesk:Form {
         bindSupplier=B(suppliers,"保存并自动启用",520,159,194,()=>Run(()=>SupplierChange(false)),true);
         unbindSupplier=B(suppliers,"解除绑定",725,159,166,()=>Run(()=>SupplierChange(true)));
         supplierName.TextChanged+=delegate{if(!binding){supplierDirty=true;Gates();}};
-        L(suppliers,"B 搜索确认后，开单补货和单独进货自动发送，确认前的进货请人工处理。\r\n按商品、颜色、进货、备注四行发送，附单号，无测试字样。进货群不参与下班回复。\r\n如长时间等待，请核对群名、B 是否已入群和队列状态。解除绑定后恢复客户群规则。",20,229,880,129,10);
+        L(suppliers,"B 搜索确认后，开单补货和单独进货自动发送，确认前的进货请人工处理。\r\n按商品、颜色、进货、备注四行发送，不附编号或测试字样。进货群不参与下班回复。\r\n如长时间等待，请核对群名、B 是否已入群和队列状态。解除绑定后恢复客户群规则。",20,229,880,129,10);
         tip=L(this,"",22,626,IsB?772:934,34,9.5f);
 #if !UNIFIED
         if(IsB)B(this,"启动 B 进货",815,625,139,OpenWorker);
@@ -368,7 +368,7 @@ sealed partial class PurchaseDesk:Form {
         FillRecipe(inherit.Checked?cfg.Get("default"):rule);
         route.Text=rule==null?"尚未绑定，请进入群与模板":groups.Text+"    /    "+mode.Text;
         PaintSupplier();
-        proof.Text=rule.Yes("formal")?"已设置正式进货群。采用标准四行模板，备注附单号。改绑或停用请到「正式绑定」。":online?"先预览模板，再保存修改。示例使用刻度半斤红色 3 件。":"商品：刻度半斤\r\n颜色：红色\r\n进货：3件\r\n备注：送至百鑫";
+        proof.Text=rule.Yes("formal")?"已设置正式进货群。采用标准四行模板。改绑或停用请到「正式绑定」。":online?"先预览模板，再保存修改。示例使用刻度半斤红色 3 件。":"商品：刻度半斤\r\n颜色：红色\r\n进货：3件\r\n备注：送至百鑫";
         dirty=proven=false;
     }
     void PaintStatus(){

@@ -4,7 +4,7 @@ import sys, os, threading, json, time, subprocess
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path.cwd())]
-from contract22 import VERSION, validate
+from contract22 import VERSION, validate, from_queue
 from cloud21 import Sync
 
 
@@ -62,8 +62,6 @@ class Outbox:
         self.lock = threading.Lock()
         self.next = None
         self.schedule={}
-        from scanner25 import Reporter
-        self.report=Reporter()
         self.closed = threading.Event()
         self.learner=None
         self.upload=None
@@ -74,8 +72,12 @@ class Outbox:
                 creationflags=subprocess.CREATE_NO_WINDOW|subprocess.BELOW_NORMAL_PRIORITY_CLASS)
             self.upload=Upload(self,helper)
             self.learner=Learner(self.upload.put)
-        except (ImportError,OSError,RuntimeError):
-            pass
+        except (ImportError,OSError,RuntimeError) as exc:
+            self.start_error=type(exc).__name__
+        # scanner25 imports watch, permanently sealing the OCR process offline.
+        # Both fixed relay processes must exist before that import.
+        from scanner25 import Reporter
+        self.report=Reporter()
         threading.Thread(target=self.loop, daemon=True).start()
 
     def telemetry(self):
@@ -85,12 +87,12 @@ class Outbox:
         def number(key):
             x=h.get(key,0) if isinstance(h,dict) else 0
             return x if type(x) is int and 0<=x<10**9 else 0
-        return dict(v="0.35.1" if getattr(self,"ops351",False) else "0.35.0",age=number("secondsSinceRead"),pending=number("pending"),
+        return dict(v="0.35.2" if getattr(self,"ops352",False) else "0.35.1" if getattr(self,"ops351",False) else "0.35.0",age=number("secondsSinceRead"),pending=number("pending"),
                     restarts=number("restarts"),uptime=number("uptime"))
 
     def learning_state(self):
         u=self.upload
-        if not u:return {"status":"unavailable"}
+        if not u:return {"status":"unavailable","cause":getattr(self,"start_error","unknown")}
         return dict(status="stopped" if u.proc.poll() is not None else u.last_error or "ready",
                     pending=u.items.qsize(),accepted=u.accepted,dropped=u.dropped,errors=u.errors,
                     groups=len(self.learner.seen) if self.learner else 0)
@@ -142,6 +144,7 @@ class Outbox:
                 if batch and self.call("scan25",batch).get("ok"):
                     self.report.ack(batch)
                 reply = self.call("poll")
+                self.ops352=reply.get("ops352") is True
                 self.ops351=reply.get("ops351") is True
                 self.ops33=reply.get("ops33") is True
                 self.ops31=reply.get("ops31") is True
@@ -149,7 +152,7 @@ class Outbox:
                 self.cards29=reply.get("cards29") is True
                 self.schedule=dict(reply.get("duty",{}),read=time.monotonic())
                 job = reply.get("job")
-                self.next = (time.monotonic(), validate(job)) if job else None
+                self.next = (time.monotonic(), from_queue(job)) if job else None
                 result = (
                     "waiting"
                     if job
@@ -220,7 +223,7 @@ from flow19 import ReplyRooms
 from flow18 import serve, Registry, adaptive
 from contract22 import TARGETS
 from inspect02 import inspect,single,composer,Box
-from scanner25 import Finder,PROBE,query_for,member_panel,unread_row
+from scanner25 import Finder,PROBE,query_for,member_panel,unread_row,idle_center
 from contract22 import group_name
 
 
@@ -425,6 +428,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                 if name not in TARGETS and group_name(name):
                     g=next((i for i,v in f.catalog.items() if v[0]==name),0)
                     if g:
+                        self.unknown_since=0
                         return f.dynamic(frame,geo,self.ocr,g,expected)
                     if member_panel(frame.pixels,geo,self.ocr):
                         f.report.event(name,"群成员")
@@ -439,6 +443,18 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             except (OSError,TypeError):pass
         if gate.get("group")==4 and gate.get("state")=="pending" and hasattr(self.outbox,"folder") and not self.outbox.current():
             self.check_internal(frame)
+        if (self.finder and geo and mask==15 and not expected and frame.dpi==96
+                and gate.get("state")=="title" and out is None and self.finder.sync().get("monitor")):
+            now=time.monotonic()
+            self.unknown_since=getattr(self,"unknown_since",0) or now
+            if (now-self.unknown_since>=30 and now>=getattr(self,"retry_center",0)
+                    and (self.outbox.current() or self.finder.hints)):
+                self.retry_center=now+120
+                hit=idle_center(frame,geo,self.ocr)
+                if hit:
+                    self.finder.record("return-center")
+                    return hit,None
+        else:self.unknown_since=0
         return gate,out
 
     def check_internal(self,frame):
@@ -650,7 +666,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             f=self.finder
             if not f or not f.sync() or f.catalog.get(x["room"],[])[:4]!=[x["group"],"客户群",x["revision"],True]:
                 return {"state":"revoked"}
-        response = ReplyRooms.action(self, frame, g, op)
+        response = ReplyRooms.action(self, frame, g, op, require_change="supplier" in task)
         if op == "V" and response["state"] == "received":
             self.outbox.received(task)
             self.stage = ""

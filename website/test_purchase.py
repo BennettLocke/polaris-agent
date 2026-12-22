@@ -113,6 +113,8 @@ class Purchases(unittest.TestCase):
         self.assertEqual(current["discovery"]["scan"]["nav"],nav)
         self.assertEqual(current["device"]["health33"]["v"],"0.35.1")
         self.assertEqual(current["jobs"],[])
+        self.assertTrue(self.poll33(v="0.35.2")["ops352"])
+        self.assertEqual(self.get()["device"]["health33"]["v"],"0.35.2")
         for changes in (dict(unknown=3),dict(paused=1),dict(private="name"),
                         dict(detail=[[0,"probe","contact",10]]),dict(detail=[[0,"probe","title",1801]])):
             self.assertEqual(self.b("scan25",scan=self.rScan["scan"]|dict(nav=nav|changes),events=[]).status_code,409)
@@ -895,7 +897,17 @@ class Purchases(unittest.TestCase):
         self.assertEqual(self.b().json["reason"],"upgrade")
         job=self.poll30()["job"]
         self.assertEqual(job["supplier"],dict(group="研发星光群",revision=2))
-        self.assertEqual(job["text"],"商品：刻度半斤\n颜色：红色、黄色\n进货：红色3件、黄色3件\n备注：送至百鑫（单号2201）")
+        from contract22 import from_queue, matches_stored, validate
+        old=dict(job,text=job["text"]+"（单号"+job["ref"]+"）")
+        self.assertTrue(matches_stored(old))
+        self.assertEqual(from_queue(old),job)
+        with self.assertRaises(ValueError):
+            validate(old)
+        wrong=dict(old,ref="9999")
+        self.assertFalse(matches_stored(wrong))
+        with self.assertRaises(ValueError):
+            from_queue(wrong)
+        self.assertEqual(job["text"],"商品：刻度半斤\n颜色：红色、黄色\n进货：红色3件、黄色3件\n备注：送至百鑫")
         self.assertEqual(self.post("bind30",base=3,vendor=5,group="其他群").status_code,400)
         for op in ("take","submit","confirmed","confirmed"):self.assertTrue(self.b(op,job).json["ok"])
         self.move24(31)
@@ -1132,7 +1144,7 @@ class Purchases(unittest.TestCase):
         self.rows.append(dict(self.rows[0],id=13))
         self.run_scan()
         card=self.poll31()["job"]
-        self.assertTrue(card["text"].endswith("送至百鑫，送仓前联系（单号2201）"))
+        self.assertTrue(card["text"].endswith("送至百鑫，送仓前联系"))
         self.assertEqual(self.get()["today"]["waiting"],1)
         self.assertEqual(post(5,False).status_code,400)
 

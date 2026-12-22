@@ -127,7 +127,8 @@ def clipped_hint(px,box,ocr,labels):
     hits=[g for g,n in labels.items() if n.startswith(prefix) and len(n)>len(prefix)]
     return hits[0] if len(hits)==1 else 0
 
-def unread_row(frame,geo,ocr,target):
+def unread_row(frame,geo,ocr,target,*,return_center=False):
+    if return_center and target!=TARGETS[3]:return None
     # Never click a cached coordinate. Read the entire label and badge on this
     # frame, exclude selected/partial rows and require an unambiguous match.
     px=frame.pixels
@@ -135,17 +136,39 @@ def unread_row(frame,geo,ocr,target):
     def check(name,badge,box,top,pitch):
         if name!=target:return
         hits.append(None)
-        if not badge or top<geo.listing.top or top+pitch>geo.listing.bottom:return
+        if (not badge and not return_center) or top<geo.listing.top or top+pitch>geo.listing.bottom:return
         side=box.crop(px).astype(np.int16)
         if (side[:,:,0]-side[:,:,2]>80).mean()>.35:return
         if read_label(px,box,ocr,strict=True)[0]!=target:return
-        mark=red(px[top+2:top+24,geo.listing.left+42:geo.listing.left+70])
-        yy,xx=np.where(mark)
-        if not (16<=len(xx)<=420 and 4<=np.ptp(xx)<=26 and 4<=np.ptp(yy)<=20):return
+        if not return_center:
+            mark=red(px[top+2:top+24,geo.listing.left+42:geo.listing.left+70])
+            yy,xx=np.where(mark)
+            if not (16<=len(xx)<=420 and 4<=np.ptp(xx)<=26 and 4<=np.ptp(yy)<=20):return
         guard=Box(geo.listing.left+40,top+2,box.right,box.bottom)
         hits[-1]=dict(state="sidebar",guard=frame.physical(guard),x=box.left+20,y=top+22)
     list_rows(px,geo,ocr,{},on_row=check)
     return hits[0] if len(hits)==1 else None
+
+def idle_center(frame,geo,ocr):
+    # Unrecognized foreground chat. Check only the empty field's pixels,
+    # never read a draft or the conversation. No typing, searching or scrolling.
+    from inspect02 import search_box
+    px=frame.pixels
+    if frame.dpi!=96:return None
+    query=search_box(px,geo)
+    if not query or not single(ocr,px,query,"搜索",.90):return None
+    b=geo.chat
+    entry=Box(b.left+19,b.bottom+36,b.right-20,len(px)-49)
+    if entry.width<340 or entry.bottom-entry.top<36:return None
+    body=entry.crop(px)
+    if not body.size or (body.min(2)>248).mean()<.94:return None
+    yy,xx=np.where(body.min(2)<235)
+    if len(xx) and (max(xx)>=21 or np.ptp(xx)>2 or max(yy)>=37):return None
+    hit=unread_row(frame,geo,ocr,TARGETS[3],return_center=True)
+    if hit:
+        hit.update(state="return_center",dest=4,title=frame.physical(geo.title),
+                   chat=frame.physical(b),entry=frame.physical(entry))
+    return hit
 
 def member_panel(px,geo,ocr):
     x=geo.chat.right+3

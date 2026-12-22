@@ -259,7 +259,11 @@ def check(browser, width, admin):
         press("收起统计")
         press("进货管理")
         press("通用模板")
+        sample="商品：刻度半斤\n颜色：红色\n进货：3件\n备注：送至百鑫"
+        preview=p.locator("pre").filter(has_text="商品：刻度半斤")
+        assert preview.inner_text()==sample
         p.get_by_label("进货备注").fill("加急")
+        assert preview.inner_text()==sample+"，加急"
         press("保存设置")
         saved("通用模板已更新")
         press("测试厂家绑定")
