@@ -34,7 +34,7 @@ def external_start(a,selected):
             return int(part[0])
     return None
 
-def read_label(px,box,ocr):
+def read_label(px,box,ocr,strict=False):
     a=box.crop(px)
     if a.size==0:return "",False
     blue,green,r=a.astype(np.int16).transpose(2,0,1)
@@ -50,7 +50,7 @@ def read_label(px,box,ocr):
     if end<10 or end>=a.shape[1]-3:return "",False
     stop=min(box.right,box.left+end+4)
     words=ocr.read(px,Box(box.left,box.top,stop,box.bottom),single_line=True)
-    if len(words)!=1 or words[0].score<.87:return "",external
+    if len(words)!=1 or words[0].score<(.94 if strict else .87):return "",external
     name=words[0].text.strip()
     if not group_name(name) or name in BUILTINS:return "",external
     return name,external
@@ -75,7 +75,7 @@ def stamp_label(px,box,ocr):
     if last.score<.90 or last.box.right<box.right-20:return None
     return last.text
 
-def list_rows(px,geo,ocr,cache,on_badge=None):
+def list_rows(px,geo,ocr,cache,on_badge=None,on_row=None):
     b=geo.listing
     tile=b.crop(px)
     ch=tile.astype(np.int16)
@@ -110,8 +110,42 @@ def list_rows(px,geo,ocr,cache,on_badge=None):
         name,ext,_=cache[key]
         if unread and name and on_badge and top+56<=b.bottom:
             on_badge(name,Box(b.right-75,top+32,b.right-4,top+57))
+        if on_row:on_row(name,unread,box,top,pitch)
         rows.append((name,unread,ext))
     return rows,main
+
+def clipped_hint(px,box,ocr,labels):
+    # A shortened title can prioritize a search, never prove a contact, supply
+    # a message timestamp, or authorize a click, a supplier or a duty reply.
+    words=ocr.read(px,box,single_line=True)
+    if len(words)!=1 or words[0].score<.89:return 0
+    text=words[0].text.strip()
+    if text in BUILTINS:return 0
+    prefix=re.sub(r"(?:…+|\.{2,}|。{2,})$","",text).strip()
+    if len(prefix)<4 or not group_name(prefix):return 0
+    if prefix==text and not (box.crop(px)[:,-6:].min(2)<166).any():return 0
+    hits=[g for g,n in labels.items() if n.startswith(prefix) and len(n)>len(prefix)]
+    return hits[0] if len(hits)==1 else 0
+
+def unread_row(frame,geo,ocr,target):
+    # Never click a cached coordinate. Read the entire label and badge on this
+    # frame, exclude selected/partial rows and require an unambiguous match.
+    px=frame.pixels
+    hits=[]
+    def check(name,badge,box,top,pitch):
+        if name!=target:return
+        hits.append(None)
+        if not badge or top<geo.listing.top or top+pitch>geo.listing.bottom:return
+        side=box.crop(px).astype(np.int16)
+        if (side[:,:,0]-side[:,:,2]>80).mean()>.35:return
+        if read_label(px,box,ocr,strict=True)[0]!=target:return
+        mark=red(px[top+2:top+24,geo.listing.left+42:geo.listing.left+70])
+        yy,xx=np.where(mark)
+        if not (16<=len(xx)<=420 and 4<=np.ptp(xx)<=26 and 4<=np.ptp(yy)<=20):return
+        guard=Box(geo.listing.left+40,top+2,box.right,box.bottom)
+        hits[-1]=dict(state="sidebar",guard=frame.physical(guard),x=box.left+20,y=top+22)
+    list_rows(px,geo,ocr,{},on_row=check)
+    return hits[0] if len(hits)==1 else None
 
 def member_panel(px,geo,ocr):
     x=geo.chat.right+3
@@ -185,6 +219,59 @@ class Finder:
         self.stamp_cache={}
         self.scanned_window=None
         self.clear_at={}
+        self.failures={}
+        self.intent=None
+        self.pending_visit=None
+        self.direct_count=0
+
+    def blocked(self,name,now):
+        state=self.failures.get(name)
+        if state and state[1]<=now:
+            self.failures.pop(name,None)
+            return False
+        return bool(state and state[0]>=3)
+
+    def start_visit(self,dest):
+        # Only scheduled observation attempts consume a retry. The outbox
+        # owns its own lease and must never inherit discovery backoff.
+        intent=self.intent
+        self.intent=None
+        if not intent or intent[0]!=dest or self.q.current():return False
+        self.pending_visit=intent
+        return True
+
+    def finish_visit(self,reason=""):
+        if not self.pending_visit:return
+        dest,name,kind,direct=self.pending_visit
+        self.pending_visit=None
+        now=time.monotonic()
+        if not reason:
+            self.failures.pop(name,None)
+            if direct:
+                self.direct_count+=1
+                self.record("direct-ok",room=dest)
+            return
+        if self.q.current() or self.blocked(name,now):return
+        count=self.failures.get(name,(0,))[0]+1
+        if len(self.failures)>=360 and name not in self.failures:
+            self.failures={n:x for n,x in self.failures.items() if x[1]>now}
+            if len(self.failures)>=360:self.failures.pop(next(iter(self.failures)))
+        self.failures[name]=(count,now+1800,kind,reason)
+        if count>=3:
+            self.record("paused",room=dest,kind=kind,reason=reason,seconds=1800)
+        elif dest!=PROBE:
+            self.cool[dest]=now+(12 if direct else 35)
+        if dest==PROBE:self.verifying=None
+
+    def navigation(self,now,unresolved):
+        blocked=[]
+        for n,(count,until,kind,reason) in list(self.failures.items()):
+            if not self.blocked(n,now):continue
+            room=next((i for i,label in self.names.items() if label==n),0)
+            blocked.append([room,kind,reason,min(1800,max(1,int(until-now)))])
+        # Never transmit a contact label or an unconfirmed search term.
+        return dict(direct=min(self.direct_count,9999999),unknown=unresolved,
+                    paused=len(blocked),detail=sorted(blocked,key=lambda x:(not x[0],-x[3]))[:10])
 
     def record(self,stage,**counts):
         # No labels, queries, screenshots or messages in maintenance telemetry.
@@ -211,6 +298,10 @@ class Finder:
     def sync(self):
         s=self.q.schedule
         if time.monotonic()-s.get("read",0)>18:return {}
+        bindings=s.get("bindings",{})
+        for name,token in bindings.items():
+            if getattr(self,"binding_ids",{}).get(name)!=token:self.failures.pop(name,None)
+        self.binding_ids=dict(bindings)
         self.catalog={int(i):row for i,row in s.get("directory",{}).items()}
         self.names.update({g:v[0] for g,v in self.catalog.items()})
         return s
@@ -249,7 +340,9 @@ class Finder:
             self.visited.clear()
         for i,policy in self.catalog.items():
             if self.epoch.get(i)!=policy[2]:
-                if i in self.epoch:self.first_badges.pop(policy[0],None)
+                if i in self.epoch:
+                    self.first_badges.pop(policy[0],None)
+                    self.failures.pop(policy[0],None)
                 self.epoch[i]=policy[2]
                 self.visited.pop(i,None)
                 self.cool.pop(i,None)
@@ -278,7 +371,13 @@ class Finder:
             if age is not None and (s["now"]-age>=s["shiftStart"] or
                  age==60 and self.clear_at.get(name,0)>=s["shiftStart"]):
                 self.first_badges.setdefault(name,(s["window"],now+max(30,300-age)))
-        rows,main=list_rows(px,geo,ocr,self.cache,record)
+        partial=set()
+        def shorten(name,badge,box,top,pitch):
+            if not name and badge:
+                hit=clipped_hint(px,box,ocr,self.names)
+                if hit and hit in self.catalog and self.catalog[hit][1]=="客户群":
+                    partial.add(hit)
+        rows,main=list_rows(px,geo,ocr,self.cache,record,shorten)
         self.global_badge=main
         self.last_side=hashlib.sha256(str(rows).encode()).hexdigest()[:16]
         byname={n:g for g,n in self.names.items()}
@@ -314,15 +413,20 @@ class Finder:
                 self.probes[name]=(now,badge,external or "群" in name)
         self.probes={n:x for n,x in self.probes.items() if now-x[0]<360 and n not in byname}
         self.attempts={n:a for n,a in self.attempts.items() if n in self.probes}
+        for i in partial:
+            if i not in self.flags and i not in self.hints:self.hints[i]=now
         self.hints={k:v for k,v in self.hints.items() if now-v<240}
-        self.report.stat(dict(visible=visible,other=other,dots=dots,total=main,page=abs(self.page),skipped=skipped))
-        self.metrics=dict(rows=len(rows),known=visible,unread=dots,unresolved=unresolved,
+        nav=self.navigation(now,unresolved)
+        self.report.stat(dict(visible=visible,other=other,dots=dots,total=main,page=abs(self.page),skipped=skipped,nav=nav))
+        self.metrics=dict(nav=nav,rows=len(rows),known=visible,unread=dots,unresolved=unresolved,
                           external=sum(int(x[2]) for x in rows),pending=len(self.probes),
                           unreadCandidates=sum(int(x[1]) for x in self.probes.values()),
                           freshStamps=len(self.first_badges),page=self.page)
         self.record("")
 
     def proved(self,name):
+        self.finish_visit()
+        self.failures.pop(name,None)
         self.calibrated=True
         if self.verifying and self.verifying[0]==name:
             self.report.event(name,"群聊",binding=self.verifying[1])
@@ -338,6 +442,8 @@ class Finder:
     def visited_group(self,g,status="已查看"):
         now=time.monotonic()
         self.visited[g]=now
+        if self.failures.get(self.names[g],(0,0,""))[2]=="room":
+            self.failures.pop(self.names[g],None)
         self.hints.pop(g,None)
         prev,old=self.visit_report.get(g,(0,""))
         if now-prev>=18 or status!=old:
@@ -349,7 +455,7 @@ class Finder:
         g=v["group"]
         if not s.get("monitor") or v.get("dest") or v.get("ticket") or v.get("fresh") or self.q.current():return
         # Unread groups supersede background discovery. Only proven groups can be opened.
-        if now-self.last_switch<9:return
+        if now-self.last_switch<(2 if self.hints else 9):return
         if self.sessions.get(g,{}).get("candidate") and self.sessions[g]["sent"] and now-self.sessions[g]["sent"]<4:return
         dests=[i for i,p in self.catalog.items() if p[1] not in ("忽略","进货群","内部群") and i!=g and
                now-self.cool.get(i,0)>0 and (i not in self.visited or i in self.hints or
@@ -370,14 +476,19 @@ class Finder:
         def urgent(i):
             r=s.get("rows",{}).get(str(i),{})
             return r.get("state")=="待回群复核" or r.get("state")=="等待人工" and s.get("now",0)>=r.get("due",0)
+        dests=[i for i in dests if i in self.names and not self.blocked(self.names[i],now)
+               and (i<=3 or self.catalog.get(i,[None,None])[1]=="客户群")]
+        dests=[i for i in dests if self.names[i] not in s.get("bindings",{})]
+        pending=[n for n in self.probes if n not in s.get("bindings",{}) and not self.blocked(n,now) and self.cool.get(n,0)<now]
         # Explicit binding probes can find names absent from the sidebar. Do not open a result.
-        if now>=self.next_probe and not any(urgent(i) for i in dests):
+        if now>=self.next_probe and not any(urgent(i) or i in self.hints for i in dests):
             self.verifying=None
             requests=s.get("bindings",{})
             self.attempted_bindings={k:t for k,t in self.attempted_bindings.items() if k in requests.values()}
             for name,token in requests.items():
                 if (name not in TARGETS and group_name(name) and
-                        self.attempted_bindings.get(token,0)<=now):
+                        self.attempted_bindings.get(token,0)<=now and not self.blocked(name,now)):
+                    self.intent=(PROBE,name,"binding",False)
                     self.attempted_bindings[token]=now+90
                     self.verifying=(name,token)
                     self.probe=name
@@ -386,7 +497,7 @@ class Finder:
                     return
         # Even a long rotation must leave room to discover new unread chats.
         if dests and not any(urgent(i) or i in self.hints for i in dests):
-            if now>=self.next_probe and any((h[1] or now-self.next_probe>=35) and self.cool.get(n,0)<now for n,h in self.probes.items()):
+            if now>=self.next_probe and any(self.probes[n][1] or now-self.next_probe>=35 for n in pending):
                 dests=[]
             elif now>=self.sweep_at and now-self.sweep_at>=15:
                 self.sweep_at=now+(115 if self.global_badge else 300)
@@ -399,6 +510,7 @@ class Finder:
             dest=min(dests,key=rank)
             self.cool[dest]=now+35
             self.last_switch=now
+            self.intent=(dest,self.names[dest],"room",False)
             v.update(dest=dest,query=self.names[dest])
             return
         if now>=self.next_probe:
@@ -407,15 +519,17 @@ class Finder:
                 if known:
                     self.calibrated=True
                     self.probe=self.names[known]
+                    self.intent=(PROBE,self.probe,"probe",False)
                     self.next_probe=now+15
                     v.update(dest=PROBE,query=self.probe)
                     return
-            todo=[name for name,h in self.probes.items() if self.cool.get(name,0)<now]
+            todo=pending
             if todo:
                 n=max(todo,key=lambda k:(self.probes[k][1],-self.attempts.get(k,0),
                                          self.probes[k][2],self.probes[k][0]))
                 self.probe=n
                 self.next_probe=now+15
+                self.intent=(PROBE,n,"probe",False)
                 self.retry(n,now)
                 v.update(dest=PROBE,query=n)
                 return

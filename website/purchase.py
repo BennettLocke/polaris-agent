@@ -660,7 +660,7 @@ def register(app, file, transaction, require):
                 if b["op"]=="observe35":return jsonify(insights.receive(db,b))
                 result=device(db,b,lookup)
                 if b["op"]=="poll":
-                    result.update(duty=duty.state(db,True),cards29=True,supplier30=True,ops31=True,ops33=True)
+                    result.update(duty=duty.state(db,True),cards29=True,supplier30=True,ops31=True,ops33=True,ops351=True)
                     result["duty"]["learning35"]=insights.policy(db,result["duty"]["now"])
                 return jsonify(result)
         except (ValueError, KeyError, TypeError):

@@ -104,6 +104,21 @@ class Purchases(unittest.TestCase):
         self.assertEqual(self.b("scan25",**self.rScan).status_code,200)
         self.body25=dict(self.body24,room=5,revision=1)
 
+    def test351_scan_retries_are_diagnostics_only(self):
+        self.discover25()
+        self.assertTrue(self.poll33(v="0.35.1")["ops351"])
+        nav=dict(direct=4,unknown=1,paused=2,detail=[[5,"room","structure",1770],[0,"binding","name_count",30]])
+        self.assertTrue(self.b("scan25",scan=self.rScan["scan"]|dict(nav=nav),events=[]).json["ok"])
+        current=self.get()
+        self.assertEqual(current["discovery"]["scan"]["nav"],nav)
+        self.assertEqual(current["device"]["health33"]["v"],"0.35.1")
+        self.assertEqual(current["jobs"],[])
+        for changes in (dict(unknown=3),dict(paused=1),dict(private="name"),
+                        dict(detail=[[0,"probe","contact",10]]),dict(detail=[[0,"probe","title",1801]])):
+            self.assertEqual(self.b("scan25",scan=self.rScan["scan"]|dict(nav=nav|changes),events=[]).status_code,409)
+        self.assertTrue(self.b("scan25",**self.rScan).json["ok"])
+        self.assertNotIn("nav",self.get()["discovery"]["scan"])
+
     def test34_automatic_only_china_midnight_and_pagination(self):
         self.schedule24("2026-12-22 10:00")
         first=p.assurance.midnight(p.clock())-6*86400

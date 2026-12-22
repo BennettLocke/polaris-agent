@@ -85,7 +85,7 @@ class Outbox:
         def number(key):
             x=h.get(key,0) if isinstance(h,dict) else 0
             return x if type(x) is int and 0<=x<10**9 else 0
-        return dict(v="0.35.0",age=number("secondsSinceRead"),pending=number("pending"),
+        return dict(v="0.35.1" if getattr(self,"ops351",False) else "0.35.0",age=number("secondsSinceRead"),pending=number("pending"),
                     restarts=number("restarts"),uptime=number("uptime"))
 
     def learning_state(self):
@@ -137,9 +137,12 @@ class Outbox:
                     if answer.get("ok"):
                         f.unlink(missing_ok=True)
                 batch=self.report.batch()
+                if batch and not getattr(self,"ops351",False):
+                    batch["scan"]={k:v for k,v in batch["scan"].items() if k!="nav"}
                 if batch and self.call("scan25",batch).get("ok"):
                     self.report.ack(batch)
                 reply = self.call("poll")
+                self.ops351=reply.get("ops351") is True
                 self.ops33=reply.get("ops33") is True
                 self.ops31=reply.get("ops31") is True
                 self.supplier30=reply.get("supplier30") is True
@@ -217,7 +220,7 @@ from flow19 import ReplyRooms
 from flow18 import serve, Registry, adaptive
 from contract22 import TARGETS
 from inspect02 import inspect,single,composer,Box
-from scanner25 import Finder,PROBE,query_for,member_panel
+from scanner25 import Finder,PROBE,query_for,member_panel,unread_row
 from contract22 import group_name
 
 
@@ -493,9 +496,30 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         key=(g,dest)
         if op=="S":
             self.search_state={"owned":self.search_state.get("owned","")}
+            if f and f.start_visit(dest):
+                self.search_state["observing"]=True
+        if self.search_state.get("observing") and (self.outbox.current() or not f.sync().get("monitor")):
+            f.pending_visit=None
+            return {"state":"busy"}
         if op=="Q" and self.search_state.get("route")!=key:
             return {"state":"anchor"}
         answer=inspect(frame,self.ocr,op,3,self.search_state,panel,navigation)
+        if f and f.pending_visit:
+            state=answer["state"]
+            if (op=="S" and state=="search_box" and dest!=PROBE and dest in f.hints
+                    and frame.dpi==96 and f.sync().get("monitor") and
+                    (dest in (1,2,3) or f.catalog.get(dest,[None,None])[1]=="客户群")):
+                geo,mask=adaptive.locate(frame.pixels)
+                hit=unread_row(frame,geo,self.ocr,f.names[dest]) if geo and mask==15 else None
+                if self.outbox.current():
+                    f.pending_visit=None
+                    return {"state":"busy"}
+                if hit:
+                    f.pending_visit=(*f.pending_visit[:3],True)
+                    f.record("direct",room=dest)
+                    return dict(answer,**hit,dest=dest)
+            if state not in ("result","search_box","clear_fixed","search_focus"):
+                f.finish_visit(state if state in ("structure","query","name_count","no_match","no_section","title") else "changed")
         if f and dest>4 and (op=="Q" or answer["state"] not in ("search_box","search_focus")):
             f.record(op,room=dest,result=answer["state"])
         if op in ("S","F") and hasattr(self.outbox,"folder"):
@@ -528,6 +552,11 @@ class PurchaseRooms(flow21.KnowledgeRooms):
 
     def commit(self, out):
         # The internal room never enters customer history, ERP or the model.
+        if self.finder and self.finder.pending_visit:
+            dest=self.finder.pending_visit[0]
+            reason=("changed" if dest==PROBE else "title" if out["group"]!=dest
+                    else "members" if dest>4 and not out.get("proved25") else "")
+            self.finder.finish_visit(reason)
         if out["group"]>4:
             v,approved=self.finder.commit(out,self.outbox.current())
         elif out["group"]==4:

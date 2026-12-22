@@ -191,6 +191,63 @@ def discovery_replay(app,base,q,sample):
         paint(d,935,100,"群成员 · 3")
         f.pixels=np.asarray(im)[:,:,::-1].copy()
         return f
+    def navigation_checks():
+        q.schedule.update(rooms=[],active=False,bindings={"海风纸品":"d"*16},read=time.monotonic())
+        f=base.frame(1)
+        im=Image.fromarray(f.pixels[:,:,::-1].copy())
+        d=ImageDraw.Draw(im)
+        d.rectangle((62,64,303,785),fill="#f0f3f8")
+        paint(d,115,30,"搜索")
+        def row(y,label):
+            d.rectangle((75,y+9,117,y+50),fill="skyblue")
+            d.ellipse((107,y+5,124,y+22),fill="#ff594d")
+            paint(d,136,y+17,label)
+            f.pixels=np.asarray(im)[:,:,::-1].copy()
+        row(64,name)
+        row(131,"企业微信团队")
+        fnd=app.finder=sc.Finder(q)
+        geo,mask=sc.adaptive.locate(f.pixels)
+        assert mask==15
+        fnd.scan(f.pixels,geo,app.ocr)
+        v=dict(group=1)
+        fnd.choose(v)
+        assert v.get("dest")==5,("red priority",fnd.metrics)
+        step=app.search(f,1,5,"S",None)
+        assert step["state"]=="sidebar" and step["x"]==150 and step["y"]==86,step
+        assert fnd.direct_count==0
+        q.schedule.update(read=time.monotonic())
+        gate,out=app.sample(test_frame(),5)
+        assert gate["state"]=="pending" and not app.commit(out).get("ticket")
+        assert fnd.direct_count==1
+        row(198,name)
+        assert not sc.unread_row(f,geo,app.ocr,name)
+        assert not sc.unread_row(f,geo,app.ocr,name+"2")
+        for _ in range(3):
+            fnd.intent=(5,name,"room",False)
+            assert fnd.start_visit(5)
+            fnd.finish_visit("structure")
+            fnd.finish_visit("title")
+        now=time.monotonic()
+        assert fnd.navigation(now,0)["detail"][0][:3]==[5,"room","structure"]
+        assert fnd.blocked(name,now+1799)
+        fnd.hints[5]=now
+        fnd.cool.clear()
+        fnd.last_switch=0
+        q.schedule.update(read=now)
+        offer=dict(group=1)
+        fnd.choose(offer)
+        assert offer["dest"]==sc.PROBE and offer["query"]=="海风纸品"
+        q.job={"id":"live"}
+        assert not fnd.start_visit(sc.PROBE)
+        offer=dict(group=1)
+        fnd.choose(offer)
+        assert "dest" not in offer and not fnd.pending_visit
+        q.job=None
+        assert not fnd.blocked(name,now+1801)
+        q.schedule.update(read=time.monotonic(),active=True,bindings={})
+        app.finder=sc.Finder(q)
+        app.search_state={}
+    navigation_checks()
     def badge_probe(label,expected):
         # An unread conversation that is not yet in the directory. Its time
         # label may be inset from the right when the sidebar changes width.

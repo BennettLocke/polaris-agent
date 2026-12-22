@@ -492,7 +492,9 @@ sealed partial class PurchaseDesk:Form {
         center.Text="接收群　　　"+c.S("group")+"\r\n\r\n通知内容　　"+(types.Any()?String.Join("、",types):"未开启")+
             "\r\n\r\n通知模板　　"+r.S("style")+"\r\n\r\n进货日报　　"+(data.Get("assurance").Yes("daily")?"每日 09:00 汇总昨日进货":"已关闭")+
             "\r\n\r\n内部工作群接收待跟进提醒，不参与下班回复。";
-        duty.Text=(cfg.Yes("enabled")?"已开启":"已关闭")+"　"+cfg.S("start")+" 至 "+cfg.S("end")+"　·　"+d.N("wait")+" 秒无人接手，先提醒内部群再回复，每群每晚最多一次。\r\n上次扫描　"+PD.Stamp(data.Get("discovery").Get("scan").N("at"));
+        var scan=data.Get("discovery").Get("scan");
+        var nav=scan.Get("nav");
+        duty.Text=(cfg.Yes("enabled")?"已开启":"已关闭")+"　"+cfg.S("start")+" 至 "+cfg.S("end")+"　·　"+d.N("wait")+" 秒无人接手，先提醒内部群再回复，每群每晚最多一次。\r\n上次扫描　"+PD.Stamp(scan.N("at"))+"　未读 "+scan.N("dots")+"　直达 "+nav.N("direct")+"　暂缓 "+nav.N("paused");
         open.Text="待处理 "+c.N("openCount")+" 项　·　核实后再标记，操作不会触发补发。";
         Fill(cases,"id",delegate{
             foreach(var row in c.Rows("cases"))

@@ -47,7 +47,19 @@ def observe(db,b,transaction=None):
     now=p.clock()
     scan=b["scan"]
     names=("visible","dots","other","total","page","skipped")
-    check(type(scan) is dict and set(scan)==set(names) and all(type(scan[k]) is int and 0<=scan[k]<=999 for k in names))
+    check(type(scan) is dict and set(scan)-{"nav"}==set(names) and all(type(scan[k]) is int and 0<=scan[k]<=999 for k in names))
+    if "nav" in scan:
+        nav=scan["nav"]
+        check(type(nav) is dict and set(nav)=={"direct","unknown","paused","detail"})
+        check(all(type(nav[k]) is int and 0<=nav[k]<=limit for k,limit in
+                  (("direct",9999999),("unknown",scan["dots"]),("paused",360))))
+        check(type(nav["detail"]) is list and len(nav["detail"])<=min(nav["paused"],10))
+        for item in nav["detail"]:
+            check(type(item) is list and len(item)==4)
+            room,kind,cause,seconds=item
+            check(type(room) is int and 0<=room<=MAX_ROOM and kind in ("room","binding","probe"))
+            check(cause in ("structure","query","name_count","no_match","no_section","title","members","changed"))
+            check(type(seconds) is int and 1<=seconds<=1800)
     check(type(b["events"]) is list and len(b["events"])<=24)
     for event in b["events"]:
         check(type(event) is list and len(event) in (4,5))

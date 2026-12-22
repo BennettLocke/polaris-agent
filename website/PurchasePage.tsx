@@ -90,7 +90,7 @@ const deskStates:Record<string,string>={
 };
 type Seen25={room:number;name:string;mode:string;revision:number;staff:string[];first:number;duty:boolean;
   proof?:string;badge?:number;checked?:number;latest?:number;status?:string;unread?:boolean;bursts?:number};
-type Directory25={groups:Seen25[];scan:{at?:number;other?:number;skipped?:number;total?:number;page?:number;full?:boolean}};
+type Directory25={groups:Seen25[];scan:{at?:number;dots?:number;nav?:{direct:number;unknown:number;paused:number;detail:[number,string,string,number][]};other?:number;skipped?:number;total?:number;page?:number;full?:boolean}};
 const when25=(t?:number)=>t?stamp(t):"—";
 
 export type Save=(body:object,notice:string,question?:string)=>Promise<boolean>;
@@ -244,11 +244,24 @@ function Duty({data,busy,save}:PanelProps){
     </article>
     {data.learning35&&<Learning data={data} saved={data.learning35} busy={busy} save={save} key={data.learning35.revision}/>}
     <article><div className="o-bar"><h3>群聊监控 <small>上次扫描 {when25(data.discovery.scan.at)}</small></h3><label className="o-search"><Search size={16}/><input placeholder="查找群聊" value={txt} onChange={e=>search(e.target.value)}/></label></div>
+    <Navigation351 data={data}/>
     {groups.map(x=><div key={x.room} className="o-row"><div><b>{x.name}</b><small>{x.mode}　{x.duty||x.room<4&&c.rooms.includes(x.room)?"按时段值班":"不回复"}　{x.unread?"有未读":""}　{d.rows[x.room]?.state||x.status}</small></div>
       {x.mode==="客户群"&&<button onClick={()=>choose(x.room===id?0:x.room)}>{id===x.room?"收起":"员工昵称"}</button>}
       {x.room===id&&x.mode==="客户群"&&<Staff key={x.revision} row={x} busy={busy} save={save} close={()=>choose(0)}/>}
     </div>)}
     {!groups.length&&<p>没有匹配的群聊</p>}</article></div>
+}
+function Navigation351({data}:{data:Data}){
+  const scan=data.discovery.scan,nav=scan.nav;
+  if(!nav)return null;
+  const reasons:Record<string,string>={structure:"搜索结果格式不清",query:"搜索词未识别",name_count:"群名或人数未读全",no_match:"未找到完整群名",no_section:"未找到群聊分类",title:"进入后群名不符",members:"未确认群成员",changed:"画面或焦点变化"};
+  return <div className="o-help">
+    <p>列表未读 {scan.dots||0}　未确认名称 {nav.unknown}　本次运行已直接打开 {nav.direct} 次</p>
+    {nav.paused>0&&<><p>连续 3 次未核实，{nav.paused} 个会话暂缓查找 30 分钟。进货通知照常处理。</p>
+      {nav.detail.map(([id,kind,why,left],i)=><p key={i}>
+        {id?roomName(data,id):kind==="binding"?"待绑定进货群":"未确认会话"} · {reasons[why]} · {when25((scan.at||0)+left)} 后可重试
+      </p>)}</>}
+  </div>
 }
 function Staff({row,busy,save,close}:{row:Seen25;busy:boolean;save:Save;close:()=>void}){
   const [value,set]=useState(row.staff.join("\n"));
@@ -342,7 +355,7 @@ function Learning({data,saved,busy,save}:PanelProps&{saved:Learning35}){
   const stats=saved.groups;
   return <article className="o-learn35">
     <div className="o-bar"><h3>白天观察 <small>{c.end} – {c.start} · 仅记录</small></h3>
-      <span className={"o-tag "+(saved.active?"on":"")}>{!saved.enabled?"已关闭":!saved.active?"时段外或已暂停":data.device.health33?.v==="0.35.0"&&data.now-(data.device.at||0)<22?"观察已开启":"等待 B 连接"}</span></div>
+      <span className={"o-tag "+(saved.active?"on":"")}>{!saved.enabled?"已关闭":!saved.active?"时段外或已暂停":["0.35.0","0.35.1"].includes(data.device.health33?.v||"")&&data.now-(data.device.at||0)<22?"观察已开启":"等待 B 连接"}</span></div>
     <p>只记录已确认客户群的新文字。管理员可查看 7 天，时间为 B 观察时间。候选问答按发言顺序关联，需人工核实。不会自动回复或写入知识库。</p>
     <div className="o-bar"><small>全局名单 {saved.staff.length} 人 · 本机右侧发言按人工识别</small>
       <button onClick={()=>change(!edit)}>{edit?"收起设置":"设置全局名单"}</button></div>

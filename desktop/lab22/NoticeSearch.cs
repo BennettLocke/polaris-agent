@@ -44,7 +44,7 @@ sealed partial class Observer {
         }
         return owner;
     }
-    long nextSearch;
+    readonly long[] nextSearch=new long[251];
     async Task<Frame> SearchStep(int dest,char op,string state){
         CheckObserver();CheckNow();
         using(var panel=op=='Q'?new Bitmap(390,405):null)
@@ -53,7 +53,7 @@ sealed partial class Observer {
             if(panel!=null)popup=Overlay(panel);
             var answer=await Call(op,active,dest,b,false,panel);
             CheckNow();
-            Require(answer.state==state||(op=='S'&&answer.state=="clear_fixed"),op+"-"+answer.state);
+            Require(answer.state==state||(op=='S'&&(answer.state=="clear_fixed"||answer.state=="sidebar")),op+"-"+answer.state);
             Require(answer.group==active&&answer.dest==dest&&BoundsOf(answer.title)==head&&
                 BoundsOf(answer.entry)==entry,"identity");
             var box=BoundsOf(answer.guard);
@@ -123,14 +123,25 @@ sealed partial class Observer {
         }
     }
     async Task SearchRoom(int dest,string query){
-        if(dest<1||(dest>LastRoom&&dest!=250)||active<1||active>LastRoom||active==dest||Now<nextSearch)return;
+        if(dest<1||(dest>LastRoom&&dest!=250)||active<1||active>LastRoom||active==dest||Now<nextSearch[dest])return;
         if(dest<=4)query=GroupName(dest);
         else if(String.IsNullOrEmpty(query)||!System.Text.RegularExpressions.Regex.IsMatch(query,
             @"\A[\u3400-\u9fffA-Za-z0-9（）()【】· _\-&+]{1,14}\z"))return;
-        string why="";int matches=0,chosen=0;
+        string why="";int matches=0,chosen=0;bool direct=false;
         try{
-            Update("search",dest==250?"核对群聊分类，不打开私聊":"按完整群名搜索 "+GroupName(dest));
+            Update("search",dest==250?"检查群聊分类，私聊跳过":"正在定位会话");
             var box=await SearchStep(dest,'S',"search_box");
+            if(box.state=="sidebar"){
+                var rect=BoundsOf(box.guard);
+                var point=new Point(box.x,box.y);
+                Require(dest!=250&&dest!=4&&rect.Left==100&&rect.Top>=66&&rect.Right<chat.Left
+                    &&rect.Height>=26&&rect.Height<=40&&rect.Contains(point)&&point.X==150,"row");
+                CheckNow();
+                Require(Hit(point,0),"row-hidden");
+                direct=true;chosen=1;matches=1;expected=dest;totals.switches++;
+                Update("switch","已打开未读会话，正在确认群名");
+                return;
+            }
             if(box.state=="clear_fixed"){
                 var zone=BoundsOf(box.guard);
                 Require(box.y==38&&box.x==zone.Right-21&&box.x>=183&&box.x<chat.Left-50,"clear-position");
@@ -180,10 +191,13 @@ sealed partial class Observer {
             Update("switch","核对搜索结果标题 "+GroupName(dest));
         }catch(InvalidOperationException e){
             why=e.Message.Length<=35?e.Message:"search";
-            nextSearch=Now+(why=="S-search"||why=="F-query_busy"?4500:12000);
-            Update("defer","搜索未确认，请检查群名或搜索框。没有发送。",why);
+            nextSearch[dest]=Now+(why=="S-search"||why=="F-query_busy"?4500:12000);
+            Update("defer",why=="Q-name_count"?"群名或人数未读全，暂缓本次定位":
+                why=="Q-structure"?"搜索结果布局不清，暂缓本次定位":
+                why=="Q-no_section"?"未看到群聊分类，跳过本次定位":
+                "本次定位未完成，继续处理其他任务",why);
         }finally{
-            Lab.Log("search23",new{at=Lab.Now,active,dest,why,matches,chosen});
+            Lab.Log("search23",new{at=Lab.Now,active,dest,why,matches,chosen,direct});
         }
     }
 }
