@@ -14,6 +14,7 @@ from contract22 import TARGETS, group_name
 from inspect02 import Box, single, composer
 
 PROBE=250
+SWEEP_INTERVAL=30*60
 BUILTINS={"文件传输助手","企业微信团队","企业微信","腾讯会议","微信团队","服务通知","群发助手","联系人","微信支付","邮件","工作台","消息"}
 
 def red(px):
@@ -210,7 +211,7 @@ class Finder:
         self.probes={}
         self.hints={}
         self.cool={}
-        self.next_read=self.next_probe=self.next_tour=self.last_switch=0
+        self.next_read=self.next_probe=self.last_switch=0
         self.seen={}
         self.visited={}
         self.visit_report={}
@@ -222,14 +223,13 @@ class Finder:
         self.last_scan=0
         self.debug=collections.deque(maxlen=24)
         self.metrics={}
-        # One read-only calibration at idle checks the actual WeCom dropdown
-        # before an unseen room relies on it. No result click is allowed.
-        self.calibrated=False
+        self.proved_badges={}
         self.sessions={}
         self.flags={}
         self.page=0
         self.pages=0
-        self.sweep_at=time.monotonic()+15
+        self.sweep_at=time.monotonic()+SWEEP_INTERVAL
+        self.sweep_retry=0
         self.epoch={}
         self.last_frame={}
         self.last_key=""
@@ -326,7 +326,15 @@ class Finder:
             if getattr(self,"binding_ids",{}).get(name)!=token:self.failures.pop(name,None)
         self.binding_ids=dict(bindings)
         self.catalog={int(i):row for i,row in s.get("directory",{}).items()}
+        self.names=dict(enumerate(TARGETS,1))
         self.names.update({g:v[0] for g,v in self.catalog.items()})
+        now=time.monotonic()
+        # An off-screen badge found on a lower page can outlive the search dropdown.
+        for i,policy in self.catalog.items():
+            seen=self.proved_badges.pop(policy[0],None)
+            if seen is not None and now-seen<240 and policy[1]=="客户群":
+                self.hints[i]=seen
+        self.proved_badges={n:t for n,t in self.proved_badges.items() if now-t<240}
         return s
 
     def scan(self,px,geo,ocr):
@@ -335,6 +343,8 @@ class Finder:
         if not s.get("monitor"):
             self.first_badges.clear()
             self.clear_at.clear()
+            self.hints.clear()
+            self.proved_badges.clear()
             self.last_scan=0
             return
         if self.q.current():return
@@ -342,7 +352,8 @@ class Finder:
             # Reacquire the sidebar after startup, screen lock or a lost feed.
             # Keep session tails so recovery cannot turn old messages into new ones.
             self.next_read=self.next_probe=0
-            self.sweep_at=now+15
+            self.hints.clear()
+            self.proved_badges.clear()
             self.cache.clear()
             self.stamp_cache.clear()
             for name in self.probes:
@@ -381,7 +392,7 @@ class Finder:
         def record(name,box):
             # Only a recent red mark during this shift can qualify on a first
             # visit. No contact text is kept and no hint authorizes a click.
-            if name in TARGETS or not (learning or (s.get("active") and s.get("shiftStart"))):return
+            if name==TARGETS[3] or (learning and name in TARGETS) or not (learning or (s.get("active") and s.get("shiftStart"))):return
             token=w.token(box.crop(px))
             if token not in self.stamp_cache:
                 if len(self.stamp_cache)>96:self.stamp_cache.clear()
@@ -413,7 +424,8 @@ class Finder:
                 other+=int(badge)
                 unresolved+=int(badge)
                 continue
-            if not badge and name not in TARGETS:
+            if not badge and name!=TARGETS[3]:
+                self.proved_badges.pop(name,None)
                 if len(self.clear_at)>320:self.clear_at.clear()
                 self.clear_at[name]=s.get("now",0)
             g=byname.get(name,0)
@@ -441,7 +453,7 @@ class Finder:
         self.hints={k:v for k,v in self.hints.items() if now-v<240}
         nav=self.navigation(now,unresolved)
         self.report.stat(dict(visible=visible,other=other,dots=dots,total=main,page=abs(self.page),skipped=skipped,nav=nav))
-        self.metrics=dict(nav=nav,rows=len(rows),known=visible,unread=dots,unresolved=unresolved,
+        self.metrics=dict(nav=nav,nextSweep=max(0,int(self.sweep_at-now)),rows=len(rows),known=visible,unread=dots,unresolved=unresolved,
                           external=sum(int(x[2]) for x in rows),pending=len(self.probes),
                           unreadCandidates=sum(int(x[1]) for x in self.probes.values()),
                           freshStamps=len(self.first_badges),page=self.page)
@@ -450,7 +462,6 @@ class Finder:
     def proved(self,name):
         self.finish_visit()
         self.failures.pop(name,None)
-        self.calibrated=True
         if self.verifying and self.verifying[0]==name:
             self.report.event(name,"群聊",binding=self.verifying[1])
             self.verifying=None
@@ -459,6 +470,7 @@ class Finder:
         if name in self.names.values():return
         hint=self.probes.get(name,(0,False,False))
         self.report.event(name,"群聊",hint[1],"有未读" if hint[1] else "")
+        if hint[1]:self.proved_badges[name]=hint[0]
         self.record("proved",badge=bool(hint[1]),length=len(name))
         self.probes.pop(name,None)
         self.cool[name]=time.monotonic()+90
@@ -472,43 +484,67 @@ class Finder:
         if now-prev>=18 or status!=old:
             self.report.event(self.names[g],"查看",False,status)
             self.visit_report[g]=now,status
+    def fresh_badge(self,name):
+        # Consume the hint once. Only an independently verified message can start duty.
+        unread=self.first_badges.pop(name,None)
+        return bool(unread and unread[0]==self.q.schedule.get("window") and
+                    time.monotonic()<unread[1])
+
+    @staticmethod
+    def deadlines(s,within=0):
+        if not s.get("active"):return set()
+        out=set()
+        for g in s.get("rooms",[]):
+            row=s.get("rows",{}).get(str(g),{})
+            if (row.get("state")=="待回群复核" or
+                    row.get("state")=="等待人工" and row["due"]<=s["now"]+within):
+                out.add(g)
+        return out
+
+    def can_page(self):
+        s=self.sync()
+        return bool(s.get("monitor") and not self.q.current() and not self.deadlines(s,10))
+
+    def begin_sweep(self):
+        # A suppressed request (employee activity, a new job) doesn't spend 30 minutes.
+        self.sweep_at=time.monotonic()+SWEEP_INTERVAL
+        self.record("sweep-start")
+
     def choose(self,v):
         s=self.sync()
         now=time.monotonic()
         g=v["group"]
         if not s.get("monitor") or v.get("dest") or v.get("ticket") or v.get("fresh") or self.q.current():return
-        # Unread groups supersede background discovery. Only proven groups can be opened.
-        if now-self.last_switch<(2 if self.hints else 9):return
+        # An empty inbox must not generate a calibration search or a room tour.
+        due=self.deadlines(s)
+        if now-self.last_switch<2:return
         if self.sessions.get(g,{}).get("candidate") and self.sessions[g]["sent"] and now-self.sessions[g]["sent"]<4:return
-        dests=[i for i,p in self.catalog.items() if p[1] not in ("忽略","进货群","内部群") and i!=g and
-               now-self.cool.get(i,0)>0 and (i not in self.visited or i in self.hints or
-               (p[3] and s.get("active") and now-self.visited[i]>70) or
-               (s.get("learning35",{}).get("active") and p[1]=="客户群" and now-self.visited[i]>120))]
-        for i in (1,2,3):
-            if i!=g and i in self.hints and now>self.cool.get(i,0):
-                dests.append(i)
-        if s.get("active"):
-            # Round-robin fallback even if the badge is hidden by pinned chats.
-            for i in s.get("rooms",[]):
-                if i!=g and i not in dests and now>self.cool.get(i,0):
-                    row=s.get("rows",{}).get(str(i),{})
-                    if (now-self.visited.get(i,-150)>55 or i in self.hints or
-                            row.get("state")=="待回群复核" or
-                            row.get("state")=="等待人工" and s["now"]>=row["due"]):
-                        dests.append(i)
-        def urgent(i):
-            r=s.get("rows",{}).get(str(i),{})
-            return r.get("state")=="待回群复核" or r.get("state")=="等待人工" and s.get("now",0)>=r.get("due",0)
-        dests=[i for i in dests if i in self.names and not self.blocked(self.names[i],now)
-               and (i<=3 or self.catalog.get(i,[None,None])[1]=="客户群")]
-        dests=[i for i in dests if self.names[i] not in s.get("bindings",{})]
-        pending=[n for n in self.probes if n not in s.get("bindings",{}) and not self.blocked(n,now) and self.cool.get(n,0)<now]
-        # Explicit binding probes can find names absent from the sidebar. Do not open a result.
-        if now>=self.next_probe and not any(urgent(i) or i in self.hints for i in dests):
+        bindings=s.get("bindings",{})
+        dests=[]
+        for i in due | self.hints.keys():
+            if i==g or i not in self.names or self.names[i] in bindings:continue
+            if i not in (1,2,3) and (i not in self.catalog or self.catalog[i][1]!="客户群"):continue
+            if self.blocked(self.names[i],now):continue
+            # A due recheck must not inherit a normal 35s navigation cooldown.
+            if i not in due and now<self.cool.get(i,0):continue
+            dests.append(i)
+        if dests:
+            def rank(i):
+                return (0 if i in due else 1 if self.flags.get(i) else 2,self.visited.get(i,0),i)
+            dest=min(dests,key=rank)
+            self.cool[dest]=now+35
+            self.last_switch=now
+            self.intent=(dest,self.names[dest],"room",False)
+            self.record("due" if dest in due else "unread",room=dest)
+            v.update(dest=dest,query=self.names[dest])
+            return
+        # Keep the current group until the server processes its recheck.
+        if g in due:return
+        if now>=self.next_probe:
             self.verifying=None
-            requests=s.get("bindings",{})
-            self.attempted_bindings={k:t for k,t in self.attempted_bindings.items() if k in requests.values()}
-            for name,token in requests.items():
+            # Only explicit supplier binding requests may search without a red badge.
+            self.attempted_bindings={k:t for k,t in self.attempted_bindings.items() if t in bindings.values()}
+            for name,token in bindings.items():
                 if (name not in TARGETS and group_name(name) and
                         self.attempted_bindings.get(token,0)<=now and not self.blocked(name,now)):
                     self.intent=(PROBE,name,"binding",False)
@@ -518,46 +554,19 @@ class Finder:
                     self.next_probe=now+15
                     v.update(dest=PROBE,query=name)
                     return
-        # Even a long rotation must leave room to discover new unread chats.
-        if dests and not any(urgent(i) or i in self.hints for i in dests):
-            if now>=self.next_probe and any(self.probes[n][1] or now-self.next_probe>=35 for n in pending):
-                dests=[]
-            elif now>=self.sweep_at and now-self.sweep_at>=15:
-                self.sweep_at=now+(115 if self.global_badge else 300)
-                v["sweep"]=1
-                return
-        if dests:
-            def rank(i):
-                due=urgent(i)
-                return (0 if due else 1 if i in self.hints else 2 if i in s.get("rooms",[]) else 3,self.visited.get(i,0))
-            dest=min(dests,key=rank)
-            self.cool[dest]=now+35
-            self.last_switch=now
-            self.intent=(dest,self.names[dest],"room",False)
-            v.update(dest=dest,query=self.names[dest])
-            return
-        if now>=self.next_probe:
-            if not self.calibrated and not s.get("active") and not any(h[1] for h in self.probes.values()):
-                known=next((i for i in self.flags if i<=3 and i!=g),None)
-                if known:
-                    self.calibrated=True
-                    self.probe=self.names[known]
-                    self.intent=(PROBE,self.probe,"probe",False)
-                    self.next_probe=now+15
-                    v.update(dest=PROBE,query=self.probe)
-                    return
-            todo=pending
+            todo=[n for n,(seen,badge,_) in self.probes.items() if badge and now-seen<240
+                  and n not in bindings and n not in self.names.values()
+                  and not self.blocked(n,now) and self.cool.get(n,0)<=now]
             if todo:
-                n=max(todo,key=lambda k:(self.probes[k][1],-self.attempts.get(k,0),
-                                         self.probes[k][2],self.probes[k][0]))
+                n=max(todo,key=lambda k:(-self.attempts.get(k,0),self.probes[k][2],self.probes[k][0]))
                 self.probe=n
                 self.next_probe=now+15
                 self.intent=(PROBE,n,"probe",False)
                 self.retry(n,now)
                 v.update(dest=PROBE,query=n)
                 return
-        if now>=self.sweep_at:
-            self.sweep_at=now+(115 if self.global_badge else 300)
+        if now>=self.sweep_at and now>=self.sweep_retry and self.can_page():
+            self.sweep_retry=now+30
             v["sweep"]=1
 
     def dynamic(self,frame,geo,ocr,g,expected):
@@ -594,7 +603,6 @@ class Finder:
                 self.report.event(self.names[g],"定位",False,"未确认群成员")
             self.sessions.pop(g,None)
             self.cool[g]=time.monotonic()+180
-            v.update(dest=1)
             return v,False
         if policy[1] in ("进货群","内部群"):
             self.sessions.pop(g,None)
@@ -619,12 +627,12 @@ class Finder:
         last=self.sessions.get(g)
         stamp=time.monotonic()
         baseline=not last or last["marker"]!=marker
-        unread=self.first_badges.pop(policy[0],None)
+        recent=self.fresh_badge(policy[0])
         if baseline:
             # A newly invited group may already have its first question.
             # Never replay a previous shift, an edited staff policy, an
             # unchanged already-seen message, or a timer after a restart.
-            seed=bool(unread and unread[0]==marker[0] and stamp<unread[1]
+            seed=bool(recent
                       and tail and not out["uncertain25"] and s.get("active")
                       and g in s.get("rooms",[]) and not s["rows"].get(str(g))
                       and (not last or last["marker"][0]!=marker[0] and last["tail"]!=tail))

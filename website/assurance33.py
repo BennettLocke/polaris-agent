@@ -260,7 +260,7 @@ def telemetries(b):
         return {}
     h=b["health33"]
     check(type(h) is dict and set(h)=={"v","age","pending","restarts","uptime"})
-    check(h["v"] in ("0.33.0","0.35.0","0.35.1","0.35.2") and all(type(v) is int and 0<=v<10**9 for k,v in h.items() if k!="v"))
+    check(h["v"] in ("0.33.0","0.35.0","0.35.1","0.35.2","0.35.3") and all(type(v) is int and 0<=v<10**9 for k,v in h.items() if k!="v"))
     return h
 
 

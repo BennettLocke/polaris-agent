@@ -146,3 +146,158 @@ def test_old_badge_cannot_start_a_new_timer(sc):
     for stamp in ("20:51", "昨天", "42分钟前", ""):
         assert sc.badge_age(stamp, (21-8)*3600+31*60) is None
     assert sc.badge_age("刚刚", 0) == 60
+
+
+def step(sc, f, seconds=0, current=4):
+    sc.clock += seconds
+    f.q.schedule.update(read=sc.clock, now=sc.clock)
+    result = {"group": current}
+    f.choose(result)
+    return result
+
+
+@pytest.mark.parametrize("night", [False, True])
+def test_quiet_hour_only_checks_sidebar_twice(sc, tmp_path, night):
+    f = finder(sc, tmp_path)
+    f.q.schedule.update(active=night, rooms=[1,2,3,5,6], learning35={"active": not night},
+                        directory={"5":["甲客户群","客户群",1,True,[]],
+                                   "6":["乙客户群","客户群",1,True,[]]})
+    f.flags = {1:False, 5:False}
+    f.global_badge = 1  # a private/system conversation is not a group prompt
+    f.visited[6] = sc.clock
+    sweeps = []
+    for tick in range(3601):
+        f.probes["无未读的新群"] = (sc.clock,False,True)
+        result = step(sc,f,int(tick>0))
+        assert "dest" not in result and "query" not in result
+        if result.get("sweep"):
+            sweeps.append(tick)
+            f.begin_sweep()
+    assert sweeps == [1800,3600]
+    assert not f.pending_visit and not f.attempts
+
+
+def test_due_and_receipts_outrank_unread_and_sweep(sc, tmp_path):
+    f = finder(sc,tmp_path)
+    f.q.schedule.update(rooms=[1,5],directory={"5":["夜班客户群","客户群",1,True,[]]},
+                        rows={"5":dict(state="等待人工",due=sc.clock+30)})
+    f.cool[5] = sc.clock+35
+    assert "dest" not in step(sc,f,29)
+    f.hints[1] = sc.clock
+    f.sweep_at = sc.clock
+    f.q.current = lambda: {"kind":"进货","room":11}
+    assert step(sc,f,1) == {"group":4}
+    f.q.current = lambda: None
+    assert step(sc,f)["dest"] == 5
+    assert step(sc,f,3,current=5)["dest"] == 1
+    f.visited_group(1)
+    f.q.schedule["rows"]["5"]["state"]="待回群复核"
+    assert step(sc,f,2,current=1)["dest"] == 5
+    f.q.schedule["rows"]["5"]["state"]="人工接手"
+    assert step(sc,f,3).get("sweep") == 1
+
+
+def test_sidebar_pause_resume_preserves_deadline(sc, tmp_path, monkeypatch):
+    f = finder(sc,tmp_path)
+    first=f.sweep_at
+    monkeypatch.setattr(sc,"list_rows",lambda *args: ([],0))
+    f.scan(None,None,None)
+    assert f.sweep_at == first == sc.clock+1800
+    step(sc,f,1400)
+    f.scan(None,None,None)
+    assert f.sweep_at == first
+    f.q.schedule["monitor"]=False
+    assert not step(sc,f,405).get("sweep")
+    f.q.schedule["monitor"]=True
+    assert step(sc,f)["sweep"] == 1
+    # Employee input may suppress a requested sweep before the first page.
+    assert step(sc,f,1).get("sweep") is None
+    assert step(sc,f,30)["sweep"] == 1
+    f.begin_sweep()
+    assert not step(sc,f,1750).get("sweep")
+
+
+def test_visible_red_before_search_and_ignore_non_customer(sc,tmp_path):
+    f=finder(sc,tmp_path)
+    f.q.schedule["directory"]={str(i):[label,mode,1,True,[]] for i,label,mode in (
+        (5,"厂家群","进货群"),(6,"内勤群","内部群"),(7,"房间甲","忽略"),
+        (8,"客户甲","客户群"),(9,"客户乙","客户群"))}
+    f.q.schedule["rooms"]=[5,6,7,8,9]
+    f.q.schedule["bindings"]={"待确认厂家":"a"*16}
+    f.hints={i:sc.clock for i in range(4,10)}
+    f.flags={9:True}
+    f.probes["未确认新群"]=(sc.clock,True,True)
+    assert step(sc,f)["dest"] == 9
+    f.visited_group(9)
+    assert step(sc,f,2)["dest"] == 8
+    f.visited_group(8)
+    assert step(sc,f,2)["query"]=="待确认厂家"
+    f.q.schedule["bindings"]={}
+    assert step(sc,f,16)["query"]=="未确认新群"
+    f.proved("未确认新群")
+    f.q.schedule["directory"]["10"]=["未确认新群","客户群",1,True,[]]
+    assert step(sc,f,5)["dest"]==10
+    f.visited_group(10)
+    assert "dest" not in step(sc,f,200,current=1)
+
+
+def test_hidden_page_preempts_when_job_or_night_deadline_is_close(sc,tmp_path):
+    f=finder(sc,tmp_path)
+    f.q.schedule.update(rooms=[1],rows={"1":dict(state="等待人工",due=sc.clock+8)})
+    f.sweep_at=sc.clock
+    assert not step(sc,f).get("sweep")
+    assert not f.can_page()
+    f.q.schedule["rows"]={}
+    assert step(sc,f).get("sweep")
+    assert f.can_page()
+    f.q.current=lambda: {"room":5}
+    assert not f.can_page()
+
+
+def test_first_test_room_red_must_be_recent_this_shift(sc,tmp_path,monkeypatch):
+    f=finder(sc,tmp_path)
+    tag=contract22.TARGETS[0]
+    box=Box(0,0,70,25)
+    def rows(px,geo,ocr,cache,on_badge,on_row):
+        on_badge(tag,box)
+        return [(tag,True,False)],1
+    monkeypatch.setattr(sc,"list_rows",rows)
+    monkeypatch.setattr(sc,"stamp_label",lambda *args:"刚刚")
+    f.q.schedule["shiftStart"]=sc.clock-5
+    f.scan(np.zeros((26,80,3),np.uint8),None,None)
+    assert not f.first_badges
+    step(sc,f,61)
+    f.scan(np.zeros((26,80,3),np.uint8),None,None)
+    assert f.first_badges[tag][0]=="night"
+    assert f.fresh_badge(tag)
+    assert not f.fresh_badge(tag)
+
+
+def test_cleared_red_cancels_known_and_unknown_work(sc,tmp_path,monkeypatch):
+    f=finder(sc,tmp_path)
+    f.q.schedule.update(active=False,directory={"5":["茶叶群","客户群",1,True,[]]})
+    rows=[("茶叶群",True,False),("新加入群",True,True)]
+    monkeypatch.setattr(sc,"list_rows",lambda *args:(rows,1))
+    f.scan(None,None,None)
+    assert 5 in f.hints and f.probes["新加入群"][1]
+    rows[:]=[(name,False,ext) for name,_,ext in rows]
+    sc.clock+=6
+    f.scan(None,None,None)
+    assert step(sc,f)=={"group":4}
+    assert not f.attempts
+    f.q.schedule["bindings"]={"用户刚绑定的厂群":"c"*16}
+    assert step(sc,f)["query"]=="用户刚绑定的厂群"
+
+
+def test_expired_feed_or_blocked_group_cannot_start_navigation(sc,tmp_path):
+    f=finder(sc,tmp_path)
+    f.hints[1]=sc.clock
+    f.global_badge=1
+    sc.clock+=25
+    v={"group":4}
+    f.choose(v)
+    assert v=={"group":4}
+    f.failures[sc.TARGETS[0]]=(3,sc.clock+1800,"room","no_match")
+    assert step(sc,f)=={"group":4}
+    f.hints[2]=sc.clock
+    assert step(sc,f)["dest"]==2

@@ -163,12 +163,12 @@ sealed partial class Observer : StationDesktop {
 #if LAB22
         if(g>4){
             totals.reads++;preview="";
-            Update("listening","检查会话列表与已确认群聊");
+            Update("listening",v.sweep==0&&v.dest==0&&String.IsNullOrEmpty(v.ticket)?"待机 · 监看红点和当前会话":"正在核对群任务");
             return;
         }
         if(g==4){
             totals.reads++;preview="";
-            Update("listening","内部群 · 仅处理通知结果");
+            Update("listening","内部群 · 监看红点和通知任务");
             return;
         }
 #endif
@@ -232,7 +232,7 @@ sealed partial class Observer : StationDesktop {
                 CheckNow();
                 if(Hit(point,0,pane.Left)){
                     expected=4;totals.switches++;preview="";
-                    Update("switch","核对通知中心，恢复巡群");
+                    Update("switch","核对通知中心，恢复未读监控");
                 }
                 return null;
             }

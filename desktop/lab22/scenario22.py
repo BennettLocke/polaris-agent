@@ -164,8 +164,8 @@ def discovery_replay(app,base,q,sample):
     q.schedule.update(active=False,rooms=[],directory={})
     offer=dict(group=1)
     probe.choose(offer)
-    assert offer["dest"]==sc.PROBE and offer["query"]==sc.TARGETS[1]
-    probe.proved(offer["query"])
+    assert offer==dict(group=1)  # no idle search calibration
+    probe.probes["无红点群"]=(time.monotonic(),False,True)
     assert not q.report.pending
     probe.next_probe=0
     offer=dict(group=1)
@@ -192,7 +192,7 @@ def discovery_replay(app,base,q,sample):
         f.pixels=np.asarray(im)[:,:,::-1].copy()
         return f
     def navigation_checks():
-        q.schedule.update(rooms=[],active=False,bindings={"海风纸品":"d"*16},read=time.monotonic())
+        q.schedule.update(rooms=[],active=False,bindings={},read=time.monotonic())
         f=base.frame(1)
         im=Image.fromarray(f.pixels[:,:,::-1].copy())
         d=ImageDraw.Draw(im)
@@ -245,7 +245,9 @@ def discovery_replay(app,base,q,sample):
         fnd.hints[5]=now
         fnd.cool.clear()
         fnd.last_switch=0
-        q.schedule.update(read=now)
+        # Enqueue after the red-dot exercise. Its OCR latency must not decide
+        # whether the preceding frame already reserved this binding.
+        q.schedule.update(read=now,bindings={"海风纸品":"d"*16})
         offer=dict(group=1)
         fnd.choose(offer)
         assert offer["dest"]==sc.PROBE and offer["query"]=="海风纸品"
@@ -428,6 +430,14 @@ def duty_replay(app,base,q,sample):
     q.schedule=dict(window=window,read=time.monotonic(),rooms=[1],rows={},now=200)
     sample(base.frame(1),1)
     assert not signals
+    # A confirmed new append after a long standby retains its duty deadline.
+    import scanner25 as sc
+    q.report=sc.Reporter()
+    q.schedule.update(monitor=True,active=True)
+    app.finder=sc.Finder(q)
+    app.finder.scanned_window=window
+    app.finder.first_badges[sc.TARGETS[0]]=(window,time.monotonic()+60)
+    app.watch.visited[1]=time.monotonic()-1850
     f=base.frame(1,"请问还有现货吗？")
     sample(f,1)
     assert signals and signals[0][0]=="dutyNew",("duty baseline",len(signals),app.watch.visited)
@@ -464,7 +474,7 @@ def duty_replay(app,base,q,sample):
     current=base.frame(1,"请问还有现货吗？",answer=True)
     result=sample(current,1)
     assert not app.watch.candidate and len(signals)==n
-    assert result.get("dest") in (2,3),result.get("dest")
+    assert not result.get("dest"),result.get("dest")
 
 
 def center_test(app,base,q):

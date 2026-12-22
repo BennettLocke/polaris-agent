@@ -99,6 +99,7 @@ sealed partial class Observer {
         int steps=0,checkedPages=0;
         string why="";
         try{
+            Update("listening","每 30 分钟补查会话列表");
             string prev="";
             for(int i=0;i<=12;i++){
                 CheckNow();
@@ -108,6 +109,7 @@ sealed partial class Observer {
                     if(v.state!="page"||String.IsNullOrEmpty(v.finger)||prev==v.finger)break;
                     prev=v.finger;
                     checkedPages++;
+                    if(v.unread>0){why="unread";break;}
                 }
                 if(i==12||!WheelList(-240))break;
                 steps++;

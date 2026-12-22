@@ -115,6 +115,8 @@ class Purchases(unittest.TestCase):
         self.assertEqual(current["jobs"],[])
         self.assertTrue(self.poll33(v="0.35.2")["ops352"])
         self.assertEqual(self.get()["device"]["health33"]["v"],"0.35.2")
+        self.assertTrue(self.poll33(v="0.35.3")["ops353"])
+        self.assertEqual(self.get()["device"]["health33"]["v"],"0.35.3")
         for changes in (dict(unknown=3),dict(paused=1),dict(private="name"),
                         dict(detail=[[0,"probe","contact",10]]),dict(detail=[[0,"probe","title",1801]])):
             self.assertEqual(self.b("scan25",scan=self.rScan["scan"]|dict(nav=nav|changes),events=[]).status_code,409)

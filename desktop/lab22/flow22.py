@@ -87,7 +87,7 @@ class Outbox:
         def number(key):
             x=h.get(key,0) if isinstance(h,dict) else 0
             return x if type(x) is int and 0<=x<10**9 else 0
-        return dict(v="0.35.2" if getattr(self,"ops352",False) else "0.35.1" if getattr(self,"ops351",False) else "0.35.0",age=number("secondsSinceRead"),pending=number("pending"),
+        return dict(v="0.35.3" if getattr(self,"ops353",False) else "0.35.2" if getattr(self,"ops352",False) else "0.35.1" if getattr(self,"ops351",False) else "0.35.0",age=number("secondsSinceRead"),pending=number("pending"),
                     restarts=number("restarts"),uptime=number("uptime"))
 
     def learning_state(self):
@@ -144,6 +144,7 @@ class Outbox:
                 if batch and self.call("scan25",batch).get("ok"):
                     self.report.ack(batch)
                 reply = self.call("poll")
+                self.ops353=reply.get("ops353") is True
                 self.ops352=reply.get("ops352") is True
                 self.ops351=reply.get("ops351") is True
                 self.ops33=reply.get("ops33") is True
@@ -283,7 +284,6 @@ class DutyWatch:
         self.candidate={}
         self.last_move=0.
         self.last_signal={}
-        self.fair={}
 
     def send(self,op,g,anchor):
         now=time.monotonic()
@@ -304,7 +304,6 @@ class DutyWatch:
             self.visited.clear()
             self.candidate.clear()
             self.last_signal.clear()
-            self.fair.clear()
         if not key:return False
         g=v["group"]
         rooms=s["rooms"]
@@ -313,9 +312,11 @@ class DutyWatch:
         if v["readState"]=="checking":return False
         if g<=3 and g in rooms:
             rows=app.readers[g].items
-            baseline=g not in self.visited or now-self.visited[g]>150
+            recent=app.finder and app.finder.fresh_badge(TARGETS[g-1])
+            # Idle rooms no longer get synthetic visits every minute. A fresh badge
+            # can bridge the idle gap, but never replaces the append/identity proof.
+            baseline=(g not in self.visited or now-self.visited[g]>150) and not recent
             self.visited[g]=now
-            self.fair[g]=now
             store=app.history.stores[g-1]
             anchor=""
             if rows:
@@ -359,21 +360,15 @@ class DutyWatch:
         if getattr(app,"finder",None) is not None:return allowed
         if task is not None or v.get("fresh") or g in self.candidate:
             return allowed
-        # Keep the normal purchase queue first. Revisit customers on deadline;
-        # an unread badge only selects a room, it cannot authorize a reply.
-        if now-self.last_move<10 and g in rooms:return allowed
+        # Legacy standalone readers have neither a discovery queue nor a sweep.
+        # Only deadlines and an observed unread can initiate navigation.
         others=[i for i in rooms if i!=g]
-        def rank(i):
-            row=s["rows"].get(str(i),{})
-            due=row.get("state")=="待回群复核" or (row.get("state")=="等待人工" and s["now"]>=row["due"])
-            return (0 if due else 1 if now-self.visited.get(i,-120)>85 else 2 if v.get("unread")==i else 3,
-                    self.fair.get(i,0))
-        if others:
-            n=min(others,key=rank)
-            if g not in rooms or rank(n)[0]<3 or now-self.visited.get(n,-120)>=50:
-                self.fair[n]=now
-                self.last_move=now
-                v["dest"]=n
+        due=Finder.deadlines(dict(s,active=bool(key)))
+        dest=next((i for i in others if i in due),None)
+        if not dest and v.get("unread") in others:dest=v["unread"]
+        if dest and now-self.last_move>=2:
+            self.last_move=now
+            v["dest"]=dest
         return allowed
 
 
@@ -397,14 +392,17 @@ class PurchaseRooms(flow21.KnowledgeRooms):
 
     def page25(self,frame,g,d):
         f=self.finder
-        if f is None or self.outbox.current() or not f.sync().get("monitor"):return {"state":"busy"}
+        if f is None or not f.can_page():return {"state":"busy"}
         geo=self.guard(frame,g)
         if geo is None or composer(frame.pixels,geo,self.ocr,"")[0]!="empty":return {"state":"changed"}
         f.page=d
         f.next_read=0
         try:
             f.scan(frame.pixels,geo,self.ocr)
-            return dict(state="page",finger=f.last_side)
+            if not f.can_page():return {"state":"busy"}
+            if d==0:f.begin_sweep()
+            return dict(state="page",finger=f.last_side,unread=int(any(
+                i!=g and not f.blocked(f.names[i],time.monotonic()) for i in f.hints if i in f.names)))
         finally:f.page=0
 
     def guard(self,frame,g):
@@ -448,7 +446,8 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             now=time.monotonic()
             self.unknown_since=getattr(self,"unknown_since",0) or now
             if (now-self.unknown_since>=30 and now>=getattr(self,"retry_center",0)
-                    and (self.outbox.current() or self.finder.hints)):
+                    and (self.outbox.current() or self.finder.hints or
+                         self.finder.deadlines(self.outbox.schedule))):
                 self.retry_center=now+120
                 hit=idle_center(frame,geo,self.ocr)
                 if hit:
@@ -512,6 +511,9 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         key=(g,dest)
         if op=="S":
             self.search_state={"owned":self.search_state.get("owned","")}
+            if f and f.intent and f.intent[0]==dest and self.outbox.current():
+                f.intent=None
+                return {"state":"busy"}
             if f and f.start_visit(dest):
                 self.search_state["observing"]=True
         if self.search_state.get("observing") and (self.outbox.current() or not f.sync().get("monitor")):
@@ -596,6 +598,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                 self.finder.choose(v)
                 if v.get("dest",0)>4:v["query"]=query_for(v["query"])
             return v
+        if self.finder:self.finder.intent=None
         dest=actual_room(task)
         if "center31" in task:
             if not self.internal_allowed(task):return v
