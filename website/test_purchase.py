@@ -168,6 +168,8 @@ class Purchases(unittest.TestCase):
         row=(1,"in","客户甲","黄色礼盒有多少个？")
         self.assertEqual(self.observe35(row).status_code,409)
         self.feed["config"]=1
+        self.assertEqual(self.observe35(row).status_code,409)
+        self.feed["revision"]=2
         for _ in range(2):
             self.assertTrue(self.observe35(row,(2,"in","小吴(设计:部)","有样品。")).json["ok"])
         self.assertIsNone(self.b().json["job"])
@@ -203,6 +205,7 @@ class Purchases(unittest.TestCase):
         self.setup35()
         self.assertTrue(self.post("group25",**self.r25).json["ok"])
         self.feed["revision"]=2
+        self.feed["config"]=1
         entries=[(1,"in","顾客","请问"),(2,"in","设计师小吴","你好"),
                  (3,"in","顾客","价格？"),(4,"in","顾客乙","我的呢？"),(5,"out","","稍等"),
                  (6,"in","顾客","白色"),(7,"gap","",""),(8,"out","","你好"),
@@ -213,9 +216,178 @@ class Purchases(unittest.TestCase):
         self.assertEqual(r[4]["state"],"待核对")
         self.assertIsNone(r[7]["parent"])
         self.assertEqual(r[9]["question"],"还有货吗？")
-        self.assertTrue(self.post("learning35",staff=[],enabled=False,revision=0).json["ok"])
+        self.assertTrue(self.post("learning35",staff=[],enabled=False,revision=1).json["ok"])
         self.assertFalse(self.b().json["duty"]["learning35"]["active"])
         self.assertFalse(self.get()["jobs"])
+
+    def test35_global_staff_crud_and_limits(self):
+        self.setup35()
+        self.assertEqual(self.get()["learning35"]["staff"],[])
+        self.assertEqual(self.get()["learning35"]["revision"],0)
+        # Add batch with exact and NFKC/colon duplicates -> deduplicated, first spelling kept.
+        res=self.post("staff35",revision=0,add=["小吴（设计·部）","小吴(设计:部)","小林","小吴（设计·部）"])
+        self.assertEqual(res.status_code,200)
+        snap=self.get()["learning35"]
+        self.assertEqual(snap["staff"],["小吴（设计·部）","小林"])
+        self.assertEqual(snap["revision"],1)
+        # Stale revision and invalid inputs rejected.
+        self.assertEqual(self.post("staff35",revision=0,add=["新人"]).status_code,400)
+        for bad in (dict(add=[],remove=[]),dict(add=[" "]),dict(add=[" 小张"]),
+                    dict(add=["名"*61]),dict(add=["非法\n名"])):
+            self.assertEqual(self.post("staff35",revision=1,**bad).status_code,400)
+        # No-op add (existing NFKC variant) does not bump revision.
+        self.assertTrue(self.post("staff35",revision=1,add=["小吴(设计:部)"]).json["ok"])
+        self.assertEqual(self.get()["learning35"]["revision"],1)
+        # Toggling daytime observation without staff field preserves global staff list.
+        self.assertTrue(self.post("learning35",revision=1,enabled=False).json["ok"])
+        snap=self.get()["learning35"]
+        self.assertEqual((snap["enabled"],snap["revision"],snap["staff"]),(False,2,["小吴（设计·部）","小林"]))
+        # Remove by NFKC variant.
+        self.assertTrue(self.post("staff35",revision=2,remove=["小吴(设计:部)"]).json["ok"])
+        snap=self.get()["learning35"]
+        self.assertEqual((snap["revision"],snap["staff"]),(3,["小林"]))
+        # Large global staff save (> 8 KiB) succeeds; non-staff op > 8 KiB gets 413.
+        many=[f"内部员工昵称加长测试样本_{i:03d}_设计包装部" for i in range(200)]
+        self.assertGreater(len(p.enc(dict(op="staff35",revision=3,add=many)).encode()),8192)
+        self.assertEqual(self.post("staff35",revision=3,add=many).status_code,200)
+        self.assertEqual(len(self.get()["learning35"]["staff"]),201)
+        self.assertEqual(self.post("pause",value=True,pad="x"*9000).status_code,413)
+        # Non-admin session still blocked by console auth (is_admin/role).
+        self.c.set_cookie("session","guest")
+        self.assertEqual(self.c.get(self.api).status_code,403)
+        self.assertEqual(self.post("staff35",revision=4,add=["越权"]).status_code,403)
+
+    def test35_staff_migration_lossless_dedup_and_expansion(self):
+        self.discover25()
+        self.assertTrue(self.b("scan25",**dict(self.rScan,events=[
+            ["星光客户二群","群聊",True,"有未读"],
+            ["星光客户三群","群成员",False,"已查看"],
+        ])).json["ok"])
+        # Simulate a pre-migration database with legacy per-group lists and old global list.
+        legacy_global=["小吴（设计·部）"]+[f"原全局{i:02d}" for i in range(1,26)]  # 26
+        g5_staff=["小吴(设计:部)","原全局01"]+[f"群五{i:02d}" for i in range(1,15)]  # 16 (14 new)
+        g6_staff=["群五01"]+[f"群六{i:02d}" for i in range(1,16)]  # 16 (15 new)
+        g7_staff=[f"群七{i:02d}" for i in range(1,6)]  # 5 new
+        r1_staff=["原全局02","测试群员工甲","测试群员工乙"]  # 2 new -> total 62 > 40 > 16
+        with p.store(self.path+".orders") as db:
+            p.put(db,"staffUnified",False)
+            p.put(db,"learning35",dict(revision=3,enabled=True,staff=legacy_global))
+            rows=p.discovery.catalog(db)
+            rows["5"].update(staff=g5_staff,revision=2)
+            rows["6"].update(staff=g6_staff,revision=4)
+            rows["7"].update(staff=g7_staff,revision=1)
+            p.put(db,"directory25",rows)
+            rms=p.rooms(db)
+            rms[0]["staff"]=r1_staff
+            p.put(db,"rooms",rms)
+        # Trigger automatic migration on next store open.
+        snap=self.get()
+        merged=snap["learning35"]["staff"]
+        self.assertEqual(len(merged),62)
+        self.assertEqual(snap["learning35"]["revision"],4)
+        self.assertIn("小吴（设计·部）",merged)
+        self.assertNotIn("小吴(设计:部)",merged)
+        for name in ("原全局25","群五14","群六15","群七05","测试群员工甲","测试群员工乙"):
+            self.assertIn(name,merged)
+        # Legacy raw storage cleared and directory revisions incremented; migration is idempotent.
+        with p.store(self.path+".orders") as db:
+            self.assertTrue(p.cfg(db,"staffUnified",False))
+            raw_dir=p.cfg(db,"directory25",{})
+            self.assertEqual((raw_dir["5"]["revision"],raw_dir["6"]["revision"],raw_dir["7"]["revision"]),(3,5,2))
+            self.assertTrue(all(r["staff"]==[] for r in raw_dir.values()))
+            self.assertTrue(all(r["staff"]==[] for r in p.rooms(db)))
+        self.assertEqual(self.get()["learning35"]["revision"],4)
+        # Capacity expansion: up to 500 allowed, 501 rejected.
+        extra=[f"扩容员工{i:03d}" for i in range(62,500)]
+        self.assertEqual(self.post("staff35",revision=4,add=extra).status_code,200)
+        self.assertEqual(len(self.get()["learning35"]["staff"]),500)
+        self.assertEqual(self.post("staff35",revision=5,add=["第501人"]).status_code,400)
+        # Oversized pre-migration list (>500) migrates without truncation and allows deletion.
+        with p.store(self.path+".orders") as db:
+            p.put(db,"staffUnified",False)
+            rows=p.discovery.catalog(db)
+            rows["5"]["staff"]=[f"超限迁移{i:02d}" for i in range(10)]
+            p.put(db,"directory25",rows)
+        snap=self.get()
+        self.assertEqual(len(snap["learning35"]["staff"]),510)
+        rev=snap["learning35"]["revision"]
+        self.assertEqual(self.post("staff35",revision=rev,add=["再加一人"]).status_code,400)
+        self.assertEqual(self.post("staff35",revision=rev,remove=["超限迁移00"]).status_code,200)
+        self.assertEqual(len(self.get()["learning35"]["staff"]),509)
+
+    def test35_unified_day_classification_and_night_duty(self):
+        self.setup35()
+        self.assertTrue(self.b("scan25",**dict(self.rScan,events=[["星光客户二群","群聊",True,"有未读"]])).json["ok"])
+        # Add one staff member globally; daytime classification applies to BOTH room 5 and room 6.
+        self.assertTrue(self.post("staff35",revision=0,add=["统一员工（客服·组）"]).json["ok"])
+        for room,name in ((5,self.r25["name"]),(6,"星光客户二群")):
+            self.feed=dict(room=room,group=name,revision=2,config=1)
+            self.assertTrue(self.observe35(
+                (room*10+1,"in","顾客甲","礼盒有现货吗？"),
+                (room*10+2,"in","统一员工(客服:组)","有现货，今天可发"),
+            ).json["ok"])
+            rows=self.post("learnPage35",room=room,before=0).json["rows"]
+            self.assertEqual((rows[0]["kind"],rows[0]["state"],rows[0]["question"]),("员工","候选问答","礼盒有现货吗？"))
+        # Removing from global list switches future daytime messages back to customer.
+        self.assertTrue(self.post("staff35",revision=1,remove=["统一员工（客服·组）"]).json["ok"])
+        self.feed=dict(room=5,group=self.r25["name"],revision=3,config=2)
+        self.assertTrue(self.observe35((99,"in","统一员工(客服:组)","再来问一下")).json["ok"])
+        self.assertEqual(self.post("learnPage35",room=5,before=0).json["rows"][0]["kind"],"客户")
+        # Night duty: global staff change bumps all customer room revisions and cancels pending duty work.
+        self.move24(11*3600)
+        win=self.b().json["duty"]["window"]
+        b5=dict(anchor="a"*32,room=5,window=win,revision=3)
+        b6=dict(anchor="b"*32,room=6,window=win,revision=3)
+        self.assertTrue(self.b("dutyNew",**b5).json["ok"])
+        self.assertTrue(self.b("dutyNew",**b6).json["ok"])
+        self.move24(30)
+        self.assertTrue(self.b("dutyCheck",**b5).json["ok"])
+        notice=self.b().json["job"]
+        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,notice).json["ok"])
+        self.move24(31)
+        self.assertTrue(self.b("dutyCheck",**b5).json["ok"])
+        reply=self.b().json["job"]
+        self.assertEqual(reply["room"],5)
+        self.assertTrue(self.post("staff35",revision=2,add=["夜班客服"]).json["ok"])
+        self.assertNotEqual(self.b("take",reply).status_code,200)
+        snap=self.get()
+        self.assertEqual(snap["jobs"][0]["state"],"cancelled")
+        self.assertEqual(snap["duty"]["rows"]["6"]["state"],"值班已结束")
+        self.assertEqual({g["room"]:g["revision"] for g in snap["discovery"]["groups"] if g["room"]>4},{5:4,6:4})
+
+    def test35_legacy_group_compat_and_projections(self):
+        self.discover25()
+        self.assertTrue(self.b("scan25",**dict(self.rScan,events=[["星光客户二群","群聊",True,"有未读"]])).json["ok"])
+        self.assertTrue(self.post("staff35",revision=0,add=["小吴","小林"]).json["ok"])
+        # Admin snapshot projects the single global list onto discovery.groups and rooms.
+        snap=self.get()
+        self.assertTrue(all(g["staff"]==["小吴","小林"] for g in snap["discovery"]["groups"]))
+        self.assertTrue(all(r["staff"]==["小吴","小林"] for r in snap["rooms"]))
+        # Legacy worker poll (no X-Global-Staff header): projected into duty.staff and policy[4].
+        legacy=self.b().json["duty"]
+        self.assertNotIn("globalStaff",legacy)
+        self.assertEqual(legacy["staff"],{"1":["小吴","小林"],"2":["小吴","小林"],"3":["小吴","小林"]})
+        self.assertEqual(legacy["directory"]["5"][4],["小吴","小林"])
+        self.assertEqual(legacy["directory"]["6"][4],["小吴","小林"])
+        # New worker poll (X-Global-Staff: 1): compact rows + globalStaff once.
+        compact=self.c.post(
+            "/api/polaris-agent/purchase",
+            json={"worker":"0.25.1","op":"poll","station":self.sid},
+            headers={"Authorization":"Bearer "+self.key,"X-Global-Staff":"1"},
+        ).json["duty"]
+        self.assertEqual(compact["globalStaff"],["小吴","小林"])
+        self.assertEqual(compact["staff"],{})
+        self.assertEqual(compact["directory"]["5"][4],[])
+        self.assertEqual(compact["directory"]["6"][4],[])
+        # Legacy op=group25 edits the global list (>16 names allowed) and projects to all groups.
+        twenty=[f"兼容员工{i:02d}" for i in range(1,21)]
+        self.assertEqual(self.post("group25",room=5,name=self.r25["name"],revision=2,staff=twenty).status_code,200)
+        snap2=self.get()
+        self.assertEqual(snap2["learning35"]["staff"],twenty)
+        self.assertTrue(all(g["staff"]==twenty for g in snap2["discovery"]["groups"]))
+        legacy2=self.b().json["duty"]
+        self.assertEqual(legacy2["staff"]["1"],twenty)
+        self.assertEqual(legacy2["directory"]["6"][4],twenty)
 
     def test_directory_auto_and_untrusted_labels(self):
         self.discover25()

@@ -127,9 +127,9 @@ sealed partial class PurchaseDesk:Form {
         duty=L(d,"",17,11,717,65,10,true);B(d,"值班设置",763,20,145,Shift,true);
         L(d,"搜索群聊",17,91,100,30,10);Box(d,groupQuery,120,89,297);
         B(d,"白天观察设置",430,87,156,Global35);B(d,"查看问答",600,87,148,()=>Browse(true));
-        B(d,"员工昵称",763,87,145,Staff);
-        Table(d,groups,136,319,"群名称|群类型|值班|消息状态|员工",225,110,108,183,239);
-        groupQuery.TextChanged+=delegate{Groups();};groups.DoubleClick+=delegate{Staff();};
+        B(d,"内部人员名单",763,87,145,Staff);
+        Table(d,groups,136,319,"群名称|群类型|值班|消息状态",225,110,108,422);
+        groupQuery.TextChanged+=delegate{Groups();};
         var e=Tab("异常处理");
         open=L(e,"",17,8,895,43,10,true);
         Table(e,cases,60,328,"时间|单号|厂家|商品|原因|状态",144,76,137,157,235,115);
@@ -350,14 +350,15 @@ sealed partial class PurchaseDesk:Form {
     }
     void Global35(){
         var a=data.Get("learning35");if(a==null)return;
-        using(var f=Dialog("白天观察与全局员工名单",405)){
+        using(var f=Dialog("白天观察",230)){
             var on=Flag(f,"白天只记录客户群新文字，管理员可查看 7 天",a.Yes("enabled"),15);
-            L(f,"每行一个完整昵称，最多 40 人。各群可以另行补充。\r\n名单仅用于白天新记录，未列入的左侧发言按客户处理。",24,55,492,62,10);
-            var names=new TextBox{Multiline=true,AcceptsReturn=true,ScrollBars=ScrollBars.Vertical,Text=Join(a,"staff","\r\n")};
-            Box(f,names,24,125,490);names.Height=208;
+            L(f,"员工识别使用「内部人员名单」（全局 "+Names(a,"staff").Length+" 人）。\r\n未列入的左侧发言按客户处理。",24,55,492,62,10);
             if(Ask(f)!=DialogResult.OK)return;
-            Save(new{op="learning35",revision=a.N("revision"),enabled=on.Checked,staff=names.Lines.Select(x=>x.Trim()).Where(x=>x!="").ToArray()});
+            Save(new{op="learning35",revision=a.N("revision"),enabled=on.Checked});
         }
+    }
+    static string[] Names(Row r,string k){
+        return r!=null&&r.ContainsKey(k)&&r[k]!=null?((System.Collections.IEnumerable)r[k]).Cast<object>().Select(x=>x.ToString()).ToArray():new string[0];
     }
     async void Browse(bool learn){
         if(Editing||api==null)return;
@@ -441,7 +442,7 @@ sealed partial class PurchaseDesk:Form {
             foreach(var g in DirectoryRows.Where(i=>Match(i.S("name"),groupQuery))){
                 bool watch=g.Yes("duty")||g.N("room")<4&&ids.Contains(g.S("room"));
                 var s=shift.Get("rows").Get(g.S("room")).S("state");
-                Add(groups,g,g.S("name"),g.S("mode"),watch?"按时段值班":"不回复",g.Yes("unread")?"有未读":s!=""?s:g.S("status"),Join(g,"staff"));
+                Add(groups,g,g.S("name"),g.S("mode"),watch?"按时段值班":"不回复",g.Yes("unread")?"有未读":s!=""?s:g.S("status"));
             }
         });
     }
@@ -465,14 +466,26 @@ sealed partial class PurchaseDesk:Form {
         }
     }
     void Staff(){
-        var g=Chosen(groups);
-        if(g.S("mode")!="客户群"){MessageBox.Show(this,"请选择已核实的客户群。");return;}
-        using(var f=Dialog(g.S("name")+" · 员工昵称",347)){
-            L(f,"每行一个员工昵称，员工回复后取消值班提醒。",24,12,480,40,10);
-            var names=new TextBox{Multiline=true,AcceptsReturn=true,ScrollBars=ScrollBars.Vertical,Text=Join(g,"staff","\r\n")};
-            Box(f,names,24,65,490);names.Height=195;
+        // One global list of internal staff and admins for daytime observation and night duty.
+        var a=data.Get("learning35");
+        if(a==null){MessageBox.Show(this,"网站尚未升级，暂时无法管理内部人员名单。");return;}
+        var saved=Names(a,"staff");
+        using(var f=Dialog("内部人员名单 · 全局 "+saved.Length+" 人",488)){
+            L(f,"白天观察与下班值班共用这一份名单，无需逐群设置。\r\n名单内昵称的发言视为员工接手；未列入的左侧发言按客户处理。",24,12,492,58,10);
+            var list=new ListBox{SelectionMode=SelectionMode.MultiExtended,IntegralHeight=false};
+            list.Items.AddRange(saved);
+            Box(f,list,24,76,490);list.Height=190;
+            B(f,"删除所选",24,274,140,delegate{foreach(var x in list.SelectedItems.Cast<object>().ToArray())list.Items.Remove(x);});
+            L(f,"新增昵称（每行一个，可一次粘贴多人）",24,318,492,28,10);
+            var add=new TextBox{Multiline=true,AcceptsReturn=true,ScrollBars=ScrollBars.Vertical};
+            Box(f,add,24,348,490);add.Height=70;
             if(Ask(f)!=DialogResult.OK)return;
-            Save(new{op="group25",room=g.N("room"),revision=g.N("revision"),name=g.S("name"),staff=names.Lines.Select(x=>x.Trim()).Where(x=>x!="").ToArray()});
+            var kept=list.Items.Cast<object>().Select(x=>x.ToString()).ToArray();
+            var remove=saved.Where(x=>!kept.Contains(x)).ToArray();
+            var adds=add.Lines.Select(x=>x.Trim()).Where(x=>x!=""&&!kept.Contains(x)).Distinct().ToArray();
+            if(remove.Length+adds.Length==0)return;
+            Save(new{op="staff35",revision=a.N("revision"),add=adds,remove=remove},
+                remove.Length>0?"从全局名单删除 "+remove.Length+" 人？删除后其发言按客户处理。":null);
         }
     }
     void CaseVendor(){

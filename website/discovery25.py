@@ -25,9 +25,11 @@ def verified(x):
     return (4<x["room"]<=MAX_ROOM and group_name(x["name"]) and x["name"] not in TARGETS
             and x.get("proof") in ("群聊","群成员"))
 
-def policy(db):
-    # Only used by the paired employee desktop. No chat content in either direction.
-    return {i:[x["name"],x["mode"],x["revision"],x["duty"],x["staff"]]
+def policy(db,compact=False):
+    # Index 4 used to be the per-group staff list. Old workers still read it, so
+    # it carries the global list. New workers ask for compact rows and read globalStaff.
+    names=[] if compact else p.insights.staff(db)
+    return {i:[x["name"],x["mode"],x["revision"],x["duty"],names]
             for i,x in catalog(db).items() if x["room"]>4}
 
 def allowed(row):
@@ -37,7 +39,9 @@ def enabled(db):
     return [x["room"] for x in catalog(db).values() if allowed(x)]
 
 def state(db):
-    return dict(scan=p.cfg(db,"scan25",{}),groups=sorted(catalog(db).values(),
+    # Legacy admin desks show groups[].staff; it is the global list for every group.
+    names=p.insights.staff(db)
+    return dict(scan=p.cfg(db,"scan25",{}),groups=sorted((dict(row,staff=names) for row in catalog(db).values()),
         key=lambda x:(-x.get("first",0),x["room"])))
 
 def observe(db,b,transaction=None):
@@ -94,17 +98,16 @@ def observe(db,b,transaction=None):
     return dict(ok=True)
 
 def configure(db,b,actor):
+    # Legacy op=group25 from admin desks that still edit one group. They were
+    # shown the global list for that group, so the edited list replaces it.
     g=b["room"]
     rows=catalog(db)
     x=rows.get(str(g))
     check(type(g) is int and g>4 and x and x["name"]==b["name"],"请选择已确认的新群")
     check(type(b["revision"]) is int and x["revision"]==b["revision"],"设置有变，请刷新")
     check(allowed(x) and set(b)=={"op","room","name","revision","staff"},"群聊自动识别，旧页面请刷新后再试")
-    staff=b["staff"]
-    check(type(staff) is list and len(staff)<=16 and all(type(s) is str and s.strip()==s and 0<len(s)<=48 and s.isprintable() for s in staff))
-    if staff==x["staff"]:return dict(ok=True)
-    x.update(revision=x["revision"]+1,staff=staff,changed=p.clock())
-    p.put(db,"directory25",rows)
+    cfg=p.insights.settings(db)
+    names=p.insights.checked_names(b["staff"],cfg["staff"])
+    if names==cfg["staff"]:return dict(ok=True)
     p.log(db,"room25-"+str(g),"group25",actor)
-    p.duty.tick(db)
-    return dict(ok=True)
+    return p.insights.save(db,cfg,names,actor,"group25")

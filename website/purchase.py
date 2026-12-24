@@ -41,6 +41,9 @@ def digest(o):
 
 
 DEMO = "TEST2201"
+# Admin ops that may carry the whole global staff list (see console.py, nginx.inc).
+STAFF_OPS = ("learning35", "staff35", "group25")
+STAFF_BODY = 512 * 1024
 
 
 def defaults():
@@ -78,6 +81,7 @@ def store(path):
             center.init(db)
             assurance.init(db)
             insights.init(db)
+            insights.migrate_staff(db)
             alerts.init(db)
             for old in db.execute("""SELECT j.* FROM jobs j JOIN editor36 e ON j.id=e.job
                     WHERE j.state='queued' AND e.deadline<=?""", (clock(),)).fetchall():
@@ -131,12 +135,6 @@ def configure(db, body, user, vendors):
             and row["priority"] in (1, 2, 3)
         )
         check(row["role"] in ("采购测试", "测试群", "只读"))
-        team = row.get("staff", [])
-        check(
-            isinstance(team, list)
-            and len(team) <= 20
-            and all(type(x) == str and x.strip() and x.isprintable() and len(x) <= 60 for x in team)
-        )
         ids = row["vendors"]
         check(
             isinstance(ids, list) and all(type(x) is int and x in vendors for x in ids),
@@ -152,7 +150,7 @@ def configure(db, body, user, vendors):
                 vendors=ids,
                 priority=row["priority"],
                 format=row["format"],
-                staff=list(dict.fromkeys(team)),
+                staff=[],
                 role=row["role"],
             )
         )
@@ -383,7 +381,7 @@ def snapshot(db):
         center=center.snapshot(db),
         duty=duty.state(db),
         discovery=discovery.state(db),
-        rooms=rooms(db),
+        rooms=[dict(r,staff=insights.staff(db)) for r in rooms(db)],
         base=cfg(db, "revision", 1),
         paused=cfg(db, "paused", False),
         device=cfg(db, "device", {}),
@@ -671,12 +669,14 @@ def register(app, file, transaction, require):
                     return jsonify(**snapshot(db), vendors=vs)
             b = g.body
             op = b["op"]
-            if op in ("learning35","learnPage35","deliveries34"):
+            if op in ("learning35","staff35","learnPage35","deliveries34"):
                 with store(path) as db:
                     if op=="learnPage35":return jsonify(insights.page(db,b))
                     if op=="deliveries34":return jsonify(insights.deliveries(db,b))
+                    if op=="staff35":return jsonify(insights.edit_staff(db,b,g.actor))
                     return jsonify(insights.configure(db,b,g.actor))
             if op=="group25":
+                # Legacy per-group editor; it now edits the single global list.
                 with store(path) as db:
                     return jsonify(discovery.configure(db,b,g.actor))
             if op in ("dutySave","dutyTrial"):
@@ -760,8 +760,8 @@ def register(app, file, transaction, require):
                 if b["op"]=="observe35":return jsonify(insights.receive(db,b))
                 result=device(db,b,lookup)
                 if b["op"]=="poll":
-                    result.update(editor36=True,duty=duty.state(db,True),cards29=True,supplier30=True,ops31=True,ops33=True,ops351=True,ops352=True,ops353=True)
+                    result.update(editor36=True,duty=duty.state(db,True,request.headers.get("X-Global-Staff")=="1"),cards29=True,supplier30=True,ops31=True,ops33=True,ops351=True,ops352=True,ops353=True)
                     result["duty"]["learning35"]=insights.policy(db,result["duty"]["now"])
-                return jsonify(result)
+                return app.response_class(enc(result),mimetype="application/json")
         except (ValueError, KeyError, TypeError):
             return jsonify(ok=False), 409

@@ -30,7 +30,7 @@ def window(cfg,now):
     return day,key,phase,trial
 
 
-def state(db,private=False):
+def state(db,private=False,compact=False):
     cfg=settings(db)
     now=p.clock()
     day,key,phase,trial=window(cfg,now)
@@ -52,7 +52,12 @@ def state(db,private=False):
         # The worker compares the age of a first unread badge with this
         # server clock. A badge from before this shift cannot start a timer.
         data["shiftStart"]=int(datetime.strptime(day+" "+cfg["start"],"%Y-%m-%d %H:%M").replace(tzinfo=TZ).timestamp()) if key and not trial else 0
-        data.update(directory=p.discovery.policy(db),bindings=p.parallel.requested(db),monitor=not p.center.session(db) and not p.cfg(db,"paused",False),staff={str(r["room"]):r.get("staff",[]) for r in p.rooms(db)})
+        # One global staff list for night takeover. Workers that send
+        # X-Global-Staff get it once; older workers get it projected into the
+        # legacy per-room "staff" map and directory policy[4].
+        names=p.insights.staff(db)
+        if compact:data["globalStaff"]=names
+        data.update(directory=p.discovery.policy(db,compact),bindings=p.parallel.requested(db),monitor=not p.center.session(db) and not p.cfg(db,"paused",False),staff={} if compact else {str(r["room"]):names for r in p.rooms(db)})
     if not private:
         data.update(config=cfg,templates=DUTY_TEXT,desktop=p.cfg(db,"desk24",{}),wait=WAIT)
     return data
