@@ -122,7 +122,7 @@ def test_only_purchase_worker_pastes_a_validated_multiline_block():
     assert "new[]{17,86,86,17}" in paste and "new uint[]{0,0,2,2}" in paste
     assert 'type=="WeWorkWindow" && editor==bound.Handle' in paste
     assert "before==Lab.Tick() && Front()" in paste
-    assert "guard.Pasted(before,when,Lab.Tick(),position,Cursor.Position,Now)" in paste
+    assert 'guard.RecordSyntheticInput(before,when,Lab.Tick(),position,Cursor.Position,Now,"paste")' in paste
     assert paste.index("PurchaseFormat.ForRoom(text,active)") < paste.index("Clipboard.SetText(block")
     assert "before==GetClipboardSequenceNumber()" in paste
     assert worker.index("!NoticeInputReady()") < worker.index("await Inspect(v,'E')") < worker.index("ledger.Take(active")

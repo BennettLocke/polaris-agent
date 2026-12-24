@@ -200,9 +200,9 @@ class Reminder37Tests(unittest.TestCase):
             # Repeat tick (simulating service restart / next 20s poll) must NOT re-fetch or duplicate!
             r37.tick(self.orders_path, now + 20, fetcher=fake_fetch)
             r37.tick(self.orders_path, now + 60, fetcher=fake_fetch)
+            snap = self.get()
 
         self.assertEqual(calls, [("2026-12-25", "all", 20)])
-        snap = self.get()
         runs = snap["workReminder"]["runs"]
         self.assertEqual(len(runs), 1)
         self.assertEqual(runs[0]["id"], "uv:2026-12-25:morning:北极星测试群")

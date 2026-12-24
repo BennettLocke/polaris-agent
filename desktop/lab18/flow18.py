@@ -320,6 +320,9 @@ def serve(link, *, factory=Live, archive="Lab18Archive", inspect_action=None):
                 return
             op, g, d = request
             try:
+                if op == ord("X") and hasattr(rooms, "report_fault"):
+                    reply(rooms.report_fault(g, d))
+                    continue
                 frame = adaptive.receive(pipe)
                 if op==ord("H") and hasattr(rooms,"editor_gate") and not frame.scan:
                     reply(rooms.editor_gate(frame,g,d))

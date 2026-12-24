@@ -4,36 +4,68 @@ using System.Drawing;
 // Keep observations alive. Only navigation is gated. No keyboard contents are captured.
 sealed class InputGuard {
     long until;
+    long lastHumanAt;
     uint tick;
     bool first=true;
     Point cursor;
     public string reason="initial";
-    public int holds,smallMoves;
+    public int holds,smallMoves,syntheticInputs;
     public long Remaining(long now){return Math.Max(0,until-now);}
-#if LAB22
-    // Only the exact timestamp of our own four-event paste may advance the idle sample.
-    public bool Pasted(uint before,uint stamp,uint after,Point start,Point end,long now){
-        if(first||now<until||tick!=before||start!=cursor||end!=start||
-            after!=stamp||unchecked((int)(stamp-before))<=0)return false;
-        tick=after;
+    public bool HumanIdle(long minIdleMs,long now){return !first&&now-lastHumanAt>=minIdleMs;}
+    public bool ReleaseForegroundHold(long now,long minHumanIdleMs=2000){
+        if(first||reason!="foreground"||!HumanIdle(minHumanIdleMs,now))return false;
+        until=Math.Min(until,now);
         return true;
     }
+    // Precisely absorb our own SendInput timestamps (Ctrl+A, BackSpace, Delete, Ctrl+V, Esc)
+    // so GetLastInputInfo never causes the dedicated station script to lock itself out.
+    public bool RecordSyntheticInput(uint before,uint stamp,uint after,Point start,Point end,long now,
+                                     string kind="sendinput",bool allowDuringForegroundHold=false){
+        bool fgAllowed=allowDuringForegroundHold&&reason=="foreground"&&HumanIdle(2000,now);
+        if(first||(now<until&&!fgAllowed)||tick!=before||start!=cursor||end!=start)return false;
+        if(after!=before&&(after!=stamp||unchecked((int)(stamp-before))<=0))return false;
+        tick=after;
+        syntheticInputs++;
+        return true;
+    }
+#if LAB22
+    public bool Pasted(uint before,uint stamp,uint after,Point start,Point end,long now){
+        if(unchecked((int)(stamp-before))<=0||after!=stamp)return false;
+        return RecordSyntheticInput(before,stamp,after,start,end,now,"paste",false);
+    }
     public static bool TestPaste(){
-        var s=new InputGuard();var p=new Point(10,10);
-        s.Sample(100,p,false,true,0);
-        return !s.Pasted(100,3500,3500,p,p,2999)&&!s.Pasted(100,3500,3501,p,p,3600)&&
-            !s.Pasted(100,3500,3500,p,new Point(11,10),3600)&&s.Pasted(100,3500,3500,p,p,3600)&&
-            s.Sample(3500,p,false,true,3601)&&!s.Sample(3602,p,false,true,3602);
+        return TestSyntheticInput();
     }
 #endif
+    public static bool TestSyntheticInput(){
+        var s=new InputGuard();var p=new Point(10,10);
+        s.Sample(100,p,false,true,0);
+        if(s.RecordSyntheticInput(100,3500,3500,p,p,2999,"paste"))return false;
+        if(s.RecordSyntheticInput(100,3500,3501,p,p,3600,"paste"))return false;
+        if(s.RecordSyntheticInput(100,3500,3500,p,new Point(11,10),3600,"paste"))return false;
+        if(!s.RecordSyntheticInput(100,3500,3500,p,p,3600,"ctrl-a"))return false;
+        if(!s.RecordSyntheticInput(3500,3520,3520,p,p,3620,"backspace"))return false;
+        if(!s.RecordSyntheticInput(3520,3540,3540,p,p,3640,"delete"))return false;
+        if(!s.RecordSyntheticInput(3540,3580,3580,p,p,3680,"paste"))return false;
+        if(!s.Sample(3580,p,false,true,3681))return false;
+        if(s.Sample(3682,p,false,true,3682))return false;
+        // Foreground-only hold may accept Esc once human has been idle >= 2s.
+        if(!s.Sample(3682,p,false,true,8682))return false;
+        if(s.Sample(3682,p,false,false,8700)||s.reason!="foreground")return false;
+        if(!s.RecordSyntheticInput(3682,8750,8750,p,p,8750,"esc",true))return false;
+        if(!s.ReleaseForegroundHold(8760,2000))return false;
+        return s.Sample(8750,p,false,true,8760)&&s.syntheticInputs==5;
+    }
     public bool Sample(uint current,Point position,bool buttons,bool foreground,long now){
-        bool change=first||current!=tick||position!=cursor||buttons||!foreground;
+        bool humanInput=!first&&(current!=tick||position!=cursor||buttons);
+        bool change=first||humanInput||!foreground;
         if(change){
             bool jitter=!first&&foreground&&!buttons&&position!=cursor&&
                 Math.Abs(position.X-cursor.X)<=3&&Math.Abs(position.Y-cursor.Y)<=3;
-            long wait=first?3000:jitter?3500:15000;
+            long wait=first?3000:jitter?3500:5000;
             if(first||now>=until)holds++;
             if(jitter)smallMoves++;
+            if(first||humanInput)lastHumanAt=now;
             reason=first?"startup":!foreground?"foreground":buttons?"button":jitter?"small-move":position!=cursor?"pointer":unchecked((int)(current-tick))<0?"older-tick":"input-tick";
             until=Math.Max(until,now+wait);
             tick=current;cursor=position;first=false;
@@ -45,15 +77,17 @@ sealed class InputGuard {
         if(s.Sample(0xffffffff,p,false,false,0)||s.reason!="startup"||!s.Sample(0xffffffff,p,false,true,3001))return 11;
         p.X++;
         if(s.Sample(1,p,false,true,3010)||s.Sample(1,p,false,true,6200)||!s.Sample(1,p,false,true,6700))return 12;
-        if(s.Sample(2,p,false,true,6800)||s.Sample(2,p,false,true,21799)||!s.Sample(2,p,false,true,21800))return 13;
-        if(s.Sample(2,p,true,true,23000)||s.Sample(2,p,false,false,38000))return 14;
+        if(s.Sample(2,p,false,true,6800)||s.Sample(2,p,false,true,11799)||!s.Sample(2,p,false,true,11800))return 13;
+        if(s.Sample(2,p,true,true,13000)||s.Sample(2,p,false,false,18000))return 14;
         p.X++;
-        if(s.Sample(3,p,false,true,41000)||s.Sample(3,p,false,true,52999))return 15;
-        if(!s.Sample(3,p,false,true,53001))return 16;
-        if(s.Sample(2,p,false,true,53003)||s.reason!="older-tick")return 23;
+        if(s.Sample(3,p,false,true,20000)||s.Sample(3,p,false,true,23499))return 15;
+        if(!s.Sample(3,p,false,true,23500))return 16;
+        if(s.Sample(2,p,false,true,23503)||s.reason!="older-tick")return 23;
         p.X+=8;
-        if(s.Sample(4,p,false,true,71000)||s.reason!="pointer")return 24;
-        if(s.Sample(50,p,false,true,96000)||s.reason!="input-tick")return 25;
+        if(s.Sample(4,p,false,true,29000)||s.reason!="pointer")return 24;
+        if(s.Sample(50,p,false,true,35000)||s.reason!="input-tick")return 25;
+        if(!s.HumanIdle(2000,37000)||s.HumanIdle(2000,36999))return 26;
+        if(!TestSyntheticInput())return 27;
         return 0;
     }
 }

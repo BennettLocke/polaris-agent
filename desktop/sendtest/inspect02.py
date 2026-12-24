@@ -74,7 +74,7 @@ def composer(px, geo, reader, marker, *, notice_draft=False):
         # Dense multiline drafts must still pass exact_lines and button guards.
         # Never relax the empty-editor requirement before taking a job.
         if notice_draft and white>=.82:return 'draft',entry,None
-        return 'composer', None, None
+        return 'composer', entry, None
     yy, xx = np.nonzero(body.min(2) < 235)
     if not len(xx) or (max(xx) < 21 and max(xx)-min(xx) <= 2 and max(yy) < 37):
         return 'empty', entry, None

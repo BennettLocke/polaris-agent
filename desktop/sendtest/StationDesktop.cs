@@ -72,6 +72,13 @@ abstract class StationDesktop : Form {
         Require(info!=null&&((info.state=="running"&&info.polling==0)||
             new[]{"expired","closed","paused"}.Contains(info.state)),"请先暂停北极星轮询，确认后再试。");
     }
+    protected bool HasOpenMenu(){
+        if(bound==null)return false;
+        uint pid;
+        var gui=new Gui();gui.size=Marshal.SizeOf(gui);
+        uint tid=GetWindowThreadProcessId(bound.Handle,out pid);
+        return tid!=0&&pid==(uint)bound.Pid&&GetGUIThreadInfo(tid,ref gui)&&((gui.flags&0x1C)!=0||gui.menu!=IntPtr.Zero);
+    }
     protected IntPtr FocusedControl(){
         uint pid;
         var gui=new Gui();gui.size=Marshal.SizeOf(gui);

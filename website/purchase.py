@@ -85,9 +85,15 @@ def store(path):
             insights.migrate_staff(db)
             alerts.init(db)
             reminder.init(db)
-            for old in db.execute("""SELECT j.* FROM jobs j JOIN editor36 e ON j.id=e.job
+            for old in db.execute("""SELECT j.*, e.kind ekind FROM jobs j JOIN editor36 e ON j.id=e.job
                     WHERE j.state='queued' AND e.deadline<=?""", (clock(),)).fetchall():
-                transition(db, old, "review", "输入框占用超时，核对后处理")
+                timeout_reason = {
+                    "wecom_restore_failed": "企微窗口恢复超时，核对后处理",
+                    "composer_not_visible": "未检测到输入框超时，核对后处理",
+                    "editor_clear_failed": "输入框清空失败超时，核对后处理",
+                    "ambiguous": "发送结果回读超时，核对后处理",
+                }.get(old["ekind"] or "", "输入框占用超时，核对后处理")
+                transition(db, old, "review", timeout_reason)
             for status, new, timeout, reason in (
                 ("queued", "expired", 0, "超过有效期"),
                 ("reserved", "review", 90, "输入未确认"),
@@ -391,7 +397,8 @@ def snapshot(db):
         now=clock(),
         jobs=[
             dict(dict(x), data=json.loads(x["data"]), tag=digest(json.loads(x["data"])))
-            for x in db.execute("""SELECT j.*,e.since editorSince,e.due editorDue,e.closed editorClosed
+            for x in db.execute("""SELECT j.*,e.since editorSince,e.due editorDue,e.closed editorClosed,
+                e.attempt editorAttempt,e.kind editorKind
                 FROM jobs j LEFT JOIN editor36 e ON e.job=j.id ORDER BY j.rowid DESC LIMIT 100""")
         ],
     )
@@ -488,9 +495,24 @@ def transition(db, row, state, reason=""):
     reminder.on_job_transition(db, row, state, reason)
 
 
+RETRY_BACKOFF = (5, 10, 15, 30)
+RETRY_REASONS = {
+    "editor_busy": "输入框占用，等待复查",
+    "wecom_restore_failed": "企微窗口恢复失败，等待复查",
+    "composer_not_visible": "未检测到输入框，等待复查",
+    "editor_clear_failed": "输入框清空失败，等待复查",
+    "ambiguous": "发送结果不明，即将自动回读气泡",
+}
+REVIEW_REASONS = {
+    "suspected": "疑似已人工发送，需核对",
+    "history_gap": "聊天历史不足，无法确认是否已发",
+}
+EDITOR_KINDS = set(RETRY_REASONS) | set(REVIEW_REASONS) | {"healed"}
+
+
 def editor_event(db, row, b, incident, now):
     kind = b["kind"]
-    check(kind in ("editor_busy", "healed", "suspected", "history_gap") and b["phase"] in ("sample", "E"))
+    check(kind in EDITOR_KINDS and b["phase"] in ("sample", "E", "V", "restore"))
     check(re.fullmatch("[a-f0-9]{32}", b["eventId"]) and type(b["since"]) is int
           and type(b["attempt"]) is int and 0 <= b["attempt"] <= 100)
     if not db.execute("INSERT OR IGNORE INTO editor_events36 VALUES(?,?,?,?,?)",
@@ -506,14 +528,17 @@ def editor_event(db, row, b, incident, now):
         return dict(ok=True)
     since = incident["since"] if incident else now
     deadline = min(since + 600, row["until"] - 25)
-    due = min(now + (15, 30, 60, 120)[min(b["attempt"], 3)], deadline)
-    db.execute("""INSERT INTO editor36(job,station,since,attempt,due,deadline)
-        VALUES(?,?,?,?,?,?) ON CONFLICT(job) DO UPDATE SET due=excluded.due,attempt=excluded.attempt""",
-        (row["id"], b["station"], since, b["attempt"] + 1, due, deadline))
-    if kind != "editor_busy" or deadline <= now or row["state"] != "queued":
-        transition(db, row, "review", "疑似已发、历史不足或输入占用，需核对")
+    due = min(now + RETRY_BACKOFF[min(b["attempt"], len(RETRY_BACKOFF) - 1)], deadline)
+    db.execute("""INSERT INTO editor36(job,station,since,attempt,due,deadline,kind)
+        VALUES(?,?,?,?,?,?,?) ON CONFLICT(job) DO UPDATE SET due=excluded.due,attempt=excluded.attempt,kind=excluded.kind""",
+        (row["id"], b["station"], since, b["attempt"] + 1, due, deadline, kind))
+    if kind == "ambiguous" and row["state"] == "submitted" and row["grant_at"] > 0 and deadline > now:
+        db.execute("UPDATE jobs SET state='queued',updated=?,reason=? WHERE id=?",
+                   (now, RETRY_REASONS["ambiguous"], row["id"]))
+    elif kind not in RETRY_REASONS or deadline <= now or row["state"] != "queued":
+        transition(db, row, "review", REVIEW_REASONS.get(kind, "疑似已发、历史不足或故障超时，需核对"))
     else:
-        db.execute("UPDATE jobs SET reason='输入框占用，等待复查' WHERE id=?", (row["id"],))
+        db.execute("UPDATE jobs SET reason=? WHERE id=?", (RETRY_REASONS[kind], row["id"]))
     log(db, row["id"], kind)
     return dict(ok=True)
 
@@ -548,7 +573,7 @@ def device(db, b, lookup):
             # A confirmed click can be reconciled after connectivity returns.
             if state in ("confirmed", "verified", "unsent"):
                 return dict(ok=True)
-            check(state in ("submitted", "review", "reserved"))
+            check(state in ("submitted", "review", "reserved") or (state == "queued" and row["grant_at"] > 0))
             if op == "confirmed":
                 check(row["grant_at"] > 0)
                 transition(db, row, "confirmed")
@@ -595,7 +620,8 @@ def device(db, b, lookup):
             ORDER BY (json_type(data,'$.report33') IS NOT NULL OR json_type(data,'$.work_reminder') IS NOT NULL), (created+COALESCE(json_extract(data,'$.priority'),2)*20),rowid LIMIT 1""",
             (pilot.get("batch"),pilot.get("batch"),current,current,b.get("editor36") is True,b["station"],b.get("ops33") is True,b.get("reminder37") is True)).fetchone()
         if not row:
-            return dict(ok=True, job=None)
+            has_pending = bool(db.execute("SELECT 1 FROM jobs WHERE state IN ('queued','reserved','submitted')").fetchone())
+            return dict(ok=True, job=None, hasPending=has_pending)
         task = json.loads(row["data"])
     else:
         check(
@@ -641,10 +667,22 @@ def device(db, b, lookup):
         return dict(ok=False)
     if op == "poll":
         keys = {"id", "kind", "items", "ref", "original", "format", "room", "text", "receipt","more","event","trial","alert","manual","duty","supplier","center31","report33","work_reminder"}
-        retry = db.execute("SELECT since,attempt FROM editor36 WHERE job=?", (row["id"],)).fetchone()
+        retry = db.execute("SELECT since,attempt,kind FROM editor36 WHERE job=?", (row["id"],)).fetchone()
+        editor_retry = (
+            dict(
+                since=retry["since"],
+                attempt=retry["attempt"],
+                kind=retry["kind"] or "",
+                ambiguous=bool(retry["kind"] == "ambiguous" or row["grant_at"] > 0),
+            )
+            if retry
+            else None
+        )
         return dict(
-            editorRetry=dict(retry) if retry else None,
-            ok=True, job=dict({k: v for k, v in task.items() if k in keys}, tag=digest(task))
+            editorRetry=editor_retry,
+            ok=True,
+            hasPending=True,
+            job=dict({k: v for k, v in task.items() if k in keys}, tag=digest(task)),
         )
     if op == "take":
         check(task["kind"]!="群定位")

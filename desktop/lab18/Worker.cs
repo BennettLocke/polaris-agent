@@ -46,7 +46,7 @@ sealed partial class Observer : StationDesktop {
 #if LAB19
         public string ticket,reply;
 #if LAB22
-        public int matches,sweep;
+        public int matches,sweep,rescue,ambiguous;
         public string query,finger;
 #endif
         public int own;
@@ -134,7 +134,9 @@ sealed partial class Observer : StationDesktop {
         var task=Task.Run(()=>{
             var output=new BinaryWriter(p.StandardInput.BaseStream);
             output.Write((byte)op);
-            if(raw!=null){
+            if(op=='X'){
+                output.Write((byte)g);output.Write((byte)dest);
+            }else if(raw!=null){
                 output.Write((byte)g);output.Write((byte)dest);
                 string kind=op=='B'?(returning?"WCD":"WCU")+g:"WCA9";
                 output.Write(Encoding.ASCII.GetBytes(kind));
@@ -154,6 +156,12 @@ sealed partial class Observer : StationDesktop {
         Require(v!=null&&v.state!="error","reader-"+(v==null?"empty":v.error));
         return v;
     }
+#if LAB22
+    async Task ReportFault(int code){
+        if(reader==null||reader.HasExited)return;
+        try{await Call('X',active,code,null);}catch{}
+    }
+#endif
     bool Same(Bitmap now,bool compareChat=true){
         return now!=null&&title.SequenceEqual(Pixels(now,head))&&
             (!compareChat||body.SequenceEqual(Pixels(now,chat)))&&SameEntry(blank,Pixels(now,entry),entry.Width);
@@ -215,7 +223,13 @@ sealed partial class Observer : StationDesktop {
             var gate=await Call('R',expected,0,frame);
 #if LAB22
             if(gate.state=="editor"){
-                await ResolveEditor(gate,frame,1);
+                composerRescueTries=0;
+                await ResolveEditor(gate,frame,6);
+                preview="";
+                return null;
+            }
+            if(gate.rescue==1){
+                await RescueComposer(gate);
                 preview="";
                 return null;
             }
@@ -245,9 +259,12 @@ sealed partial class Observer : StationDesktop {
             if(gate.state!="pending"){
                 if(gate.state=="title")expected=0;
                 preview="";
-                Update("standby",gate.state=="busy"?"保留草稿，等待空输入框":gate.state=="title"?"当前会话未确认，请切回通知中心或已确认群":"等待聊天画面稳定",gate.state);
+                Update("standby",gate.state=="busy"?"检测到输入框非空，准备清理":gate.state=="composer_not_visible"?"未检测到输入框，准备自动恢复":gate.state=="title"?"当前会话未确认，请切回通知中心或已确认群":"等待聊天画面稳定",gate.state);
                 return null;
             }
+#if LAB22
+            composerRescueTries=0;
+#endif
             Require(gate.group>=1&&gate.group<=LastRoom&&(expected==0||expected==gate.group),"group");
             head=BoundsOf(gate.title);chat=BoundsOf(gate.chat);entry=BoundsOf(gate.entry);
             title=Pixels(frame,head);body=Pixels(frame,chat);blank=Pixels(frame,entry);
@@ -347,42 +364,7 @@ sealed partial class Observer : StationDesktop {
     }
 #if LAB22
     [DllImport("user32.dll")]static extern bool SetForegroundWindow(IntPtr window);
-    [DllImport("user32.dll")]static extern bool ShowWindowAsync(IntPtr window,int command);
     [DllImport("user32.dll")]static extern bool IsIconic(IntPtr window);
-    [DllImport("user32.dll")]static extern bool IsWindowEnabled(IntPtr window);
-    [DllImport("user32.dll")]static extern bool GetWindowPlacement(IntPtr window,ref Position placement);
-    [StructLayout(LayoutKind.Sequential)]struct Position{
-        public int length,flags,mode;public Point min,max;public Rect bounds;
-    }
-    long retryActivation;
-    void RecoverForeground(){
-        if(!WeWindow.Unlocked()){Update("standby","桌面已锁定，解锁后自动复核","locked");return;}
-        var list=WeWindow.All(true);
-        if(list.Count!=1){
-            Update("standby",list.Count==0?"等待企微登录或打开窗口":"检测到多个企微窗口，暂缓切换",list.Count==0?"missing":"multiple");
-            return;
-        }
-        var w=list[0];
-        if(w.Dpi!=96){Update("standby","请保持企微 100% 缩放","scale");return;}
-        bool mini=IsIconic(w.Handle);
-        if(unchecked((uint)Environment.TickCount-Lab.Tick())<30000 || Now<retryActivation ||
-           !IsWindowEnabled(w.Handle)||new[]{1,2,4,16,17,18,91,92}.Any(k=>GetAsyncKeyState(k)<0)){
-            Update("standby","企微未在前台，空闲 30 秒后自动复核",mini?"minimized":"background");return;
-        }
-        Safe();
-        if(!WeWindow.Unlocked()||unchecked((uint)Environment.TickCount-Lab.Tick())<30000)return;
-        retryActivation=Now+30000;
-        if(mini){
-            var placement=new Position();placement.length=Marshal.SizeOf(placement);
-            if(!GetWindowPlacement(w.Handle,ref placement)||(placement.flags&2)!=0){
-                Update("standby","请将企微恢复为普通窗口","minimized");return;
-            }
-            ShowWindowAsync(w.Handle,9);
-        }
-        bool ok=SetForegroundWindow(w.Handle);
-        Lab.Log("restore24",new{at=Lab.Now,mini,ok});
-        Update("standby",ok?"空闲恢复企微，准备重新核对":"等待 Windows 允许企微返回前台",ok?"restoring":"background");
-    }
 #endif
 #if LAB22 && !UNIFIED
     // Last legacy release can open only the pinned, staged desktop application.
@@ -426,11 +408,11 @@ sealed partial class Observer : StationDesktop {
                         if(!Front()){
                             Quiet();
 #if LAB22
-                            RecoverForeground();
+                            if(await RecoverForegroundDedicated())continue;
 #else
                             Update("standby","等待企微前台和解锁");
 #endif
-                            await Task.Delay(1500);continue;
+                            await Task.Delay(1200);continue;
                         }
                     }
                     CheckObserver();
@@ -497,7 +479,7 @@ sealed partial class Observer : StationDesktop {
 #if LAB19
             if(!SendLedger.Test())return 29;
 #if LAB22
-            if(!CheckPasteKeys()||!InputGuard.TestPaste())return 30;
+            if(!CheckPasteKeys()||!InputGuard.TestSyntheticInput()||!WindowRestorePlan.Test()||!EditorHealPolicy.Test())return 30;
 #endif
 #endif
             int code=InputGuard.Test();if(code==0)code=PreviewWait.Test();return code!=0?code:Schedule.Test();

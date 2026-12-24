@@ -15,13 +15,31 @@ def init(db):
     db.execute("""CREATE TABLE IF NOT EXISTS editor36(
         job TEXT PRIMARY KEY, station TEXT, since INTEGER, attempt INTEGER,
         due INTEGER, deadline INTEGER, closed INTEGER DEFAULT 0,
-        step INTEGER DEFAULT 0, first_id TEXT, last_id TEXT, retry INTEGER DEFAULT 0)""")
+        step INTEGER DEFAULT 0, first_id TEXT, last_id TEXT, retry INTEGER DEFAULT 0,
+        kind TEXT DEFAULT '')""")
+    try:
+        db.execute("ALTER TABLE editor36 ADD COLUMN kind TEXT DEFAULT ''")
+    except sqlite3.OperationalError:
+        pass
     db.execute("""CREATE TABLE IF NOT EXISTS editor_events36(
         event TEXT PRIMARY KEY, job TEXT, kind TEXT, phase TEXT, at INTEGER)""")
 
 
-KINDS = {"editor_busy": "输入框有未发送草稿（占用）", "suspected": "疑似已人工发送，需核对",
-         "history_gap": "聊天历史不足，无法确认是否已发"}
+KINDS = {
+    "editor_busy": "输入框有未发送内容（占用）",
+    "wecom_restore_failed": "企微窗口恢复失败（最小化/后台/遮挡）",
+    "composer_not_visible": "企微窗口可见但未检测到输入框",
+    "editor_clear_failed": "输入框连续清空与切群刷新均失败",
+    "ambiguous": "发送后未回读到气泡，结果待核对",
+    "suspected": "疑似已人工发送，需核对",
+    "history_gap": "聊天历史不足，无法确认是否已发",
+}
+
+
+def task_title(task, level):
+    if "work_reminder" in task or task.get("kind") == "工作提醒":
+        return level + " · 工作提醒异常待核对"
+    return level + " · 进货通知异常待核对"
 
 
 def close(db, job, now):
@@ -67,9 +85,9 @@ class Feishu:
                 raise ValueError("无法唯一确定收件人")
             self.receiver = rows[0]["user_id"]
 
-    def card(self, key, level, summary):
+    def card(self, key, level, summary, *, title=None):
         card = {"header": {"template": "red", "title": {"tag": "plain_text",
-                "content": level + " · 进货通知输入框待核对"}},
+                "content": title or (level + " · 进货通知异常待核对")}},
                 "elements": [{"tag": "div", "text": {"tag": "plain_text", "content": summary}},
                              {"tag": "action", "actions": [{"tag": "button", "type": "primary",
                               "text": {"tag": "plain_text", "content": "打开网站处理"}, "url": self.url}]}]}
@@ -106,12 +124,17 @@ def tick(db, client, now):
         group = task.get("supplier", {}).get("group") or task.get("work_reminder", {}).get("group") or task["room"]
         last = db.execute("""SELECT kind FROM editor_events36 WHERE job=? AND kind<>'healed'
             ORDER BY at DESC,rowid DESC LIMIT 1""", (key,)).fetchone()
-        fault = KINDS.get(last["kind"] if last else "", "输入框占用")
-        summary = (f"故障：{fault}\n站点：{row['station']}\n群：{group}\n"
+        kind = (last["kind"] if last else "") or (row["kind"] if "kind" in row.keys() else "")
+        fault = KINDS.get(kind, "输入框占用或发送受阻")
+        is_work = "work_reminder" in task or task.get("kind") == "工作提醒"
+        task_label = "工作提醒" if is_work else "进货通知"
+        level = "L1" if step == 0 else "L3"
+        title = task_title(task, level)
+        summary = (f"任务：{task_label}\n故障：{fault}\n站点：{row['station']}\n群：{group}\n"
                    f"单据：{row['ord']} / {task.get('ref', '')}\n"
                    f"持续：{(now-row['since'])//60} 分钟\n请打开网站核对，处理后点「已处理」或「已人工发送」停止提醒。")
         uid = uuid.uuid5(uuid.NAMESPACE_URL, f"{row['station']}/{key}/{row['since']}/{step}")
-        mid = client.card(str(uid), "L1" if step == 0 else "L3", summary)
+        mid = client.card(str(uid), level, summary, title=title)
         column = "first_id" if step == 0 else "last_id"
         with db:
             db.execute(f"UPDATE editor36 SET {column}=?,step=step+1,retry=0 WHERE job=? AND step=?",
