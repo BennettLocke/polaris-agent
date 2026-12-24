@@ -35,7 +35,7 @@ def wire(learning=False):
                 "POST",
                 "/api/polaris-agent/purchase",
                 json.dumps(b,ensure_ascii=not learning).encode(),
-                {"Authorization": "Bearer " + key, "Content-Type": "application/json"},
+                {"X-Global-Staff":"1","Authorization": "Bearer " + key, "Content-Type": "application/json"},
             )
             res = conn.getresponse()
             if res.status == 200:
@@ -349,8 +349,11 @@ class DutyWatch:
                 row=rows[-1]
                 msg=row.message
                 who=staff_key(msg.sender_name or "")
-                staff={staff_key(x) for x in store.staff}
-                staff.update(staff_key(x) for x in s.get("staff",{}).get(str(g),[]))
+                # The server sends one global staff list. Fall back to the
+                # legacy per-room projection when talking to an older server.
+                if "globalStaff" in s:names=s["globalStaff"]
+                else:names=[*store.staff,*s.get("staff",{}).get(str(g),[])]
+                staff={staff_key(x) for x in names}
                 text=(msg.text or "").strip()
                 if (msg.direction=="INBOUND" and msg.kind=="TEXT" and text and who
                         and row.source=="label" and row.score>=.88 and who not in staff

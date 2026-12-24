@@ -47,12 +47,13 @@ sealed partial class PurchaseDesk {
         if(!Rule.Yes("formal")||Rule.S("pending")==""||!unbindSupplier.Enabled||simulate.Enabled||
             !supplierStatus.Text.Contains("等待 B 核实"))throw new Exception("binding");
         Install(await Query(),5);
-        if(watchList.Items.Count!=5||current25!=5||!Selected25.Yes("duty")||Selected25.S("mode")!="客户群"||revision25!=1)
+        if(watchList.Items.Count!=5||current25!=5||!Selected25.Yes("duty")||Selected25.S("mode")!="客户群"||Selected25.N("revision")!=1||revision25!=0)
             throw new Exception("auto-customer");
         aliases25.Text="小吴";
         if(!save25.Enabled)throw new Exception("staff gate");
         await Write25();
-        if(!Selected25.Yes("duty")||revision25!=2||aliases25.Text!="小吴")throw new Exception("staff sync");
+        if(!Selected25.Yes("duty")||Selected25.N("revision")!=2||revision25!=1||aliases25.Text!="小吴"||Strings(Staff35,"staff").Single()!="小吴")throw new Exception("staff sync");
+        if(Strings(Selected25,"staff").Single()!="小吴")throw new Exception("staff projection");
         if(dutyStart.Text!="20:00"||dutyEnd.Text!="09:00"||dutyEnable.Checked||!d3.Checked||!dutyExamples.Text.Contains("即将上班"))throw new Exception("duty init");
         dutyEnable.Checked=true;dutyStyle.SelectedIndex=1;d2.Checked=false;dutySkip.Text="2027-01-01";
         await UpdateState();Gates();
@@ -136,10 +137,15 @@ OPS_HARNESS=HARNESS[:HARNESS.index("    async Task Flow")].replace(
         Save(new{op="dutySave",revision=c.N("revision"),enabled=true,start="20:00",end="09:00",
             rooms=c["rooms"],style="short",skip=new[]{"2027-01-01"}});await Sync();
         if(!duty.Text.Contains("已开启"))throw new Exception("shift");
+        var l=data.Get("learning35");
+        Save(new{op="staff35",revision=l.N("revision"),add=new[]{"小吴"},remove=new string[0]});
+        await Sync();
+        if(String.Join(",",Names(data.Get("learning35"),"staff"))!="小吴"||groups.Items[0].SubItems.Count!=4)throw new Exception("staff");
         var g=DirectoryRows.Single(x=>x.S("name")=="星光客户群");
-        Save(new{op="group25",room=g.N("room"),revision=g.N("revision"),name=g.S("name"),staff=new[]{"小吴"}});
+        Save(new{op="group25",room=g.N("room"),revision=g.N("revision"),name=g.S("name"),staff=new[]{"小吴","小林"}});
         await Sync();groupQuery.Text="星光";
-        if(groups.Items.Count!=1||groups.Items[0].SubItems[4].Text!="小吴")throw new Exception("staff");
+        if(groups.Items.Count!=1||String.Join(",",Names(data.Get("learning35"),"staff"))!="小吴,小林"||
+            Join(DirectoryRows.Single(x=>x.S("name")=="星光客户群"),"staff")!="小吴，小林")throw new Exception("legacy staff");
         Visit(4);var issue=data.Get("center").Rows("cases").First();
         Save(new{op="caseAction",id=issue.S("id"),revision=issue.N("revision"),state="已处理"});await Sync();
         if(data.Get("center").N("openCount")!=0)throw new Exception("case");

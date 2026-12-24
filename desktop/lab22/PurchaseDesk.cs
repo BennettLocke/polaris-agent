@@ -582,6 +582,8 @@ sealed partial class PurchaseDesk:Form {
     long current25,revision25;
     Row Directory25 {get{return data.Get("discovery");}}
     Row Selected25 {get{return Directory25.Rows("groups").FirstOrDefault(r=>r.N("room")==current25);}}
+    // One global list of internal staff and admins, shared by every customer group.
+    Row Staff35 {get{return data==null?null:data.Get("learning35");}}
     void Build25(){
         var page=Tab("群聊监控");
         scanHealth=L(page,"",16,6,607,37,10,true);
@@ -589,41 +591,40 @@ sealed partial class PurchaseDesk:Form {
         Box(page,groupFilter,720,10,192);
         Table(page,watchList,47,179,"群名|分类|值班|未读|上次查看|上次未读|最新状态",165,85,73,60,141,141,204);
         L(page,"自动识别客户群",17,237,365,30,10,true);
-        L(page,"员工昵称，每行一个（可留空）",451,237,350,30,10,true);
+        L(page,"内部人员名单（全局，所有群共用，每行一个）",451,237,350,30,10,true);
         aliases25.Multiline=true;aliases25.ScrollBars=ScrollBars.Vertical;
         Box(page,aliases25,451,272,290);aliases25.Height=99;
         scanInfo=L(page,"",16,277,422,105,10);
-        save25=B(page,"保存员工昵称",755,335,157,Save25,true);
-        L(page,"进货群不值班。原三个测试群和通知中心保持原用途。其他新群自动值班，点开会标已读。私聊不打开。",17,385,889,37,10);
+        save25=B(page,"保存名单",755,335,157,Save25,true);
+        L(page,"进货群不值班。原三个测试群和通知中心保持原用途。其他新群自动值班，点开会标已读。名单内昵称发言视为员工接手。",17,385,889,37,10);
         watchList.SelectedIndexChanged+=delegate{
             if(loading25||watchList.SelectedItems.Count==0)return;
             var row=(Row)watchList.SelectedItems[0].Tag;
-            if(changed25&&row.N("room")!=current25&&!Confirm("放弃未保存的群聊设置？")){Paint25();return;}
-            current25=row.N("room");changed25=false;Render25();
+            current25=row.N("room");Render25();
         };
         groupFilter.TextChanged+=delegate{if(!loading25)Paint25();};
         aliases25.TextChanged+=delegate{if(!loading25){changed25=true;Gates25();}};
     }
     void Gates25(){
-        var r=Selected25;
-        bool edit=online&&r!=null&&current25>4&&r.S("mode")=="客户群";
+        var s=Staff35;
+        bool edit=online&&s!=null;
         aliases25.Enabled=edit;
-        save25.Enabled=edit&&changed25&&revision25==r.N("revision");
-        groupFilter.Enabled=!changed25&&online;
+        save25.Enabled=edit&&changed25&&revision25==s.N("revision");
+        groupFilter.Enabled=online;
     }
     void Render25(){
-        var r=Selected25;
+        var r=Selected25;var s=Staff35;
         if(!changed25){
             loading25=true;
             try{
-                revision25=r.N("revision");
-                aliases25.Text=String.Join("\r\n",Strings(r,"staff"));
+                revision25=s.N("revision");
+                aliases25.Text=String.Join("\r\n",Strings(s,"staff"));
             }finally{loading25=false;}
         }
         scanInfo.Text=r==null?"登录网站后选择群聊。B 只登记确认过的群聊，不打开私聊。":
             r.S("name")+"\r\n"+(current25<=4?"原有群由进货和值班规则管理。":r.S("mode")=="进货群"?"只接收进货通知，不参与下班回复。":
             "首次确认 "+PD.Stamp(r.N("first"))+"    "+r.S("proof")+"\r\n"+
-            (revision25!=r.N("revision")?"网站已修改此群，请刷新后再试。":"自动值班，无需登记群名。员工发言视为接手。"))+
+            (s!=null&&revision25!=s.N("revision")?"网站已修改内部人员名单，请刷新后再试。":"自动值班，无需登记群名。名单内员工发言视为接手。"))+
             "\r\n"+Duty.Get("rows").Get(current25.ToString()).S("state");
         Gates25();
     }
@@ -653,15 +654,18 @@ sealed partial class PurchaseDesk:Form {
         Render25();
     }
     void Save25(){
-        if(!changed25||current25<=4||!online)return;
-        if(!Confirm("保存「"+Selected25.S("name")+"」的员工昵称？保存后会重新核对本群待处理消息。"))return;
+        if(!changed25||!online||Staff35==null)return;
+        if(!Confirm("保存全局内部人员名单？白天观察和下班值班会同时使用，并重新核对待处理消息。"))return;
         Run(Write25);
     }
     async Task Write25(){
-        var r=Selected25;
-        await Query(new{op="group25",room=current25,name=r.S("name"),revision=revision25,
-            staff=aliases25.Lines.Select(x=>x.Trim()).Where(x=>x.Length>0).ToArray()});
-        changed25=false;await UpdateState();Tell("已保存此群设置。B 将在下次同步时复核。");
+        var saved=Strings(Staff35,"staff");
+        var names=aliases25.Lines.Select(x=>x.Trim()).Where(x=>x.Length>0).Distinct().ToArray();
+        var remove=saved.Where(x=>!names.Contains(x)).ToArray();
+        var add=names.Where(x=>!saved.Contains(x)).ToArray();
+        if(remove.Length+add.Length>0)
+            await Query(new{op="staff35",revision=revision25,add=add,remove=remove});
+        changed25=false;await UpdateState();Tell("已保存内部人员名单。B 将在下次同步时复核。");
     }
 
     void BuildDuty(){

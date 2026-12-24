@@ -70,7 +70,9 @@ const states: Record<string, string> = {
 const stamp = (s: number) => new Date(s * 1000).toLocaleString("zh-CN", { hour12: false });
 async function request<T>(body?: object): Promise<T> {
   const payload = body ? JSON.stringify(body) : undefined;
-  if (payload && new TextEncoder().encode(payload).length > 8050) throw Error("选择过多，请精简后重试");
+  // Only the global staff list may exceed 8 KiB (server limit: 512 KiB).
+  const big = !!body && ["learning35","staff35"].includes((body as {op?:string}).op||"");
+  if (payload && new TextEncoder().encode(payload).length > (big ? 500000 : 8050)) throw Error(big ? "名单过长，请分批保存" : "选择过多，请精简后重试");
   const r = await fetch("/api/polaris/purchase", {
     method: body ? "POST" : "GET",
     body: payload,
@@ -92,7 +94,7 @@ const deskStates:Record<string,string>={
   busy:"请检查草稿或输入框",title:"等待识别群聊，请保持企微在已确认的群聊",layout:"等待窗口稳定",ready:"企微正在观察",input:"等待空闲",
   draft:"输入框有草稿",stopped:"B 已停止",blocked:"请检查 B 提示",waiting:"正在复核",scroll:"请回到聊天底部",unknown:"等待桌面状态",
 };
-type Seen25={room:number;name:string;mode:string;revision:number;staff:string[];first:number;duty:boolean;
+type Seen25={room:number;name:string;mode:string;revision:number;staff?:string[];first:number;duty:boolean;
   proof?:string;badge?:number;checked?:number;latest?:number;status?:string;unread?:boolean;bursts?:number};
 type Directory25={groups:Seen25[];scan:{at?:number;dots?:number;nav?:{direct:number;unknown:number;paused:number;detail:[number,string,string,number][]};other?:number;skipped?:number;total?:number;page?:number;full?:boolean}};
 const when25=(t?:number)=>t?stamp(t):"—";
@@ -245,7 +247,7 @@ function Internal({data,busy,save}:PanelProps){
 
 function Duty({data,busy,save}:PanelProps){
   const d=data.duty,c=d.config;
-  const [form,set]=useState(c),[skip,dates]=useState(c.skip.join("，")),[txt,search]=useState(""),[id,choose]=useState(0);
+  const [form,set]=useState(c),[skip,dates]=useState(c.skip.join("，")),[txt,search]=useState("");
   useEffect(()=>{set(c);dates(c.skip.join("，"))},[c.revision]);
   const t=d.templates[form.style],groups=data.discovery.groups.filter(x=>x.name.includes(txt.trim()));
   return <div className="o-stack"><article>
@@ -259,12 +261,11 @@ function Duty({data,busy,save}:PanelProps){
     </div><div><h4>回复预览</h4><pre>{["晚上　"+t.night,"凌晨　"+t.dawn,"早上　"+t.morning].join("\n\n")}</pre>
     <small>确认新消息后等待 {d.wait} 秒。无人接手时先通知内部群，核实后再回复原群，每群每晚最多一次。</small></div></div>
     </article>
-    {data.learning35&&<Learning data={data} saved={data.learning35} busy={busy} save={save} key={data.learning35.revision}/>}
+    {data.learning35&&<StaffList saved={data.learning35} busy={busy} save={save}/>}
+    {data.learning35&&<Learning data={data} saved={data.learning35} busy={busy} save={save}/>}
     <article><div className="o-bar"><h3>群聊监控 <small>上次扫描 {when25(data.discovery.scan.at)}</small></h3><label className="o-search"><Search size={16}/><input placeholder="查找群聊" value={txt} onChange={e=>search(e.target.value)}/></label></div>
     <Navigation351 data={data}/>
     {groups.map(x=><div key={x.room} className="o-row"><div><b>{x.name}</b><small>{x.mode}　{x.duty||x.room<4&&c.rooms.includes(x.room)?"按时段值班":"不回复"}　{x.unread?"有未读":""}　{d.rows[x.room]?.state||x.status}</small></div>
-      {x.mode==="客户群"&&<button onClick={()=>choose(x.room===id?0:x.room)}>{id===x.room?"收起":"员工昵称"}</button>}
-      {x.room===id&&x.mode==="客户群"&&<Staff key={x.revision} row={x} busy={busy} save={save} close={()=>choose(0)}/>}
     </div>)}
     {!groups.length&&<p>没有匹配的群聊</p>}</article></div>
 }
@@ -280,10 +281,31 @@ function Navigation351({data}:{data:Data}){
       </p>)}</>}
   </div>
 }
-function Staff({row,busy,save,close}:{row:Seen25;busy:boolean;save:Save;close:()=>void}){
-  const [value,set]=useState(row.staff.join("\n"));
-  return <div className="o-staff"><label>本群员工昵称（每行一个）<textarea rows={3} value={value} onChange={e=>set(e.target.value)}/></label>
-  <button className="primary" disabled={busy} onClick={async()=>{if(await save({op:"group25",room:row.room,revision:row.revision,name:row.name,staff:value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)},"员工昵称已保存"))close()}}>保存员工昵称</button></div>
+const lines35=(s:string)=>s.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+function StaffList({saved,busy,save}:{saved:Learning35;busy:boolean;save:Save}){
+  // The single global list of internal staff and admins, shared by daytime
+  // observation and night duty. Edits are add/remove so two admins never
+  // overwrite each other's full list.
+  const [adding,write]=useState(""),[query,find]=useState(""),[open,toggle]=useState(false);
+  const shown=saved.staff.filter(n=>n.toLowerCase().includes(query.trim().toLowerCase()));
+  const add=lines35(adding);
+  return <article className="o-staff35">
+    <div className="o-bar"><h3>内部人员名单 <small>全局 {saved.staff.length} 人 · 白天观察与下班值班共用</small></h3>
+      <button aria-expanded={open} onClick={()=>toggle(!open)}>{open?"收起名单":"查看与管理"}</button></div>
+    <p>名单内昵称的发言视为员工接手，不触发下班回复；未列入的左侧昵称按客户处理。所有客户群共用这一份名单，无需逐群设置。</p>
+    {open&&<div className="o-stack">
+      <label>新增昵称（每行一个，可一次粘贴多人）<textarea rows={3} value={adding} onChange={e=>write(e.target.value)}/></label>
+      <div className="o-actions"><button className="primary" disabled={busy||!add.length}
+        onClick={async()=>{if(await save({op:"staff35",revision:saved.revision,add},"已新增 "+add.length+" 个昵称"))write("")}}>加入名单</button>
+        <label className="o-search"><Search size={16}/><input placeholder="查找昵称" value={query} onChange={e=>find(e.target.value)}/></label></div>
+      <small>按完整昵称识别，每个最长 60 字，重复昵称自动合并。保存后 B 会重新核对待处理的值班消息。</small>
+      {!saved.staff.length&&<div className="o-empty">名单为空</div>}
+      <ul className="o-names35">{shown.map(n=><li key={n}><span>{n}</span>
+        <button aria-label={"删除 "+n} title="删除" disabled={busy}
+          onClick={()=>save({op:"staff35",revision:saved.revision,remove:[n]},"已删除「"+n+"」","从全局名单删除「"+n+"」？删除后其发言按客户处理。")}>×</button></li>)}</ul>
+      {!!query.trim()&&!shown.length&&<p>没有匹配的昵称</p>}
+    </div>}
+  </article>
 }
 function Cases({data,busy,save,go}:PanelProps&{go:(t:number,id?:number)=>void}){
   const [page,set]=useState<{rows:Fault[],offset:number}>(),[all,toggle]=useState(false),[err,warn]=useState("");
@@ -367,20 +389,18 @@ function Week({data,week}:{data:Data;week:Week34}){
 
 function Learning({data,saved,busy,save}:PanelProps&{saved:Learning35}){
   const [chosen,choose]=useState(0),[edit,change]=useState(false),[on,toggle]=useState(saved.enabled);
-  const [names,write]=useState(saved.staff.join("\n"));
+  useEffect(()=>{toggle(saved.enabled)},[saved.revision,saved.enabled]);
   const c=data.duty.config,groups=data.discovery.groups.filter(g=>g.mode==="客户群");
   const stats=saved.groups;
   return <article className="o-learn35">
     <div className="o-bar"><h3>白天观察 <small>{c.end} – {c.start} · 仅记录</small></h3>
       <span className={"o-tag "+(saved.active?"on":"")}>{!saved.enabled?"已关闭":!saved.active?"时段外或已暂停":["0.35.0","0.35.1","0.35.2","0.35.3"].includes(data.device.health33?.v||"")&&data.now-(data.device.at||0)<22?"观察已开启":"等待 B 连接"}</span></div>
     <p>只记录已确认客户群的新文字。管理员可查看 7 天，时间为 B 观察时间。候选问答按发言顺序关联，需人工核实。不会自动回复或写入知识库。</p>
-    <div className="o-bar"><small>全局名单 {saved.staff.length} 人 · 本机右侧发言按人工识别</small>
-      <button onClick={()=>change(!edit)}>{edit?"收起设置":"设置全局名单"}</button></div>
+    <div className="o-bar"><small>员工识别使用上方内部人员名单（{saved.staff.length} 人）· 本机右侧发言按人工识别</small>
+      <button onClick={()=>change(!edit)}>{edit?"收起设置":"观察设置"}</button></div>
     {edit&&<div className="o-stack">
       <label><input type="checkbox" checked={on} onChange={e=>toggle(e.target.checked)}/> 开启白天观察</label>
-      <label>全局员工昵称（每行一个）<textarea rows={4} value={names} onChange={e=>write(e.target.value)}/></label>
-      <small>按完整昵称识别，最多 40 人。可在下方群聊监控补充本群员工。全局名单只用于白天新记录，未列入的左侧昵称按客户处理。</small>
-      <div><button className="primary" disabled={busy} onClick={()=>save({op:"learning35",revision:saved.revision,enabled:on,staff:names.split(/\r?\n/).map(x=>x.trim()).filter(Boolean)},"白天观察设置已保存")}>保存观察设置</button></div>
+      <div><button className="primary" disabled={busy} onClick={()=>save({op:"learning35",revision:saved.revision,enabled:on},"白天观察设置已保存")}>保存观察设置</button></div>
     </div>}
     <h4>最近 7 天 · 客户群记录</h4>
     {!groups.length&&<p>尚未发现客户群</p>}

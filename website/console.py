@@ -189,8 +189,13 @@ def create_app(file=None, authorize=web_admin):
                     403,
                 )
         if request.method == "POST":
+            if request.path == "/api/polaris/purchase":
+                # Global staff list saves may exceed 8 KiB; every other op keeps 8 KiB.
+                request.max_content_length = purchase.STAFF_BODY
             require(request.is_json and isinstance(request.json, dict))
             g.body = request.json
+            if request.path == "/api/polaris/purchase" and g.body.get("op") not in purchase.STAFF_OPS:
+                require(len(request.data) <= 8192, 413)
             if request.path not in ("/api/polaris/codes", "/api/polaris/knowledge", "/api/polaris/purchase"):
                 g.sid = g.body.get("station")
                 require(isinstance(g.sid, str) and re.fullmatch("[0-9a-f]{8}", g.sid))
@@ -350,6 +355,6 @@ if __name__ == "__main__":
         port=18746,
         threads=4,
         connection_limit=60,
-        max_request_body_size=8192,
+        max_request_body_size=purchase.STAFF_BODY,
         clear_untrusted_proxy_headers=True,
     )

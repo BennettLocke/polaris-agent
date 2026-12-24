@@ -301,3 +301,45 @@ def test_expired_feed_or_blocked_group_cannot_start_navigation(sc,tmp_path):
     assert step(sc,f)=={"group":4}
     f.hints[2]=sc.clock
     assert step(sc,f)["dest"]==2
+
+
+def test_global_staff_compact_sync_and_night_takeover(sc,tmp_path):
+    calls=[]
+    f=finder(sc,tmp_path)
+    f.q.call=lambda op,body:(calls.append((op,body)),{"ok":True})[1]
+    f.q.schedule.update(
+        active=True,rooms=[5,6],window="w1",globalStaff=["值班员工甲"],
+        directory={"5":["客户甲群","客户群",2,True,[]],"6":["客户乙群","客户群",2,True,[]]},
+        rows={},
+    )
+    f.sync()
+    assert f.catalog[5][4]==["值班员工甲"] and f.catalog[6][4]==["值班员工甲"]
+    def row(sender,text):
+        return Obj(message=Obj(direction="INBOUND",kind="TEXT",text=text,sender_name=sender,status="ok"),
+                   source="label",score=0.99)
+    def show(room,items):
+        return f.commit(dict(group=room,items25=items,proved25=True,uncertain25=False),None)
+    base=[row("顾客","老消息")]
+    # Establish baseline in room 5 and room 6.
+    show(5,base)
+    show(6,base)
+    # Customer appends new message in room 5 -> two identical frames trigger dutyNew.
+    msgs=base+[row("顾客","今晚有货吗")]
+    show(5,msgs)
+    show(5,msgs)
+    assert [c[0] for c in calls]==["dutyNew"]
+    anchor=calls[0][1]["anchor"]
+    f.q.schedule["rows"]["5"]=dict(state="等待人工",anchor=anchor,due=sc.clock+30)
+    # Staff from globalStaff replies in room 5 -> cancels pending duty via dutyStop.
+    sc.clock+=10
+    f.q.schedule["read"]=sc.clock
+    takeover=msgs+[row("值班员工甲","马上为您查")]
+    show(5,takeover)
+    show(5,takeover)
+    assert [c[0] for c in calls]==["dutyNew","dutyStop"]
+    assert calls[1][1]["anchor"]==anchor
+    # Same globalStaff member speaking in room 6 never triggers dutyNew.
+    staff_only=base+[row("值班员工甲","我先发下报价")]
+    show(6,staff_only)
+    show(6,staff_only)
+    assert len(calls)==2

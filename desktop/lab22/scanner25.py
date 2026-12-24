@@ -326,6 +326,9 @@ class Finder:
             if getattr(self,"binding_ids",{}).get(name)!=token:self.failures.pop(name,None)
         self.binding_ids=dict(bindings)
         self.catalog={int(i):row for i,row in s.get("directory",{}).items()}
+        if "globalStaff" in s:
+            # Compact directory rows leave policy[4] empty; use the one global list.
+            for policy in self.catalog.values():policy[4]=s["globalStaff"]
         self.names=dict(enumerate(TARGETS,1))
         self.names.update({g:v[0] for g,v in self.catalog.items()})
         now=time.monotonic()
