@@ -9,6 +9,48 @@ using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 static class WindowRestorePlan {
+    public static bool IsValidVisibleSize(int w,int h){
+        return w>=390&&h>=320&&w<=6000&&h<=4000;
+    }
+    // Strict 3-tier main window selection:
+    // Tier 1: normal visible windows (390<=W<=6000 && 320<=H<=4000). Report "multiple" ONLY if >1 visible main window.
+    // Tier 2: if 0 visible, check minimized (Iconic) WeWorkWindow. Report "multiple" only if >1 iconic main window.
+    // Tier 3: if 0 visible & 0 iconic, check hidden WeWorkWindow (tray). Never report "multiple" on hidden helpers;
+    //         pick the single best candidate (largest area).
+    public static int SelectMainIndex(bool[] visible,bool[] iconic,bool[] isWeWork,int[] widths,int[] heights,out string outcome){
+        int n=visible.Length;
+        int visCount=0,visIdx=-1;
+        for(int i=0;i<n;i++){
+            if(visible[i]&&!iconic[i]&&IsValidVisibleSize(widths[i],heights[i])){
+                visCount++;
+                visIdx=i;
+            }
+        }
+        if(visCount>1){outcome="multiple";return -1;}
+        if(visCount==1){outcome="visible";return visIdx;}
+
+        int miniCount=0,miniIdx=-1;
+        for(int i=0;i<n;i++){
+            if(visible[i]&&iconic[i]&&isWeWork[i]){
+                miniCount++;
+                miniIdx=i;
+            }
+        }
+        if(miniCount>1){outcome="multiple";return -1;}
+        if(miniCount==1){outcome="minimized";return miniIdx;}
+
+        int bestIdx=-1;
+        long bestArea=-1;
+        for(int i=0;i<n;i++){
+            if(!visible[i]&&isWeWork[i]){
+                long area=(long)Math.Max(0,widths[i])*Math.Max(0,heights[i]);
+                if(bestIdx<0||area>bestArea){bestIdx=i;bestArea=area;}
+            }
+        }
+        if(bestIdx>=0){outcome="hidden";return bestIdx;}
+        outcome="missing";
+        return -1;
+    }
     public static bool NeedsSizeOrMove(Rectangle winRect,Rectangle workArea){
         if(workArea.Width<=0||workArea.Height<=0)return false;
         if(winRect.Width<720||winRect.Height<520)return true;
@@ -34,7 +76,45 @@ static class WindowRestorePlan {
         if(!NeedsSizeOrMove(new Rectangle(-3000,-3000,1080,760),screen))return false;
         if(!NeedsSizeOrMove(new Rectangle(1500,80,1080,760),screen))return false;
         var norm=ComputeNormalBounds(screen);
-        return !NeedsSizeOrMove(norm,screen)&&norm.Width>=1080&&norm.Height>=740&&screen.Contains(norm);
+        if(NeedsSizeOrMove(norm,screen)||norm.Width<1080||norm.Height<740||!screen.Contains(norm))return false;
+        string outcome;
+        // 1 normal visible main window + hidden & 0x0/tiny WeWorkWindow helpers -> selects visible main, never multiple.
+        int idx=SelectMainIndex(
+            new[]{false,true,true,false,true},
+            new[]{false,false,false,false,false},
+            new[]{true,true,true,true,true},
+            new[]{0,1280,0,800,120},
+            new[]{0,860,0,600,40},
+            out outcome);
+        if(idx!=1||outcome!="visible")return false;
+        // 2 real visible main windows -> multiple.
+        idx=SelectMainIndex(
+            new[]{true,true,false},
+            new[]{false,false,false},
+            new[]{true,true,true},
+            new[]{1200,1100,0},
+            new[]{800,760,0},
+            out outcome);
+        if(idx!=-1||outcome!="multiple")return false;
+        // 0 visible + 1 minimized + multiple hidden helpers -> minimized.
+        idx=SelectMainIndex(
+            new[]{false,true,false},
+            new[]{false,true,false},
+            new[]{true,true,true},
+            new[]{0,0,900},
+            new[]{0,0,600},
+            out outcome);
+        if(idx!=1||outcome!="minimized")return false;
+        // 0 visible + 0 minimized + multiple hidden tray WeWorkWindow -> picks largest hidden handle, never multiple.
+        idx=SelectMainIndex(
+            new[]{false,false,false},
+            new[]{false,false,false},
+            new[]{true,true,true},
+            new[]{0,1100,200},
+            new[]{0,740,100},
+            out outcome);
+        if(idx!=1||outcome!="hidden")return false;
+        return true;
     }
 }
 
@@ -150,6 +230,39 @@ sealed partial class Observer {
         }
         return GetForegroundWindow()==hwnd;
     }
+    async Task<bool> TryWakeTrayProcessAsync(){
+        if(!WeWindow.ProcessRunning()||Now<retryTrayLaunch)return false;
+        string exe=WeWindow.ExecutablePath();
+        if(String.IsNullOrEmpty(exe))return false;
+        retryTrayLaunch=Now+8000;
+        try{
+            using(var p=Process.Start(new ProcessStartInfo(exe){UseShellExecute=false})){}
+            Lab.Log("restore24",new{at=Lab.Now,action="tray-wake"});
+            await Task.Delay(700);
+            return true;
+        }catch(Exception ex){
+            Lab.Log("restore24",new{at=Lab.Now,action="tray-wake-err",err=ex.GetType().Name});
+            return false;
+        }
+    }
+    WeWindow PickWeComWindowTiered(out string outcome){
+        // Tier 1: normal visible main windows (390<=W<=6000 && 320<=H<=4000).
+        var visible=WeWindow.All(false);
+        if(visible.Count>1){outcome="multiple";return null;}
+        if(visible.Count==1){outcome="visible";return visible[0];}
+
+        // Tier 2: minimized (Iconic) main windows (only when 0 visible).
+        var iconic=WeWindow.FindMainWindows(true,false).Where(x=>x.Iconic).ToList();
+        if(iconic.Count>1){outcome="multiple";return null;}
+        if(iconic.Count==1){outcome="minimized";return iconic[0];}
+
+        // Tier 3: hidden WeWorkWindow (tray) only when 0 visible & 0 iconic.
+        // Never report "multiple" on hidden helper handles; pick the single best candidate.
+        var hidden=WeWindow.FindMainWindows(true,true).Where(x=>!x.Visible&&x.Class=="WeWorkWindow").ToList();
+        if(hidden.Count>0){outcome="hidden";return hidden[0];}
+        outcome="missing";
+        return null;
+    }
     async Task<bool> RecoverForegroundDedicated(){
         if(!WeWindow.Unlocked()){
             Update("standby","桌面已锁定，解锁后自动复核","locked");
@@ -162,42 +275,31 @@ sealed partial class Observer {
         if(Now<retryActivation)return false;
         retryActivation=Now+2500;
         Safe();
-        var all=WeWindow.FindMainWindows(true,true);
-        var mains=all.Where(x=>x.Class=="WeWorkWindow").ToList();
-        if(mains.Count==0)mains=all;
-        if(mains.Count==0){
-            if(WeWindow.ProcessRunning()){
-                string exe=WeWindow.ExecutablePath();
-                if(!String.IsNullOrEmpty(exe)&&Now>=retryTrayLaunch){
-                    retryTrayLaunch=Now+8000;
-                    try{
-                        using(var p=Process.Start(new ProcessStartInfo(exe){UseShellExecute=false})){}
-                        Lab.Log("restore24",new{at=Lab.Now,action="tray-wake"});
-                        await Task.Delay(700);
-                        all=WeWindow.FindMainWindows(true,true);
-                        mains=all.Where(x=>x.Class=="WeWorkWindow").ToList();
-                        if(mains.Count==0)mains=all;
-                    }catch(Exception ex){
-                        Lab.Log("restore24",new{at=Lab.Now,action="tray-wake-err",err=ex.GetType().Name});
-                    }
-                }
-            }
-            if(mains.Count==0){
-                restoreFailures++;
-                if(restoreFailures>=2){
-                    await ReportFault(1);
-                    restoreFailures=0;
-                }
-                Update("standby",WeWindow.ProcessRunning()?"企微在托盘中，尝试唤醒失败，等待重试":"等待企微登录或打开窗口",
-                    WeWindow.ProcessRunning()?"wecom_restore_failed":"missing");
-                return false;
-            }
-        }
-        if(mains.Count>1){
+        string tier;
+        var w=PickWeComWindowTiered(out tier);
+        if(tier=="multiple"){
             Update("standby","检测到多个企微窗口，暂缓切换","multiple");
             return false;
         }
-        var w=mains[0];
+        if(w==null&&WeWindow.ProcessRunning()){
+            if(await TryWakeTrayProcessAsync()){
+                w=PickWeComWindowTiered(out tier);
+                if(tier=="multiple"){
+                    Update("standby","检测到多个企微窗口，暂缓切换","multiple");
+                    return false;
+                }
+            }
+        }
+        if(w==null){
+            restoreFailures++;
+            if(restoreFailures>=2){
+                await ReportFault(1);
+                restoreFailures=0;
+            }
+            Update("standby",WeWindow.ProcessRunning()?"企微在托盘中，尝试唤醒失败，等待重试":"等待企微登录或打开窗口",
+                WeWindow.ProcessRunning()?"wecom_restore_failed":"missing");
+            return false;
+        }
         if(w.Dpi!=96){
             Update("standby","请保持企微 100% 缩放","scale");
             return false;
@@ -211,6 +313,11 @@ sealed partial class Observer {
             ShowWindow(w.Handle,9); // SW_RESTORE
         }
         if(wasHidden||wasMini)await Task.Delay(250);
+        // If showing a hidden candidate didn't surface a real visible main window, fall back to WXWork.exe tray wake.
+        if(wasHidden&&WeWindow.All(false).Count==0&&await TryWakeTrayProcessAsync()){
+            var woken=WeWindow.All(false);
+            if(woken.Count==1){w=woken[0];}
+        }
         Rect wr;
         if(GetWindowRect(w.Handle,out wr)){
             var winRect=Rectangle.FromLTRB(wr.x,wr.y,wr.right,wr.bottom);
@@ -231,13 +338,13 @@ sealed partial class Observer {
                 await DismissOverlayWithEsc(true);
                 guard.ReleaseForegroundHold(Now,2000);
                 restoreFailures=0;
-                Lab.Log("restore24",new{at=Lab.Now,wasHidden,wasMini,ok=true});
+                Lab.Log("restore24",new{at=Lab.Now,tier,wasHidden,wasMini,ok=true});
                 Update("standby","已自动恢复企微窗口，准备核对","restoring");
                 return true;
             }
         }
         restoreFailures++;
-        Lab.Log("restore24",new{at=Lab.Now,wasHidden,wasMini,ok=false,restoreFailures});
+        Lab.Log("restore24",new{at=Lab.Now,tier,wasHidden,wasMini,ok=false,restoreFailures});
         if(restoreFailures>=2){
             await ReportFault(1);
             restoreFailures=0;

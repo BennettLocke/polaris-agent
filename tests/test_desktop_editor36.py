@@ -358,6 +358,44 @@ class TestDriver {
         Check(g.RecordSyntheticInput(9140, 9160, 9160, p, p, 9160, "paste"), "syn-paste");
         Check(g.RecordSyntheticInput(9160, 9180, 9180, p, p, 9180, "esc"), "syn-esc");
         Check(g.Sample(9180, p, false, true, 9185), "not-self-locked");
+        // Verify 3-tier WeWorkWindow selection:
+        // (1) 1 normal visible main window + N hidden / 0x0 / tiny WeWorkWindow helpers -> picks main, NOT multiple.
+        string outcome;
+        int picked = WindowRestorePlan.SelectMainIndex(
+            new[] { false, false, true, true, true, false },
+            new[] { false, false, false, false, false, false },
+            new[] { true, true, true, true, true, true },
+            new[] { 0, 1080, 0, 1280, 100, 500 },
+            new[] { 0, 720, 0, 820, 80, 400 },
+            out outcome);
+        Check(picked == 3 && outcome == "visible", "1-visible-plus-hidden-0x0-helpers");
+        // (2) 2 real visible main windows -> multiple.
+        picked = WindowRestorePlan.SelectMainIndex(
+            new[] { true, true, false },
+            new[] { false, false, false },
+            new[] { true, true, true },
+            new[] { 1280, 1024, 0 },
+            new[] { 820, 700, 0 },
+            out outcome);
+        Check(picked == -1 && outcome == "multiple", "2-real-visible-windows");
+        // (3) 0 visible + 1 minimized + N hidden helpers -> minimized, NOT multiple.
+        picked = WindowRestorePlan.SelectMainIndex(
+            new[] { false, true, false },
+            new[] { false, true, false },
+            new[] { true, true, true },
+            new[] { 0, 0, 1200 },
+            new[] { 0, 0, 800 },
+            out outcome);
+        Check(picked == 1 && outcome == "minimized", "1-minimized-plus-hidden-helpers");
+        // (4) 0 visible + 0 minimized + multiple hidden tray WeWorkWindow -> single largest hidden handle, NEVER multiple.
+        picked = WindowRestorePlan.SelectMainIndex(
+            new[] { false, false, false },
+            new[] { false, false, false },
+            new[] { true, true, true },
+            new[] { 0, 960, 1280 },
+            new[] { 0, 640, 800 },
+            out outcome);
+        Check(picked == 2 && outcome == "hidden", "multi-hidden-tray-no-multiple");
         Console.WriteLine("CSHARP_OK");
     }
 }
