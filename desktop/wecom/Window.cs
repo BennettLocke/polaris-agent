@@ -77,9 +77,9 @@ sealed class WeWindow {
         if((!vis||mini)&&!isMain)return true;
         bool gotClient=GetClientRect(h,out r);
         if(!mini&&vis){
-            if(!gotClient)return true;
-            if(!includeHidden&&(r.R<390||r.B<320||r.R>6000||r.B>4000))return true;
-            if(includeHidden&&!isMain&&(r.R<390||r.B<320||r.R>6000||r.B>4000))return true;
+            // Always require normal client bounds for visible windows so 0x0/tiny ghost WeWorkWindow
+            // helpers are never counted as duplicate main windows.
+            if(!gotClient||r.R<390||r.B<320||r.R>6000||r.B>4000)return true;
         }
         string v="";
         try{using(var p=Process.GetProcessById((int)id))v=p.MainModule.FileVersionInfo.FileVersion;}catch{}
