@@ -33,11 +33,11 @@ def week(db,now):
     days={n:dict(blank(),day=p.assurance.day_label(n)) for n in range(first,first+KEEP,DAY)}
     vendors={}
     alljobs=blank()
-    for row in db.execute("""SELECT created,state,json_extract(data,'$.vendor') vendor,
+    for row in db.execute("""SELECT created,state,reason,json_extract(data,'$.vendor') vendor,
         json_type(data,'$.supplier') formal FROM jobs WHERE created>=? AND created<?
         AND json_extract(data,'$.kind')='进货' AND json_extract(data,'$.origin')='自动'""",(first,first+KEEP)):
         status=row["state"]
-        category=("sent" if status in ("confirmed","verified") else
+        category=("sent" if status in ("confirmed","verified") or row["reason"]=="已人工发送" else
                   "waiting" if status in ("queued","reserved","submitted") else
                   "review" if status=="review" else "failed")
         v=row["vendor"]

@@ -26,7 +26,7 @@ def wire(learning=False):
             if learning:
                 if b["op"]!="observe35" or len(line)>7400:raise ValueError()
             elif (
-                b["op"] not in ("scan25","dutyNew","dutyStop","dutyCheck","poll", "take", "submit", "confirmed", "uncertain", "found", "missing", "multiple", "unresolved")
+                b["op"] not in ("editorEvent","checkTake","checkSubmit","scan25","dutyNew","dutyStop","dutyCheck","poll", "take", "submit", "confirmed", "uncertain", "found", "missing", "multiple", "unresolved")
                 or len(line) > (7300 if b["op"]=="scan25" else 600)
             ):
                 raise ValueError()
@@ -101,6 +101,8 @@ class Outbox:
         with self.lock:
             data = {"op": action}
             if action=="poll":
+                if getattr(self,"editor36",False):
+                    data["editor36"]=True
                 data.update(desk="unknown",current=0)
                 if getattr(self,"cards29",False):
                     data["cards29"]=True
@@ -125,6 +127,10 @@ class Outbox:
                 data.update(task)
             elif task:
                 data.update({k: task[k] for k in ["id", "room", "tag"]})
+                if action=="editorEvent":
+                    data.update({k:task[k] for k in ("eventId","kind","phase","since","attempt")})
+                elif action in ("checkTake","take","missing","multiple","unresolved") and task.get("_retry"):
+                    data["attempt"]=task["_retry"]["attempt"]
             self.proc.stdin.write(json.dumps(data).encode() + b"\n")
             self.proc.stdin.flush()
             return json.loads(self.proc.stdout.readline(1048577))
@@ -144,6 +150,8 @@ class Outbox:
                 if batch and self.call("scan25",batch).get("ok"):
                     self.report.ack(batch)
                 reply = self.call("poll")
+                enabled=getattr(self,"editor36",False)
+                self.editor36=reply.get("editor36") is True
                 self.ops353=reply.get("ops353") is True
                 self.ops352=reply.get("ops352") is True
                 self.ops351=reply.get("ops351") is True
@@ -152,7 +160,9 @@ class Outbox:
                 self.supplier30=reply.get("supplier30") is True
                 self.cards29=reply.get("cards29") is True
                 self.schedule=dict(reply.get("duty",{}),read=time.monotonic())
-                job = reply.get("job")
+                job = reply.get("job") if enabled and self.editor36 else None
+                if job and reply.get("editorRetry"):
+                    job["_retry"]=reply["editorRetry"]
                 self.next = (time.monotonic(), from_queue(job)) if job else None
                 result = (
                     "waiting"
@@ -188,9 +198,24 @@ class Outbox:
         if pair and time.monotonic() - pair[0] < 12:
             return pair[1]
 
+    def editor_event(self, task, kind, phase):
+        import secrets
+        retry=task.get("_retry",{})
+        event=dict(task,eventId=secrets.token_hex(16),kind=kind,phase=phase,
+                   since=retry.get("since",int(time.time())),attempt=retry.get("attempt",0))
+        if kind!="healed":
+            self.next=None
+        try:
+            return self.call("editorEvent",event).get("ok") is True
+        except (OSError,ValueError):
+            return False
+
     def grant(self, task, op):
         self.next = None
         try:
+            if op in ("take","submit"):
+                if not self.editor36 or not self.call("check"+op.title(),task).get("ok"):
+                    return False
             return self.call(op, task).get("ok") is True
         except (OSError, ValueError):
             return False
@@ -372,6 +397,36 @@ class DutyWatch:
         return allowed
 
 
+def history_risk(rows, stamps, since, now, text, incomplete):
+    # Only a centered, unambiguous time marker preceding the fault can prove coverage.
+    import datetime
+    import re
+    if incomplete or not rows or not 0 <= now-since <= 600:
+        return "history_gap"
+    day=datetime.datetime.fromtimestamp(now)
+    anchor=None
+    for label,bottom in stamps:
+        if re.fullmatch(r"(?:[01]?\d|2[0-3]):[0-5]\d",label):
+            h,m=map(int,label.split(":"))
+            at=day.replace(hour=h,minute=m,second=0,microsecond=0).timestamp()
+            if 0 <= since-at <= 3600:
+                anchor=bottom if anchor is None else min(anchor,bottom)
+    if anchor is None or not any(x.box.top>=anchor for x in rows):
+        return "history_gap"
+    for msg in rows:
+        if msg.box.bottom<=anchor:
+            continue
+        if msg.direction=="OUTBOUND":
+            # The canonical body includes every product and quantity. Partial OCR,
+            # unrelated outgoing cards and non-text are never negative proof.
+            if msg.kind=="TEXT" and (msg.text or "").replace("\r\n","\n")==text:
+                return "suspected"
+            return "history_gap"
+        if msg.direction!="INBOUND":
+            return "history_gap"
+    return ""
+
+
 class PurchaseRooms(flow21.KnowledgeRooms):
     def __init__(self, *args, channel=None):
         super().__init__(*args)
@@ -413,7 +468,60 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         if g not in f.names or not single(self.ocr,frame.pixels,geo.title,f.names[g]):return None
         return geo if member_panel(frame.pixels,geo,self.ocr) else None
 
+    def editor_gate(self,frame,g,mode):
+        if mode==5:
+            task=self.purchase
+            if task and self.stage=="D" and actual_room(task)==g:
+                self.outbox.editor_event(task,"editor_busy","E")
+                self.purchase=self.offer=None
+                self.stage=""
+            return {"state":"busy"}
+        task=getattr(self,"editor_candidate",None)
+        if not task or self.outbox.current()!=task or g!=actual_room(task):
+            return {"state":"revoked"}
+        geo=self.guard(frame,g)
+        if not geo or ("supplier" in task and not self.supplier_allowed(task)):
+            return {"state":"revoked"}
+        state,entry,_=composer(frame.pixels,geo,self.ocr,"")
+        if mode in (1,4):
+            self.outbox.editor_event(task,"editor_busy","E" if mode==4 else "sample")
+            self.editor_candidate=self.offer=self.purchase=None
+            return {"state":"busy"}
+        if not entry or state not in ("draft","empty"):
+            return {"state":"busy"}
+        if mode==2:
+            if state!="empty" or not self.outbox.editor_event(task,"healed","sample"):
+                return {"state":"busy"}
+            return {"state":"restored"}
+        if not self.outbox.call("checkTake",task).get("ok"):
+            return {"state":"revoked"}
+        return dict(state="editor",group=g,ticket=task["id"],entry=frame.physical(entry),
+                    title=frame.physical(geo.title),chat=frame.physical(geo.chat))
+
     def sample(self,frame,expected):
+        gate,out=self.read_sample(frame,expected)
+        task=self.outbox.current()
+        self.editor_candidate=None
+        if (not task or not getattr(self.outbox,"editor36",False) or
+                task.get("kind")=="群定位" or task.get("duty") or task.get("room")==4):
+            return gate,out
+        g=actual_room(task)
+        if (expected and expected!=g) or gate["state"] not in ("busy","pending"):
+            return gate,out
+        if gate["state"]=="pending" and gate.get("group")==g:
+            self.editor_candidate=task
+        elif gate["state"]=="busy":
+            # Only read_sample can establish composer occupancy. Navigation/page
+            # handlers have independent busy responses and never enter this path.
+            self.editor_candidate=task
+            probe=self.editor_gate(frame,g,0)
+            if probe["state"]=="editor":
+                return probe,None
+            self.outbox.editor_event(task,"editor_busy","sample")
+            self.editor_candidate=None
+        return gate,out
+
+    def read_sample(self,frame,expected):
         geo,mask=adaptive.locate(frame.pixels)
         self.ocr.title=geo.title if geo and mask==15 else None
         if self.finder and geo and frame.dpi==96 and self.finder.sync():
@@ -670,6 +778,26 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             if not f or not f.sync() or f.catalog.get(x["room"],[])[:4]!=[x["group"],"客户群",x["revision"],True]:
                 return {"state":"revoked"}
         response = ReplyRooms.action(self, frame, g, op, require_change="supplier" in task)
+        if op=="E" and response["state"]=="busy" and hasattr(self.outbox,"editor_event"):
+            self.outbox.editor_event(task,"editor_busy","E")
+            self.offer=self.purchase=None
+        if op=="E" and response["state"]=="blank" and task.get("_retry"):
+            import flow19
+            geo=self.guard(frame,g)
+            if not geo:return {"state":"revoked"}
+            px=frame.pixels
+            rows,away,missing,diag=flow19.w.read_chat(px,self.ocr,geo.chat)
+            mid=(geo.chat.left+geo.chat.right)//2
+            stamps=[(s.text,s.box.bottom) for s in flow19.w.read_bands(px,self.ocr,geo.chat)
+                    if s.score>=.95 and abs((s.box.left+s.box.right)//2-mid)<20
+                    and not any(x.message.box.contains(s.box.center) for x in rows)]
+            risk=history_risk([x.message for x in rows],stamps,task["_retry"]["since"],
+                              time.time(),task["text"],away or missing or any(
+                                  diag.get(k) for k in ("cut","noDir","unknownKind","ocrHold","longCut")))
+            if risk:
+                self.outbox.editor_event(task,risk,"E")
+                self.offer=self.purchase=None
+                return {"state":"revoked"}
         if op == "V" and response["state"] == "received":
             self.outbox.received(task)
             self.stage = ""

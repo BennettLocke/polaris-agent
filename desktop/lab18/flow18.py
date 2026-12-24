@@ -321,7 +321,9 @@ def serve(link, *, factory=Live, archive="Lab18Archive", inspect_action=None):
             op, g, d = request
             try:
                 frame = adaptive.receive(pipe)
-                if op==ord("P") and hasattr(rooms,"page25"):
+                if op==ord("H") and hasattr(rooms,"editor_gate") and not frame.scan:
+                    reply(rooms.editor_gate(frame,g,d))
+                elif op==ord("P") and hasattr(rooms,"page25"):
                     reply(rooms.page25(frame,g,d))
                 elif op in b"SFQ" and hasattr(rooms, "search"):
                     panel = adaptive.receive(pipe) if op==ord("Q") else None

@@ -214,6 +214,11 @@ sealed partial class Observer : StationDesktop {
             Require(frame!=null,"screen");
             var gate=await Call('R',expected,0,frame);
 #if LAB22
+            if(gate.state=="editor"){
+                await ResolveEditor(gate,frame,1);
+                preview="";
+                return null;
+            }
             if(gate.state=="return_center"){
                 CheckObserver();CheckNow();
                 var zone=BoundsOf(gate.guard);
