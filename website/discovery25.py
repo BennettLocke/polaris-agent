@@ -11,10 +11,14 @@ def catalog(db):
     # verified group result or member pane. Never treat a list hint as a room.
     rows=p.cfg(db,"directory25",base())
     suppliers={r["group"] for r in p.parallel.profiles(db).values() if r.get("formal")}
+    work_groups=p.reminder.formal_groups(db)
     for x in rows.values():
         if x["room"]<=4 or not verified(x):
             continue
-        mode="内部群" if x["name"]==p.center.group(db) else "进货群" if x["name"] in suppliers else "客户群"
+        mode=("内部群" if x["name"]==p.center.group(db)
+              else "进货群" if x["name"] in suppliers
+              else "工作群" if x["name"] in work_groups
+              else "客户群")
         duty=mode=="客户群"
         if x.get("mode")!=mode or x.get("duty")!=duty or x["revision"]<1:
             x.update(mode=mode,duty=duty,revision=x["revision"]+1)
@@ -94,6 +98,7 @@ def observe(db,b,transaction=None):
     if proofs:
         p.put(db,"directory25",catalog(db))
         p.parallel.activate(db,proofs,transaction)
+        p.reminder.activate(db,proofs)
     p.put(db,"scan25",dict(scan,at=now,full=len(rows)>=MAX_ROOM))
     return dict(ok=True)
 

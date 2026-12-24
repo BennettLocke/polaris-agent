@@ -433,7 +433,7 @@ class Finder:
                 self.clear_at[name]=s.get("now",0)
             g=byname.get(name,0)
             if g:
-                if self.catalog.get(g,[None,None])[1] in ("忽略","进货群","内部群"):continue
+                if self.catalog.get(g,[None,None])[1] in ("忽略","进货群","内部群","工作群"):continue
                 self.flags[g]=badge
                 visible+=1
                 self.report.event(name,"列表",badge,"有未读" if badge else "")
@@ -580,7 +580,7 @@ class Finder:
         confirmed=member_panel(px,geo,ocr)
         if not confirmed:
             self.report.event(self.names[g],"定位",False,"未确认群成员")
-        if not confirmed or self.catalog[g][1] in ("忽略","进货群","内部群") or not self.q.schedule.get("monitor"):
+        if not confirmed or self.catalog[g][1] in ("忽略","进货群","内部群","工作群") or not self.q.schedule.get("monitor"):
             rows,away,diag=[],False,{"noDir":1}
         else:
             rows,away,_,diag=w.read_chat(px,ocr,geo.chat)
@@ -607,7 +607,7 @@ class Finder:
             self.sessions.pop(g,None)
             self.cool[g]=time.monotonic()+180
             return v,False
-        if policy[1] in ("进货群","内部群"):
+        if policy[1] in ("进货群","内部群","工作群"):
             self.sessions.pop(g,None)
             self.visited_group(g)
             return v,False

@@ -177,6 +177,7 @@ def bind(db, b, vs, user):
     if name:
         check(v in vs,"厂家已停用或更名")
         check(name!=p.center.group(db),"内部通知群不能用于进货")
+        check(name not in p.reminder.formal_groups(db),"该群已绑定工作提醒，不能同时作为进货群")
         check(group_name(name) and name not in TARGETS,"请填完整厂家群名，限 2 至 24 个常用中英文、数字及标点，不能填测试群或通知中心")
         if old.get("formal") and old["group"]==name and old["name"]==vs[v]:
             return dict(ok=True,base=base,pending=bool(old.get("pending")))

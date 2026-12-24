@@ -103,7 +103,7 @@ def tick(db, client, now):
         return True
     if step in (0, 2):
         task = json.loads(row["data"])
-        group = task.get("supplier", {}).get("group") or task["room"]
+        group = task.get("supplier", {}).get("group") or task.get("work_reminder", {}).get("group") or task["room"]
         last = db.execute("""SELECT kind FROM editor_events36 WHERE job=? AND kind<>'healed'
             ORDER BY at DESC,rowid DESC LIMIT 1""", (key,)).fetchone()
         fault = KINDS.get(last["kind"] if last else "", "输入框占用")

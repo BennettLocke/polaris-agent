@@ -103,6 +103,8 @@ class Outbox:
             if action=="poll":
                 if getattr(self,"editor36",False):
                     data["editor36"]=True
+                if getattr(self,"reminder37",False):
+                    data["reminder37"]=True
                 data.update(desk="unknown",current=0)
                 if getattr(self,"cards29",False):
                     data["cards29"]=True
@@ -152,6 +154,7 @@ class Outbox:
                 reply = self.call("poll")
                 enabled=getattr(self,"editor36",False)
                 self.editor36=reply.get("editor36") is True
+                self.reminder37=reply.get("reminder37") is True
                 self.ops353=reply.get("ops353") is True
                 self.ops352=reply.get("ops352") is True
                 self.ops351=reply.get("ops351") is True
@@ -483,7 +486,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         if not task or self.outbox.current()!=task or g!=actual_room(task):
             return {"state":"revoked"}
         geo=self.guard(frame,g)
-        if not geo or ("supplier" in task and not self.supplier_allowed(task)):
+        if not geo or ("supplier" in task and not self.supplier_allowed(task)) or ("work_reminder" in task and not self.reminder_allowed(task)):
             return {"state":"revoked"}
         state,entry,_=composer(frame.pixels,geo,self.ocr,"")
         if mode in (1,4):
@@ -717,6 +720,9 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         if "supplier" in task:
             if not self.supplier_allowed(task):return v
             v["query"]=query_for(task["supplier"]["group"])
+        if "work_reminder" in task:
+            if not self.reminder_allowed(task):return v
+            if dest>4:v["query"]=query_for(task["work_reminder"]["group"])
         if self.finder and task.get("duty") and task["duty"]["room"]>4:
             x=task["duty"]
             policy=self.finder.catalog.get(x["room"])
@@ -745,8 +751,16 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         self.purchase = validate(task)
         self.offer = (g, task["id"], task["text"], time.monotonic())
         self.stage = "E"
-        v.update(ticket=task["id"], reply=task["text"], source=7 if "center31" in task else 6 if "duty" in task else 5)
+        v.update(ticket=task["id"], reply=task["text"], source=8 if "work_reminder" in task else 7 if "center31" in task else 6 if "duty" in task else 5)
         return v
+
+    def reminder_allowed(self,task):
+        x=task["work_reminder"]
+        if not x.get("formal"):
+            return task["room"] in (1,2,3) and x["group"]==TARGETS[task["room"]-1]
+        f=self.finder
+        return bool(f and f.sync().get("monitor") and f.catalog.get(task["room"],[])[:4]==
+                    [x["group"],"工作群",x["revision"],False])
 
     def internal_allowed(self,task):
         f=self.finder
@@ -775,12 +789,14 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             return {"state":"revoked"}
         if "supplier" in task and not self.supplier_allowed(task):
             return {"state":"revoked"}
+        if "work_reminder" in task and not self.reminder_allowed(task):
+            return {"state":"revoked"}
         if task.get("duty") and task["duty"]["room"]>4:
             x=task["duty"]
             f=self.finder
             if not f or not f.sync() or f.catalog.get(x["room"],[])[:4]!=[x["group"],"客户群",x["revision"],True]:
                 return {"state":"revoked"}
-        response = ReplyRooms.action(self, frame, g, op, require_change="supplier" in task)
+        response = ReplyRooms.action(self, frame, g, op, require_change="supplier" in task or "work_reminder" in task)
         if op=="E" and response["state"]=="busy" and hasattr(self.outbox,"editor_event"):
             self.outbox.editor_event(task,"editor_busy","E")
             self.offer=self.purchase=None

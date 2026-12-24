@@ -57,7 +57,7 @@ def state(db,private=False,compact=False):
         # legacy per-room "staff" map and directory policy[4].
         names=p.insights.staff(db)
         if compact:data["globalStaff"]=names
-        data.update(directory=p.discovery.policy(db,compact),bindings=p.parallel.requested(db),monitor=not p.center.session(db) and not p.cfg(db,"paused",False),staff={} if compact else {str(r["room"]):names for r in p.rooms(db)})
+        data.update(directory=p.discovery.policy(db,compact),bindings={**p.parallel.requested(db),**p.reminder.requested(db)},monitor=not p.center.session(db) and not p.cfg(db,"paused",False),staff={} if compact else {str(r["room"]):names for r in p.rooms(db)})
     if not private:
         data.update(config=cfg,templates=DUTY_TEXT,desktop=p.cfg(db,"desk24",{}),wait=WAIT)
     return data
