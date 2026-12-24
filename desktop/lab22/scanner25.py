@@ -129,7 +129,7 @@ def clipped_hint(px,box,ocr,labels):
     return hits[0] if len(hits)==1 else 0
 
 def unread_row(frame,geo,ocr,target,*,return_center=False):
-    if return_center and target!=TARGETS[3]:return None
+    if return_center and target not in (TARGETS[3], TARGETS[0]):return None
     # Never click a cached coordinate. Read the entire label and badge on this
     # frame, exclude selected/partial rows and require an unambiguous match.
     px=frame.pixels

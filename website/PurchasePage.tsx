@@ -22,6 +22,8 @@ type Job = {
   editorSince?:number;
   editorDue?:number;
   editorClosed?:number;
+  editorAttempt?:number;
+  editorKind?:string;
   rev: number;
   created: number;
   updated: number;
@@ -133,8 +135,18 @@ type Shift={wait:number;config:DutyConfig;rooms:number[];templates:Record<string
 const deskStates:Record<string,string>={
   locked:"桌面已锁定，解锁后自动恢复",background:"企微在后台，等待空闲恢复",missing:"请登录并打开企微",
   minimized:"企微已最小化",restoring:"正在恢复企微",multiple:"请只保留一个企微主窗口",scale:"请使用 100% 缩放",
-  busy:"请检查草稿或输入框",title:"等待识别群聊，请保持企微在已确认的群聊",layout:"等待窗口稳定",ready:"企微正在观察",input:"等待空闲",
-  draft:"输入框有草稿",stopped:"B 已停止",blocked:"请检查 B 提示",waiting:"正在复核",scroll:"请回到聊天底部",unknown:"等待桌面状态",
+  busy:"正在清理输入框",title:"等待识别群聊，请保持企微在已确认的群聊",layout:"等待窗口稳定",ready:"企微正在观察",input:"等待空闲",
+  draft:"输入框非空，准备清理",stopped:"B 已停止",blocked:"请检查 B 提示",waiting:"正在复核",scroll:"请回到聊天底部",unknown:"等待桌面状态",
+  wecom_restore_failed:"企微窗口恢复失败，正在重试",composer_not_visible:"未检测到输入框，正在恢复",editor_clear_failed:"输入框清空失败，正在重试",
+};
+const editorFaults:Record<string,string>={
+  editor_busy:"输入框占用",
+  wecom_restore_failed:"企微窗口恢复失败",
+  composer_not_visible:"未检测到输入框",
+  editor_clear_failed:"输入框清空失败",
+  ambiguous:"发送结果待自动回读",
+  suspected:"疑似已发送，需核对",
+  history_gap:"聊天历史不足，需核对",
 };
 type Seen25={room:number;name:string;mode:string;revision:number;staff?:string[];first:number;duty:boolean;
   proof?:string;badge?:number;checked?:number;latest?:number;status?:string;unread?:boolean;bursts?:number};
@@ -211,10 +223,20 @@ export default function PurchasePage({visible}:{visible:boolean}){
 }
 function Records({data,busy,save}:PanelProps){
   const [text,find]=useState(""),[filter,pick]=useState("全部");
+  const [elapsed,setElapsed]=useState(0);
+  useEffect(()=>{
+    setElapsed(0);
+    const hasCountdown=data.jobs.some(j=>j.editorSince&&!j.editorClosed&&j.state==="queued"&&j.editorDue&&j.editorDue>data.now);
+    if(!hasCountdown)return;
+    const t=window.setInterval(()=>setElapsed(s=>s+1),1000);
+    return ()=>clearInterval(t);
+  },[data.now,data.jobs]);
+  const liveNow=data.now+elapsed;
   const tags:Record<string,string[]>={"待发送":["queued","reserved","submitted"],"待核对":["review"],"已送达":["confirmed","verified"],"未发送":["lookup_failed","cancelled","expired","unsent"]};
   const rows=data.jobs.filter(j=>(filter==="全部"||tags[filter]?.includes(j.reason==="已人工发送"?"verified":j.state))&&
     [target(data,j),j.data.ref,j.data.kind,j.data.text,data.vendors[j.data.vendor],j.ord].join(" ").toLowerCase().includes(text.trim().toLowerCase()));
   const t=data.today;
+  const faultText=(j:Job)=>(j.editorKind&&editorFaults[j.editorKind])||j.reason||"输入框占用";
   return <>
     <div className="o-stats">{[["今日通知",t.total],["已送达",t.sent],["待发送",t.waiting],["待核对",t.review],["发送异常",t.failed]].map(([name,n])=>
       <div key={name}><span>{name}</span><b>{n}</b></div>)}</div>
@@ -225,14 +247,21 @@ function Records({data,busy,save}:PanelProps){
       <select aria-label="发送状态" value={filter} onChange={e=>pick(e.target.value)}>{["全部",...Object.keys(tags)].map(k=><option key={k}>{k}</option>)}</select>
     </div></div>
     {!rows.length&&<div className="o-empty">暂无匹配通知</div>}
-    {rows.map(j=><details key={j.id}><summary className="o-record">
+    {rows.map(j=>{
+      const activeRetry=!!(j.editorSince&&!j.editorClosed);
+      const attempt=Math.max(1,j.editorAttempt||1);
+      const leftSec=activeRetry&&j.state==="queued"&&j.editorDue?Math.max(0,j.editorDue-liveNow):0;
+      return <details key={j.id}><summary className="o-record">
       <small>{short(j.created)}</small><b>{j.data.kind}</b><span>{target(data,j)}</span>
       <span className="o-clip">{j.data.text.replace(/\n/g,"　")}</span>
       <span className={"o-tag "+(tags["已送达"].includes(j.state)?"on":j.state==="review"||tags["未发送"].includes(j.state)?"warn":"")}>{j.reason==="已人工发送"?j.reason:label(j.state)}</span><ChevronDown size={15}/></summary>
       <section className="o-detail"><div><p>通知编号 {j.data.ref}　{data.vendors[j.data.vendor]}　{j.reason}</p><pre>{j.data.text}</pre></div>
       <div className="o-actions">
-        {j.editorSince && !j.editorClosed ? <>
-          <span>自 {short(j.editorSince)} 占用 {j.state==="queued"&&j.editorDue?" · "+short(j.editorDue)+" 复查":""}</span>
+        {activeRetry ? <>
+          <span>
+            原因：{faultText(j)} · 第 {attempt} 次复查
+            {j.state==="queued"&&j.editorDue?(leftSec>0?` · 剩余 ${leftSec} 秒`:" · 即将复查"):""}
+          </span>
           <button disabled={busy} onClick={()=>save({op:"editorHandled",id:j.id,tag:j.tag,since:j.editorSince},
             "已停止告警","仅停止本次手机告警，排队任务仍会复查。已补发请选「已人工发送」。")}>已处理</button>
         </>:null}
@@ -246,7 +275,7 @@ function Records({data,busy,save}:PanelProps){
         {(j.state==="queued"?["cancel"]:j.state==="review"?["verified","unsent"]:[]).map(op=>{
         const name=op==="cancel"?"取消发送":op==="verified"?"确认已发送":"确认未发送";
         return <button key={op} disabled={busy} onClick={()=>save({op,id:j.id},"通知状态已更新",name+"「"+j.data.ref+"」？请先核对群内实际消息。")}>{name}</button>})}</div>
-      </section></details>)}</article>
+      </section></details>})} </article>
   </>
 }
 function Reconciliation({data}:{data:Data}){

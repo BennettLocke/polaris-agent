@@ -8,7 +8,8 @@ TZ=timezone(timedelta(hours=8))
 DEFAULT=dict(enabled=False,start="20:00",end="09:00",style="standard",rooms=[1,2,3],
              skip=[],trial=0,revision=0)
 HEALTH=("unknown","locked","background","missing","minimized","restoring","multiple","scale",
-        "busy","title","layout","ready","input","draft","stopped","waiting","blocked","scroll")
+        "busy","title","layout","ready","input","draft","stopped","waiting","blocked","scroll",
+        "wecom_restore_failed","composer_not_visible","editor_clear_failed")
 WAIT=30
 
 def settings(db):

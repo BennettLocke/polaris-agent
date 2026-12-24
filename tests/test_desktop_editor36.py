@@ -4,101 +4,383 @@ import datetime
 import os
 from pathlib import Path
 import subprocess
+import threading
+import time
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SOURCE = (ROOT / "desktop/lab22/flow22.py").read_text("utf8")
 
 
-def load_unit(*names):
+def load_unit(*names, extra_scope=None):
     # Importing scanner25 would start the offline OCR environment.
     tree = ast.parse(SOURCE)
     tree.body = [n for n in tree.body if getattr(n, "name", "") in names]
-    scope = {"flow21": NS(KnowledgeRooms=object), "actual_room": lambda j: j["room"]}
+    scope = {
+        "flow21": NS(KnowledgeRooms=object),
+        "actual_room": lambda j: j["room"],
+        "TARGETS": ("北极星测试群", "北极星测试群2", "北极星测试群3", "北极星通知中心"),
+        "time": time,
+        "threading": threading,
+        "from_queue": lambda j: j,
+    }
+    if extra_scope:
+        scope.update(extra_scope)
     exec(compile(tree, "flow22.py", "exec"), scope)
     return NS(**scope)
 
 
-def test_retry_history():
-    risk = load_unit("history_risk").history_risk
+def test_retry_history_exact_lines_and_ignores_unrelated_outbound():
+    unit = load_unit("_norm_lines", "history_risk")
+    risk = unit.history_risk
     now = datetime.datetime(2026, 8, 1, 14, 5).timestamp()
-    msg = NS(direction="INBOUND", kind="TEXT", text="商品甲\n数量20", box=NS(top=100,bottom=160))
-    args = [[msg], [("14:01", 80)], now-120, now, msg.text, False]
-    assert risk(*args) == ""
-    msg.direction = "OUTBOUND"
-    assert risk(*args) == "suspected"
-    msg.text = "商品甲\n数量2"
-    assert risk(*args) == "history_gap"
-    msg.direction = "INBOUND"
-    for stamps in ([], [("14:04",80)], [("14:01",170)], [("昨天",80)]):
-        args[1] = stamps
-        assert risk(*args) == "history_gap"
-    args[1], args[-1] = [("14:01",80)], True
-    assert risk(*args) == "history_gap"
+    expected = "商品：岩味半斤\n颜色：黄色\n进货：1件\n备注：送至百鑫"
+
+    # Inbound only -> confirmed not sent
+    inbound = NS(direction="INBOUND", kind="TEXT", text="好的收到", box=NS(top=100, bottom=140))
+    assert risk([inbound], [("14:01", 80)], now - 120, now, expected, False) == ""
+
+    # Unrelated outbound text bubble -> MUST NOT false-positive as history_gap!
+    unrelated = NS(
+        direction="OUTBOUND",
+        kind="TEXT",
+        text="商品：茶礼半斤\n颜色：红色\n进货：2件\n备注：送至百鑫",
+        box=NS(top=150, bottom=210),
+    )
+    unrelated_img = NS(direction="OUTBOUND", kind="IMAGE", text="", box=NS(top=220, bottom=260))
+    assert risk([inbound, unrelated, unrelated_img], [("14:01", 80)], now - 120, now, expected, False) == ""
+
+    # Matching outbound bubble WITH red exclamation (failed) -> confirmed not sent (safe to resend)
+    failed_match = NS(direction="OUTBOUND", kind="TEXT", text=expected, failed=True, box=NS(top=270, bottom=330))
+    assert risk([inbound, unrelated, failed_match], [("14:01", 80)], now - 120, now, expected, False) == ""
+    assert (
+        risk(
+            [NS(direction="OUTBOUND", kind="TEXT", text=expected, box=NS(top=270, bottom=330))],
+            [("14:01", 80)],
+            now - 120,
+            now,
+            expected,
+            False,
+            failed_checker=lambda m: True,
+        )
+        == ""
+    )
+
+    # Exact line-by-line match WITHOUT red exclamation -> confirmed already sent
+    exact_match = NS(
+        direction="OUTBOUND",
+        kind="TEXT",
+        text="商品：岩味半斤\r\n颜色：黄色\r\n进货：1件\r\n备注：送至百鑫",
+        box=NS(top=340, bottom=400),
+    )
+    assert risk([inbound, unrelated, exact_match], [("14:01", 80)], now - 120, now, expected, False) == "confirmed"
+
+    # Missing / invalid time anchor or incomplete chat -> history_gap
+    for stamps in ([], [("14:04", 80)], [("14:01", 170)], [("昨天", 80)]):
+        assert risk([inbound], stamps, now - 120, now, expected, False) == "history_gap"
+    assert risk([inbound], [("14:01", 80)], now - 120, now, expected, True) == "history_gap"
 
 
 def test_switch_and_navigation_do_not_clear():
     rooms = load_unit("PurchaseRooms").PurchaseRooms
     app = object.__new__(rooms)
-    task = dict(id="task",room=2)
+    task = dict(id="task", room=2)
     app.outbox = Mock(editor36=True)
     app.outbox.current.return_value = task
     for state in ("scroll", "layout", "title", "page"):
-        app.read_sample = Mock(return_value=({"state":state},None))
-        assert app.sample(None,2)[0]["state"] == state
+        app.read_sample = Mock(return_value=({"state": state}, None))
+        res = app.sample(None, 2)[0]
+        assert res["state"] == state
+        if state == "layout":
+            assert res.get("rescue") == 1 and res.get("dest") == 2
     app.outbox.editor_event.assert_not_called()
     app.editor_candidate = task
-    assert app.editor_gate(None,3,0)["state"] == "revoked"
+    assert app.editor_gate(None, 3, 0)["state"] == "revoked"
     app.outbox.current.return_value = None
-    assert app.editor_gate(None,2,0)["state"] == "revoked"
+    assert app.editor_gate(None, 2, 0)["state"] == "revoked"
 
 
-@pytest.mark.parametrize("op",["take","submit"])
+@pytest.mark.parametrize("op", ["take", "submit"])
 def test_revoke_before_grant(op):
-    cls=load_unit("Outbox").Outbox
-    out=object.__new__(cls)
-    out.editor36=True
-    out.call=Mock(return_value={"ok":False})
-    assert not out.grant({},op)
-    out.call.assert_called_once_with("check"+op.title(),{})
+    cls = load_unit("Outbox").Outbox
+    out = object.__new__(cls)
+    out.editor36 = True
+    out.call = Mock(return_value={"ok": False})
+    assert not out.grant({}, op)
+    out.call.assert_called_once_with("check" + op.title(), {})
+    assert out.next is None
+    assert out.epoch == 1
+
+
+def test_outbox_epoch_prevents_stale_poll_overwrite_and_adaptive_interval(tmp_path):
+    cls = load_unit("Outbox").Outbox
+    out = object.__new__(cls)
+    out.state_lock = threading.Lock()
+    out.epoch = 0
+    out.next = None
+    out.folder = tmp_path
+    out.editor36 = True
+    out.call = Mock(return_value={"ok": True})
+
+    # Normal write when epoch unchanged
+    seen = out.epoch
+    assert out._set_next(seen, (time.monotonic(), {"id": "j1", "room": 2}))
+    assert out.next is not None
+
+    # Concurrent invalidation during in-flight poll
+    seen_before_poll = out.epoch
+    out.editor_event({"id": "j1", "room": 2, "tag": "t"}, "editor_clear_failed", "sample")
+    assert out.next is None
+    assert out.epoch == seen_before_poll + 1
+    # Late poll write with stale epoch MUST be rejected!
+    assert not out._set_next(seen_before_poll, (time.monotonic(), {"id": "j1", "room": 2}))
     assert out.next is None
 
+    # Adaptive poll interval: 2s when queued/pending/retry, 4s when idle
+    assert out.poll_interval({"ok": True, "job": None, "hasPending": False}) == 4
+    assert out.poll_interval({"ok": True, "job": None, "hasPending": True}) == 2
+    assert out.poll_interval({"ok": True, "job": {"id": "j1"}}) == 2
+    assert out.poll_interval({"ok": True, "editorRetry": {"attempt": 1}}) == 2
+    (tmp_path / "receipt22-abc.json").write_text("{}", encoding="utf8")
+    assert out.poll_interval({"ok": True, "job": None, "hasPending": False}) == 2
 
-@pytest.mark.skipif(os.name!="nt",reason="Windows C# compiler required")
-def test_editor_proof(tmp_path):
-    code=(ROOT/"desktop/lab22/EditorGuard.cs").read_text("utf8")
-    proof=code[code.index("static class EditorProof"):code.index("sealed partial class Observer")]
-    source=tmp_path/"Guard.cs"
-    source.write_text("using System; using System.Linq; using System.Globalization;\n"+proof+r'''
-class Test {
-    static void Check(bool ok){if(!ok)throw new Exception();}
+
+def test_editor_gate_any_junk_bounce_and_fault_reporting():
+    composer_mock = Mock()
+    unread_mock = Mock()
+    unit = load_unit(
+        "PurchaseRooms",
+        extra_scope={
+            "composer": composer_mock,
+            "unread_row": unread_mock,
+            "query_for": lambda s: s,
+        },
+    )
+    app = object.__new__(unit.PurchaseRooms)
+    task = dict(id="a" * 32, room=2, text="商品：茶\n颜色：红\n进货：1件\n备注：送至百鑫")
+    app.outbox = Mock(editor36=True)
+    app.outbox.current.return_value = task
+    app.outbox.call.return_value = {"ok": True}
+    app.outbox.editor_event.return_value = True
+    app.finder = None
+    app.ocr = None
+    app.purchase = task
+    app.offer = None
+    app.stage = ""
+    geo = NS(title="T", chat="C")
+    app.guard = Mock(return_value=geo)
+    frame = NS(pixels=None, physical=lambda b: [10, 20, 300, 120])
+
+    # Image/attachment card -> composer returns ('composer', entry, None) -> editor_gate enters clear flow!
+    composer_mock.return_value = ("composer", "ENTRY_BOX", None)
+    app.editor_candidate = task
+    res = app.editor_gate(frame, 2, 0)
+    assert res["state"] == "editor" and res["entry"] == [10, 20, 300, 120]
+
+    # Collapsed/missing composer -> returns composer_not_visible with rescue=1
+    composer_mock.return_value = ("size", None, None)
+    res = app.editor_gate(frame, 2, 0)
+    assert res["state"] == "composer_not_visible" and res["rescue"] == 1
+
+    # Mode 2 after clearing to empty -> reports 'healed' and returns 'restored'
+    composer_mock.return_value = ("empty", "ENTRY_BOX", None)
+    assert app.editor_gate(frame, 2, 2)["state"] == "restored"
+    app.outbox.editor_event.assert_called_with(task, "healed", "sample")
+
+    # Mode 8 locates safe room (北极星通知中心) for stubborn composer bounce
+    unread_mock.return_value = {"state": "sidebar", "x": 150, "y": 280, "guard": [100, 260, 260, 296]}
+    bounce = app.editor_gate(frame, 2, 8)
+    assert bounce["state"] == "bounce_click" and bounce["dest"] == 4
+
+    # Mode 6 reports editor_clear_failed
+    app.editor_candidate = task
+    assert app.editor_gate(frame, 2, 6)["state"] == "busy"
+    app.outbox.editor_event.assert_called_with(task, "editor_clear_failed", "sample")
+
+    # report_fault maps codes 1..4 accurately
+    for code, expected_kind, expected_phase in (
+        (1, "wecom_restore_failed", "restore"),
+        (2, "composer_not_visible", "restore"),
+        (3, "editor_clear_failed", "sample"),
+        (4, "ambiguous", "V"),
+    ):
+        app.purchase = task
+        out = app.report_fault(2, code)
+        assert out == {"state": "reported", "kind": expected_kind}
+        app.outbox.editor_event.assert_called_with(task, expected_kind, expected_phase)
+
+
+def test_action_skips_history_for_normal_retry_and_auto_confirms_ambiguous():
+    now = datetime.datetime(2026, 8, 1, 14, 5).timestamp()
+    reply_action = Mock(return_value={"state": "blank"})
+    fake_flow19 = NS(
+        w=NS(
+            read_chat=Mock(),
+            read_bands=Mock(return_value=[NS(text="14:01", score=0.99, box=NS(left=495, right=505, bottom=80, center=(500, 75)))]),
+        ),
+        exact_lines=Mock(return_value=True),
+        norm=lambda s: s,
+        exact=Mock(return_value=True),
+    )
+
+    import sys
+
+    unit = load_unit(
+        "_norm_lines",
+        "history_risk",
+        "PurchaseRooms",
+        extra_scope={
+            "ReplyRooms": NS(action=reply_action),
+            "validate": lambda t: t,
+        },
+    )
+
+    app = object.__new__(unit.PurchaseRooms)
+    text = "商品：岩味半斤\n颜色：黄色\n进货：1件\n备注：送至百鑫"
+    base_task = dict(id="a" * 32, room=2, text=text)
+    app.outbox = Mock(editor36=True)
+    app.outbox.grant.return_value = True
+    app.outbox.call.return_value = {"ok": True}
+    app.finder = None
+    app.ocr = None
+    geo = NS(chat=NS(left=300, right=700, top=60, bottom=500))
+    app.guard = Mock(return_value=geo)
+    px = np.full((600, 800, 3), 255, dtype=np.uint8)
+    frame = NS(pixels=px)
+
+    # 1) Normal retry (editor_clear_failed, NOT ambiguous): must skip history_risk and grant directly!
+    normal_retry = dict(base_task, _retry={"since": int(now - 120), "attempt": 1, "kind": "editor_clear_failed", "ambiguous": False})
+    app.purchase = normal_retry
+    app.offer = (2, normal_retry["id"], text, time.monotonic())
+    app.stage = "E"
+    res = app.action(frame, 2, "E")
+    assert res["state"] == "blank"
+    app.outbox.grant.assert_called_once_with(normal_retry, "take")
+    fake_flow19.w.read_chat.assert_not_called()
+
+    # 2) Ambiguous retry where matching bubble (no red alert) exists -> auto-confirm, NO duplicate send!
+    ambig_task = dict(base_task, _retry={"since": int(now - 120), "attempt": 1, "kind": "ambiguous", "ambiguous": True})
+    app.purchase = ambig_task
+    app.offer = (2, ambig_task["id"], text, time.monotonic())
+    app.stage = "E"
+    app.outbox.grant.reset_mock()
+    msg_box = NS(left=400, right=650, top=120, bottom=200, contains=lambda pt: False)
+    fake_flow19.w.read_chat.return_value = (
+        [NS(message=NS(direction="OUTBOUND", kind="TEXT", text=text, box=msg_box))],
+        False,
+        False,
+        {},
+    )
+    prev = sys.modules.get("flow19")
+    sys.modules["flow19"] = fake_flow19
+    try:
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(unit.time, "time", lambda: now)
+            res = app.action(frame, 2, "E")
+            assert res["state"] == "revoked"
+            app.outbox.received.assert_called_once_with(ambig_task)
+            app.outbox.call.assert_called_with("confirmed", ambig_task)
+            app.outbox.grant.assert_not_called()
+
+            # 3) Ambiguous retry where only unrelated outbound bubble exists -> confirmed NOT sent -> resends!
+            app.purchase = ambig_task
+            app.offer = (2, ambig_task["id"], text, time.monotonic())
+            app.stage = "E"
+            fake_flow19.exact_lines.return_value = False
+            fake_flow19.w.read_chat.return_value = (
+                [NS(message=NS(direction="OUTBOUND", kind="TEXT", text="商品：别的产品\n颜色：蓝\n进货：5件\n备注：送至百鑫", box=msg_box))],
+                False,
+                False,
+                {},
+            )
+            res2 = app.action(frame, 2, "E")
+            assert res2["state"] == "blank"
+            app.outbox.grant.assert_called_once_with(ambig_task, "take")
+    finally:
+        if prev is None:
+            sys.modules.pop("flow19", None)
+        else:
+            sys.modules["flow19"] = prev
+
+
+def test_composer_returns_entry_box_for_image_or_attachment_junk():
+    # Parse only inspect02.composer without starting OCR.
+    inspect_src = (ROOT / "desktop/sendtest/inspect02.py").read_text("utf8")
+    assert "return 'composer', entry, None" in inspect_src
+
+
+def test_removed_false_positive_draft_veto_and_imm_composing():
+    editor_cs = (ROOT / "desktop/lab22/EditorGuard.cs").read_text("utf8")
+    auto_cs = (ROOT / "desktop/lab19/AutoReply.cs").read_text("utf8")
+    guard_cs = (ROOT / "desktop/lab18/Guard18.cs").read_text("utf8")
+    assert "DraftVeto" not in editor_cs and "DraftVeto" not in auto_cs
+    assert "ImmGetContext" not in editor_cs and "Composing(" not in editor_cs
+    assert "15000" not in guard_cs and ":5000;" in guard_cs
+    assert "RecordSyntheticInput(" in guard_cs
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows C# compiler required")
+def test_csharp_fast_heal_window_restore_and_input_guard(tmp_path):
+    guard_src = (ROOT / "desktop/lab18/Guard18.cs").read_text("utf8")
+    editor_src = (ROOT / "desktop/lab22/EditorGuard.cs").read_text("utf8")
+    # Extract pure testable classes WindowRestorePlan and EditorHealPolicy from EditorGuard.cs.
+    pure = editor_src[editor_src.index("static class WindowRestorePlan") : editor_src.index("sealed partial class Observer")]
+    driver = tmp_path / "FastHealTest.cs"
+    driver.write_text(
+        "using System;\nusing System.Drawing;\n"
+        + pure
+        + r"""
+class TestDriver {
+    static void Check(bool ok, string name){ if(!ok) throw new Exception("FAIL: " + name); }
     public static void Main(){
-        var h=new IntPtr(123);
-        string white=" \r\n\t\u00A0\u2002\u3000\u2028\u2029\u200B\uFEFF";
-        string editor=white;
-        int changes=0;
-        Func<bool> erase=()=>{editor="";changes++;return true;};
-        Check(EditorProof.Stable(white,white,h,h,"a","a",4,4,false,false));
-        Check(EditorProof.Clear(white,()=>editor,()=>true,erase)&&editor=="");
-        foreach(var s in new[]{"","@","\uFFFC"," A","1","\u0301","\u200D","\v","\0"}){
-            editor=s;
-            Check(!EditorProof.Clear(s,()=>editor,()=>true,erase)&&editor==s);
-        }
-        editor=white;
-        Check(!EditorProof.Clear(white,()=>editor,()=>false,erase));
-        Check(!EditorProof.Clear(white,()=>editor+"x",()=>true,erase));
-        Check(changes==1);
-        Check(!EditorProof.Stable(white,white,h,h,"a","a",4,4,true,false));
-        Check(!EditorProof.Stable(white,white,h,h,"a","a",4,4,false,true));
-        Check(!EditorProof.Stable(white,white,h,h,"a","a",4,5,false,false));
-        Check(!EditorProof.Stable(white,white,h,IntPtr.Zero,"a","a",4,4,false,false));
-        Check(!EditorProof.Stable(white,white,h,h,"a","b",4,4,false,false));
-        Check(!EditorProof.Stable(white," ",h,h,"a","a",4,4,false,false));
+        Check(InputGuard.Test() == 0, "InputGuard.Test");
+        Check(InputGuard.TestSyntheticInput(), "InputGuard.TestSyntheticInput");
+        Check(WindowRestorePlan.Test(), "WindowRestorePlan.Test");
+        Check(EditorHealPolicy.Test(), "EditorHealPolicy.Test");
+        // Verify 5s hold (not 15s) and 2s human idle window explicitly.
+        var g = new InputGuard();
+        var p = new Point(20, 20);
+        g.Sample(10, p, false, true, 0);
+        Check(g.Sample(10, p, false, true, 3000), "startup-3s");
+        Check(!g.Sample(11, p, false, true, 4000), "real-input-locks");
+        Check(!g.Sample(11, p, false, true, 8999), "still-locked-at-4999ms");
+        Check(g.Sample(11, p, false, true, 9000), "released-at-5000ms");
+        Check(!g.HumanIdle(2000, 5999), "human-idle-false-under-2s");
+        Check(g.HumanIdle(2000, 6000), "human-idle-true-at-2s");
+        // Verify Ctrl+A / BackSpace / Delete / Ctrl+V / Esc never self-lock.
+        Check(g.RecordSyntheticInput(11, 9100, 9100, p, p, 9100, "ctrl-a"), "syn-ctrl-a");
+        Check(g.RecordSyntheticInput(9100, 9120, 9120, p, p, 9120, "backspace"), "syn-bs");
+        Check(g.RecordSyntheticInput(9120, 9140, 9140, p, p, 9140, "delete"), "syn-del");
+        Check(g.RecordSyntheticInput(9140, 9160, 9160, p, p, 9160, "paste"), "syn-paste");
+        Check(g.RecordSyntheticInput(9160, 9180, 9180, p, p, 9180, "esc"), "syn-esc");
+        Check(g.Sample(9180, p, false, true, 9185), "not-self-locked");
+        Console.WriteLine("CSHARP_OK");
     }
-}''',"utf8")
-    compiler=Path(os.environ["WINDIR"])/"Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-    subprocess.run([compiler,"/nologo",source],cwd=tmp_path,check=True)
-    subprocess.run([tmp_path/"Guard.exe"],cwd=tmp_path,check=True)
+}
+""",
+        encoding="utf-8",
+    )
+    guard_file = tmp_path / "Guard18.cs"
+    guard_file.write_text(guard_src, encoding="utf-8")
+    compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    exe = tmp_path / "FastHealTest.exe"
+    subprocess.run(
+        [
+            str(compiler),
+            "/nologo",
+            "/codepage:65001",
+            "/define:LAB22",
+            "/r:System.Drawing.dll",
+            f"/out:{exe}",
+            str(guard_file),
+            str(driver),
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
+    res = subprocess.run([str(exe)], cwd=tmp_path, check=True, capture_output=True, text=True)
+    assert "CSHARP_OK" in res.stdout

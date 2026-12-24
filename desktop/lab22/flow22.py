@@ -60,6 +60,8 @@ class Outbox:
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
         self.lock = threading.Lock()
+        self.state_lock = threading.Lock()
+        self.epoch = 0
         self.next = None
         self.schedule={}
         self.closed = threading.Event()
@@ -120,7 +122,7 @@ class Outbox:
                         pr=json.loads(path.read_text("utf-8-sig"))
                         phase=pr.get("phase","")
                         issue=pr.get("issue","")
-                        status=issue if issue in {"locked","background","missing","minimized","restoring","multiple","scale","busy","title","layout","scroll"} else (
+                        status=issue if issue in {"locked","background","missing","minimized","restoring","multiple","scale","busy","title","layout","scroll","wecom_restore_failed","composer_not_visible","editor_clear_failed"} else (
                             "ready" if phase=="listening" else "input" if phase=="defer" else
                             "blocked" if phase in ("blocked","guarded") else "waiting")
                         data.update(desk=status,current=int(pr.get("target",0)))
@@ -137,9 +139,48 @@ class Outbox:
             self.proc.stdin.flush()
             return json.loads(self.proc.stdout.readline(1048577))
 
+    def _invalidate_next(self):
+        lock = getattr(self, "state_lock", None)
+        if lock is not None:
+            with lock:
+                self.epoch = getattr(self, "epoch", 0) + 1
+                self.next = None
+        else:
+            self.epoch = getattr(self, "epoch", 0) + 1
+            self.next = None
+
+    def _set_next(self, seen_epoch, value):
+        lock = getattr(self, "state_lock", None)
+        if lock is not None:
+            with lock:
+                if getattr(self, "epoch", 0) == seen_epoch:
+                    self.next = value
+                    return True
+                return False
+        if getattr(self, "epoch", 0) == seen_epoch:
+            self.next = value
+            return True
+        return False
+
+    def poll_interval(self, reply=None):
+        if reply and (reply.get("job") or reply.get("hasPending") or reply.get("editorRetry")):
+            return 2
+        if self.next is not None:
+            return 2
+        if hasattr(self, "folder") and any(self.folder.glob("receipt22-*.json")):
+            return 2
+        return 4
+
     def loop(self):
         while not self.closed.is_set():
             result = "offline"
+            reply = None
+            lock = getattr(self, "state_lock", None)
+            if lock is not None:
+                with lock:
+                    seen_epoch = getattr(self, "epoch", 0)
+            else:
+                seen_epoch = getattr(self, "epoch", 0)
             try:
                 for f in self.folder.glob("receipt22-*.json"):
                     ack = json.loads(f.read_text("utf8"))
@@ -166,7 +207,7 @@ class Outbox:
                 job = reply.get("job") if enabled and self.editor36 else None
                 if job and reply.get("editorRetry"):
                     job["_retry"]=reply["editorRetry"]
-                self.next = (time.monotonic(), from_queue(job)) if job else None
+                self._set_next(seen_epoch, (time.monotonic(), from_queue(job)) if job else None)
                 result = (
                     "waiting"
                     if job
@@ -175,7 +216,7 @@ class Outbox:
                     else reply.get("reason", "offline")
                 )
             except (OSError, KeyError, ValueError, TypeError):
-                self.next = None
+                self._set_next(seen_epoch, None)
             try:
                 tmp = self.folder / "purchase22.tmp"
                 tmp.write_text(
@@ -194,7 +235,7 @@ class Outbox:
                 pass
             if self.proc.poll() is not None:
                 return
-            self.closed.wait(4)
+            self.closed.wait(self.poll_interval(reply if isinstance(reply, dict) else None))
 
     def current(self):
         pair = self.next
@@ -207,14 +248,14 @@ class Outbox:
         event=dict(task,eventId=secrets.token_hex(16),kind=kind,phase=phase,
                    since=retry.get("since",int(time.time())),attempt=retry.get("attempt",0))
         if kind!="healed":
-            self.next=None
+            self._invalidate_next()
         try:
             return self.call("editorEvent",event).get("ok") is True
         except (OSError,ValueError):
             return False
 
     def grant(self, task, op):
-        self.next = None
+        self._invalidate_next()
         try:
             if op in ("take","submit"):
                 if not self.editor36 or not self.call("check"+op.title(),task).get("ok"):
@@ -403,8 +444,13 @@ class DutyWatch:
         return allowed
 
 
-def history_risk(rows, stamps, since, now, text, incomplete):
+def _norm_lines(text):
+    return [part.strip() for part in (text or "").replace("\r\n", "\n").split("\n") if part.strip()]
+
+
+def history_risk(rows, stamps, since, now, text, incomplete, *, line_matcher=None, failed_checker=None):
     # Only a centered, unambiguous time marker preceding the fault can prove coverage.
+    # Match outbound bubbles line-by-line without red failure icons; ignore unrelated outbound bubbles.
     import datetime
     import re
     if incomplete or not rows or not 0 <= now-since <= 600:
@@ -419,15 +465,22 @@ def history_risk(rows, stamps, since, now, text, incomplete):
                 anchor=bottom if anchor is None else min(anchor,bottom)
     if anchor is None or not any(x.box.top>=anchor for x in rows):
         return "history_gap"
+    expected_lines=_norm_lines(text)
     for msg in rows:
         if msg.box.bottom<=anchor:
             continue
         if msg.direction=="OUTBOUND":
-            # The canonical body includes every product and quantity. Partial OCR,
-            # unrelated outgoing cards and non-text are never negative proof.
-            if msg.kind=="TEXT" and (msg.text or "").replace("\r\n","\n")==text:
-                return "suspected"
-            return "history_gap"
+            if msg.kind!="TEXT":
+                continue
+            failed=bool(failed_checker(msg)) if failed_checker is not None else bool(getattr(msg,"failed",False))
+            if failed:
+                continue
+            matched=bool(line_matcher(msg)) if line_matcher is not None else False
+            if not matched:
+                matched=bool(expected_lines) and _norm_lines(msg.text)==expected_lines
+            if matched:
+                return "confirmed"
+            continue
         if msg.direction!="INBOUND":
             return "history_gap"
     return ""
@@ -474,6 +527,24 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         if g not in f.names or not single(self.ocr,frame.pixels,geo.title,f.names[g]):return None
         return geo if member_panel(frame.pixels,geo,self.ocr) else None
 
+    FAULT_CODES={
+        1:("wecom_restore_failed","restore"),
+        2:("composer_not_visible","restore"),
+        3:("editor_clear_failed","sample"),
+        4:("ambiguous","V"),
+    }
+
+    def report_fault(self,g,code):
+        kind,phase=self.FAULT_CODES.get(code,("editor_busy","sample"))
+        task=(self.purchase or self.outbox.current()) if code==4 else self.outbox.current()
+        if (not task or not getattr(self.outbox,"editor36",False) or
+                task.get("kind")=="群定位" or task.get("duty") or task.get("room")==4):
+            return {"state":"idle"}
+        self.outbox.editor_event(task,kind,phase)
+        self.editor_candidate=self.offer=self.purchase=None
+        self.stage=""
+        return {"state":"reported","kind":kind}
+
     def editor_gate(self,frame,g,mode):
         if mode==5:
             task=self.purchase
@@ -488,12 +559,21 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         geo=self.guard(frame,g)
         if not geo or ("supplier" in task and not self.supplier_allowed(task)) or ("work_reminder" in task and not self.reminder_allowed(task)):
             return {"state":"revoked"}
+        if mode==8:
+            safe_room=1 if g==4 else 4
+            hit=unread_row(frame,geo,self.ocr,TARGETS[safe_room-1],return_center=True)
+            if hit:
+                return dict(hit,state="bounce_click",dest=safe_room)
+            return {"state":"no_bounce"}
         state,entry,_=composer(frame.pixels,geo,self.ocr,"")
-        if mode in (1,4):
-            self.outbox.editor_event(task,"editor_busy","E" if mode==4 else "sample")
+        if mode in (1,4,6,7):
+            kind="editor_clear_failed" if mode==6 else "composer_not_visible" if mode==7 else "editor_busy"
+            self.outbox.editor_event(task,kind,"E" if mode==4 else "sample")
             self.editor_candidate=self.offer=self.purchase=None
             return {"state":"busy"}
-        if not entry or state not in ("draft","empty"):
+        if state=="size" or not entry:
+            return {"state":"composer_not_visible","rescue":1,"dest":g}
+        if state not in ("draft","composer","button","ready","empty"):
             return {"state":"busy"}
         if mode==2:
             if state!="empty" or not self.outbox.editor_event(task,"healed","sample"):
@@ -501,8 +581,11 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             return {"state":"restored"}
         if not self.outbox.call("checkTake",task).get("ok"):
             return {"state":"revoked"}
+        query=""
+        if g>4 and self.finder and g in self.finder.names:
+            query=query_for(self.finder.names[g])
         return dict(state="editor",group=g,ticket=task["id"],entry=frame.physical(entry),
-                    title=frame.physical(geo.title),chat=frame.physical(geo.chat))
+                    title=frame.physical(geo.title),chat=frame.physical(geo.chat),query=query)
 
     def sample(self,frame,expected):
         gate,out=self.read_sample(frame,expected)
@@ -512,6 +595,8 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                 task.get("kind")=="群定位" or task.get("duty") or task.get("room")==4):
             return gate,out
         g=actual_room(task)
+        if gate["state"]=="layout":
+            return dict(gate,rescue=1,dest=g),None
         if (expected and expected!=g) or gate["state"] not in ("busy","pending"):
             return gate,out
         if gate["state"]=="pending" and gate.get("group")==g:
@@ -521,7 +606,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             # handlers have independent busy responses and never enter this path.
             self.editor_candidate=task
             probe=self.editor_gate(frame,g,0)
-            if probe["state"]=="editor":
+            if probe["state"] in ("editor","composer_not_visible"):
                 return probe,None
             self.outbox.editor_event(task,"editor_busy","sample")
             self.editor_candidate=None
@@ -751,7 +836,11 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         self.purchase = validate(task)
         self.offer = (g, task["id"], task["text"], time.monotonic())
         self.stage = "E"
-        v.update(ticket=task["id"], reply=task["text"], source=8 if "work_reminder" in task else 7 if "center31" in task else 6 if "duty" in task else 5)
+        retry=task.get("_retry") or {}
+        ambiguous=int(bool(retry.get("ambiguous") or retry.get("kind") in ("ambiguous","suspected")))
+        v.update(ticket=task["id"], reply=task["text"],
+                 source=8 if "work_reminder" in task else 7 if "center31" in task else 6 if "duty" in task else 5,
+                 ambiguous=ambiguous, retry=int(retry.get("attempt",0)) if ambiguous else 0)
         return v
 
     def reminder_allowed(self,task):
@@ -800,7 +889,9 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         if op=="E" and response["state"]=="busy" and hasattr(self.outbox,"editor_event"):
             self.outbox.editor_event(task,"editor_busy","E")
             self.offer=self.purchase=None
-        if op=="E" and response["state"]=="blank" and task.get("_retry"):
+        retry_info=task.get("_retry") or {}
+        need_history=bool(retry_info.get("ambiguous") or retry_info.get("kind") in ("ambiguous","suspected"))
+        if op=="E" and response["state"]=="blank" and need_history:
             import flow19
             geo=self.guard(frame,g)
             if not geo:return {"state":"revoked"}
@@ -810,9 +901,26 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             stamps=[(s.text,s.box.bottom) for s in flow19.w.read_bands(px,self.ocr,geo.chat)
                     if s.score>=.95 and abs((s.box.left+s.box.right)//2-mid)<20
                     and not any(x.message.box.contains(s.box.center) for x in rows)]
-            risk=history_risk([x.message for x in rows],stamps,task["_retry"]["since"],
-                              time.time(),task["text"],away or missing or any(
-                                  diag.get(k) for k in ("cut","noDir","unknownKind","ocrHold","longCut")))
+            def _has_red_alert(msg):
+                box=msg.box
+                icon=px[box.top:box.bottom,max(geo.chat.left,box.left-52):box.left].astype("int16")
+                return int(((icon[:,:,2]-icon[:,:,0]>55)&(icon[:,:,2]>188)).sum())>=6
+            def _exact_match(msg):
+                if "\n" in task["text"]:
+                    return bool(flow19.exact_lines(self.ocr,px,msg.box,task["text"]))
+                return bool(flow19.norm(msg.text or "")==flow19.norm(task["text"]) or
+                            flow19.exact(self.ocr,px,msg.box,task["text"]))
+            incomplete=away or missing or any(diag.get(k) for k in ("cut","noDir","unknownKind","ocrHold","longCut"))
+            risk=history_risk([x.message for x in rows],stamps,retry_info["since"],
+                              time.time(),task["text"],incomplete,
+                              line_matcher=_exact_match,failed_checker=_has_red_alert)
+            if risk=="confirmed":
+                self.outbox.received(task)
+                try:self.outbox.call("confirmed",task)
+                except (OSError,ValueError):pass
+                self.offer=self.purchase=None
+                self.stage=""
+                return {"state":"revoked"}
             if risk:
                 self.outbox.editor_event(task,risk,"E")
                 self.offer=self.purchase=None

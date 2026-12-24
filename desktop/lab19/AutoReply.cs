@@ -20,8 +20,10 @@ sealed class SendLedger {
 #endif
             &&Regex.IsMatch(key,@"\A[a-f0-9]{32}\z");
     }
-    string Name(int g,string key){return Path.Combine(folder,g+"-"+key+".once");}
-    public bool Used(int g,string key){return !Valid(g,key)||File.Exists(Name(g,key));}
+    string Name(int g,string key,int attempt=0){
+        return Path.Combine(folder,attempt>0?g+"-"+key+"-r"+attempt+".once":g+"-"+key+".once");
+    }
+    public bool Used(int g,string key,int attempt=0){return !Valid(g,key)||attempt<0||attempt>3||File.Exists(Name(g,key,attempt));}
     public bool Cooling(){
         return File.Exists(throttle)&&(DateTime.UtcNow-File.GetLastWriteTimeUtc(throttle)).TotalSeconds<30;
     }
@@ -30,9 +32,9 @@ sealed class SendLedger {
             f.WriteByte(1);f.Flush(true);
         }
     }
-    public bool Take(int g,string key){
-        if(Used(g,key)||Cooling())return false;
-        using(var f=new FileStream(Name(g,key),FileMode.CreateNew,FileAccess.Write,FileShare.None)){
+    public bool Take(int g,string key,int attempt=0){
+        if(Used(g,key,attempt)||Cooling())return false;
+        using(var f=new FileStream(Name(g,key,attempt),FileMode.CreateNew,FileAccess.Write,FileShare.None)){
             f.WriteByte(1);f.Flush(true);
         }
         return true;
@@ -89,16 +91,6 @@ sealed partial class Observer {
         CheckObserver();CheckNow();
         using(var b=bound.Paint(3)){
             ChatSame(b);
-#if LAB22
-            if(op=='E'&&(v.source==5||v.source==8)){
-                var focus=FocusedControl();
-                if(DraftVeto(focus)){
-                    var gate=await Call('H',active,0,b);
-                    if(gate.state=="editor"&&gate.ticket==v.ticket)await ResolveEditor(gate,b,4);
-                    throw new InvalidOperationException("editor-recheck");
-                }
-            }
-#endif
             var result=await Call(op,active,0,b);
             CheckNow();
             Require(result.state==(op=='E'?"blank":"ready"),op+"-"+result.state);
@@ -135,9 +127,10 @@ sealed partial class Observer {
     }
     async Task<bool> AutoReply(Frame v){
 #if LAB22
+        int attempt=v.ambiguous>0?Math.Min(3,Math.Max(1,v.retry)):0;
         // The original three rooms require 请勿备货. A verified supplier accepts only a numbered ERP card.
         if(v.group!=active||!CurrentSource(v)||v.fresh!=0||(v.source==5&&!PurchaseFormat.ForRoom(v.reply,active))
-           ||ledger.Used(active,v.ticket)||ledger.Cooling())return false;
+           ||ledger.Used(active,v.ticket,attempt)||ledger.Cooling())return false;
 #else
         if(v.group!=active||!CurrentSource(v)||v.preview!=2||v.withdrawn!=0||v.badgeCheck!=0||
            v.openGaps!=0||v.possible!=0||v.fresh!=0||(v.judge!=2&&v.judge!=3)||
@@ -146,10 +139,12 @@ sealed partial class Observer {
 #endif
         bool typed=false,submitted=false;
 #if LAB22
-        bool revoked=false;
+        bool revoked=false,reportAmbiguous=false;
 #endif
         try{
 #if LAB22
+            if(!Front())await RecoverForegroundDedicated();
+            if(HasOpenMenu())await DismissOverlayWithEsc(false);
             // Retry only the preflight, never a message or a send click.
             if(v.reply.Contains("\n")&&!NoticeInputReady()){
                 Update("guarded","剪贴板被占用，等待释放后自动继续。任务尚未领取。","clip-busy");
@@ -164,12 +159,10 @@ sealed partial class Observer {
             var editor=FocusedControl();
             using(var b=bound.Paint(3))Require(Same(b),"changed");
 #if LAB22
-            if((v.source==5||v.source==8)&&DraftVeto(editor)){
-                using(var current=bound.Paint(3))await Call('H',active,5,current);
-                throw new InvalidOperationException("editor-busy");
-            }
-#endif
+            if(!CurrentSource(v)||!ledger.Take(active,v.ticket,attempt))return false;
+#else
             if(!CurrentSource(v)||!ledger.Take(active,v.ticket))return false;
+#endif
 #if UNIFIED
             File.WriteAllText(Service28.Pending,"reserved");
 #endif
@@ -222,13 +215,17 @@ sealed partial class Observer {
             preview="";
             Audit(v,submitted?"uncertain":typed?"draft-stop":"defer",e.Message.Length<=32?e.Message:"guard");
 #if LAB22
+            if(submitted&&(v.source==5||v.source==8)){
+                reportAmbiguous=true;
+            }
             if(!submitted&&typed&&(e.Message=="D-revoked"||e.Message=="D-size"||e.Message=="D-draft")&&(v.source==5||v.source==7||v.source==8)&&v.reply.Contains("\n")){
                 revoked=true;
             }
 #endif
-            Update("guarded",submitted?"结果待核对，不再发送":typed?"草稿已保留，不再发送":"画面变化，暂缓发送");
+            Update("guarded",submitted?"结果待核对，将自动回读气泡":typed?"草稿已保留，不再发送":"画面变化，暂缓发送");
         }
 #if LAB22
+        if(reportAmbiguous){try{await ReportFault(4);}catch{}}
         if(revoked)Update("guarded","授权已撤销，保留草稿待人工核对");
 #endif
         await Task.Delay(1400);

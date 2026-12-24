@@ -82,7 +82,7 @@ sealed partial class Observer {
         await Task.Delay(400);
         Require(Front()&&editor==FocusedControl()&&sequence==GetClipboardSequenceNumber()
             &&GetAsyncKeyState(86)>=0&&GetAsyncKeyState(17)>=0,"paste-focus");
-        Require(guard.Pasted(before,when,Lab.Tick(),position,Cursor.Position,Now),"paste-input");
+        Require(guard.RecordSyntheticInput(before,when,Lab.Tick(),position,Cursor.Position,Now,"paste"),"paste-input");
         CheckNow();
     }
     // Paste a single verified block. Never type CR/LF or simulate the Enter key.
