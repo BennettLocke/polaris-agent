@@ -463,6 +463,7 @@ def run_manual(db,b,vs,actor):
 
 def close_case(db,r,state,actor):
     check(state in ("已处理","已忽略","已重新提交"))
+    p.alerts.close(db, r["job"], p.clock())
     if r["alert"]:
         alert=db.execute("SELECT * FROM jobs WHERE id=?",(r["alert"],)).fetchone()
         check(not alert or alert["state"] not in ("reserved","submitted"),"正在发送提醒，请稍后处理")
@@ -494,6 +495,7 @@ def handle(path,tr,b,actor):
             return dict(ok=True)
         data=json.loads(r["detail"])
         check(data.get("id") and not data.get("demo"),"请先在进货对照中确认原记录")
+        check(not old or old["reason"] != "已人工发送", "已人工发送")
         check(not old or (old["grant_at"]==0 and old["state"] in ("expired","lookup_failed","unsent","cancelled")),"有提交记录或结果待核对，不允许重新触发")
         item=data["id"]
         vs=p.suppliers(tr)

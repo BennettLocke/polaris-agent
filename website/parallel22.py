@@ -588,6 +588,19 @@ def observe(db, rows, vs):
             pos+=n
 
 
+def reconcile(db, row, task, actor):
+    if "receipt_id" not in task:
+        return
+    ids = task.get("receipt_ids", [task["receipt_id"]])
+    rows = db.execute("""SELECT r.item FROM parallel_run r LEFT JOIN joined29 j ON j.item=r.item
+                         WHERE COALESCE(r.job,j.job)=?""", (row["id"],)).fetchall()
+    check(sorted(ids) == sorted(x["item"] for x in rows), "合并单明细已变化")
+    for item in ids:
+        db.execute("UPDATE parallel_run SET reason='已人工发送',reviewer=?,marked=? WHERE item=?",
+                   (actor, p.clock(), item))
+        p.log(db, row["id"], "manualItem-" + str(item), actor)
+
+
 def day(db, date):
     start = int(datetime.strptime(date, "%Y-%m-%d").replace(tzinfo=TZ).timestamp())
     rows = []

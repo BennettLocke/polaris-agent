@@ -89,6 +89,16 @@ sealed partial class Observer {
         CheckObserver();CheckNow();
         using(var b=bound.Paint(3)){
             ChatSame(b);
+#if LAB22
+            if(op=='E'&&v.source==5){
+                var focus=FocusedControl();
+                if(DraftVeto(focus)){
+                    var gate=await Call('H',active,0,b);
+                    if(gate.state=="editor"&&gate.ticket==v.ticket)await ResolveEditor(gate,b,4);
+                    throw new InvalidOperationException("editor-recheck");
+                }
+            }
+#endif
             var result=await Call(op,active,0,b);
             CheckNow();
             Require(result.state==(op=='E'?"blank":"ready"),op+"-"+result.state);
@@ -152,6 +162,12 @@ sealed partial class Observer {
             CheckObserver();CheckNow();
             var editor=FocusedControl();
             using(var b=bound.Paint(3))Require(Same(b),"changed");
+#if LAB22
+            if(v.source==5&&DraftVeto(editor)){
+                using(var current=bound.Paint(3))await Call('H',active,5,current);
+                throw new InvalidOperationException("editor-busy");
+            }
+#endif
             if(!CurrentSource(v)||!ledger.Take(active,v.ticket))return false;
 #if UNIFIED
             File.WriteAllText(Service28.Pending,"reserved");
@@ -212,7 +228,7 @@ sealed partial class Observer {
             Update("guarded",submitted?"结果待核对，不再发送":typed?"草稿已保留，不再发送":"画面变化，暂缓发送");
         }
 #if LAB22
-        if(revoked)await CleanNotice(v);
+        if(revoked)Update("guarded","授权已撤销，保留草稿待人工核对");
 #endif
         await Task.Delay(1400);
         return true;

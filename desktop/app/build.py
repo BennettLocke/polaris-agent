@@ -25,7 +25,7 @@ SOURCES = [
 COMMON = ["lab22/PurchaseApi","lab22/PurchaseFormat","app/OperationsDesk"] + [
     "app/Gitee", "app/Packages", "app/Host", "app/Console", "app/Service", "app/Station29",
 ]
-ENGINE = ["lab22/PurchasePaste", "lab22/NoticeSearch", "lab16/Lab", "lab18/Guard18",
+ENGINE = ["lab22/EditorGuard", "lab22/PurchasePaste", "lab22/NoticeSearch", "lab16/Lab", "lab18/Guard18",
           "sendtest/StationDesktop", "lab18/Worker", "lab19/AutoReply", "wecom/Window", "wecom/Guard"]
 
 
@@ -87,6 +87,8 @@ static class Build {{
 """
     if channel == "stable":
         compiled += ENGINE
+        options.extend("/r:" + str(csc.parent / "WPF" / (lib + ".dll"))
+                       for lib in ("WindowsBase","UIAutomationClient","UIAutomationTypes"))
         options.append("/define:LAB17;LAB18;LAB19;LAB21;LAB22")
         sources = {"policy19.py": policy()}
         for src in SOURCES:

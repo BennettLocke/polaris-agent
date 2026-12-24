@@ -151,7 +151,7 @@ def reconcile(db,day,rows,now):
         detail=json.loads(r["detail"])
         if day<=detail["ts"]<end:
             runs[r["item"]]=detail
-    for j in db.execute("""SELECT id,data,state FROM jobs WHERE created>=? AND created<?
+    for j in db.execute("""SELECT id,data,state,reason FROM jobs WHERE created>=? AND created<?
         AND json_extract(data,'$.origin')='自动'""",(day,end+1800)):
         t=json.loads(j["data"])
         if t.get("kind")=="进货":
@@ -185,7 +185,7 @@ def reconcile(db,day,rows,now):
                 status="waiting"
             elif not matches(row,detail,t,rule):
                 status="mismatch"
-            elif j["state"] in ("confirmed","verified"):
+            elif j["state"] in ("confirmed","verified") or j["reason"]=="已人工发送":
                 status="sent"
             elif j["state"] in ("queued","reserved","submitted"):
                 status="waiting"

@@ -18,6 +18,10 @@ type Job = {
   id: string;
   batch: string;
   ord: string;
+  tag: string;
+  editorSince?:number;
+  editorDue?:number;
+  editorClosed?:number;
   rev: number;
   created: number;
   updated: number;
@@ -163,7 +167,7 @@ export default function PurchasePage({visible}:{visible:boolean}){
 function Records({data,busy,save}:PanelProps){
   const [text,find]=useState(""),[filter,pick]=useState("全部");
   const tags:Record<string,string[]>={"待发送":["queued","reserved","submitted"],"待核对":["review"],"已送达":["confirmed","verified"],"未发送":["lookup_failed","cancelled","expired","unsent"]};
-  const rows=data.jobs.filter(j=>(filter==="全部"||tags[filter]?.includes(j.state))&&
+  const rows=data.jobs.filter(j=>(filter==="全部"||tags[filter]?.includes(j.reason==="已人工发送"?"verified":j.state))&&
     [target(data,j),j.data.ref,j.data.kind,j.data.text,data.vendors[j.data.vendor],j.ord].join(" ").toLowerCase().includes(text.trim().toLowerCase()));
   const t=data.today;
   return <>
@@ -179,9 +183,22 @@ function Records({data,busy,save}:PanelProps){
     {rows.map(j=><details key={j.id}><summary className="o-record">
       <small>{short(j.created)}</small><b>{j.data.kind}</b><span>{target(data,j)}</span>
       <span className="o-clip">{j.data.text.replace(/\n/g,"　")}</span>
-      <span className={"o-tag "+(tags["已送达"].includes(j.state)?"on":j.state==="review"||tags["未发送"].includes(j.state)?"warn":"")}>{label(j.state)}</span><ChevronDown size={15}/></summary>
+      <span className={"o-tag "+(tags["已送达"].includes(j.state)?"on":j.state==="review"||tags["未发送"].includes(j.state)?"warn":"")}>{j.reason==="已人工发送"?j.reason:label(j.state)}</span><ChevronDown size={15}/></summary>
       <section className="o-detail"><div><p>通知编号 {j.data.ref}　{data.vendors[j.data.vendor]}　{j.reason}</p><pre>{j.data.text}</pre></div>
-      <div className="o-actions">{(j.state==="queued"?["cancel"]:j.state==="review"?["verified","unsent"]:[]).map(op=>{
+      <div className="o-actions">
+        {j.editorSince && !j.editorClosed ? <>
+          <span>自 {short(j.editorSince)} 占用 {j.state==="queued"&&j.editorDue?" · "+short(j.editorDue)+" 复查":""}</span>
+          <button disabled={busy} onClick={()=>save({op:"editorHandled",id:j.id,tag:j.tag,since:j.editorSince},
+            "已停止告警","仅停止本次手机告警，排队任务仍会复查。已补发请选「已人工发送」。")}>已处理</button>
+        </>:null}
+        {j.data.vendor && ["queued","review","reserved","submitted"].includes(j.state) ?
+          <button disabled={busy} onClick={()=>{
+            const freeze=["reserved","submitted"].includes(j.state);
+            save({op:"manualSent",id:j.id,room:j.data.room,rev:j.rev,tag:j.tag,state:j.state},
+              freeze?"已冻结，请核对在途点击与草稿":"已核销全部明细",
+              freeze?"可能正在发送。先冻结并核对，切勿重复补发。":"确认已人工发送「"+j.data.ref+"」全部明细？请逐项核对厂家群、数量和正文。")
+          }}>{["reserved","submitted"].includes(j.state)?"冻结核对":"已人工发送"}</button>:null}
+        {(j.state==="queued"?["cancel"]:j.state==="review"?["verified","unsent"]:[]).map(op=>{
         const name=op==="cancel"?"取消发送":op==="verified"?"确认已发送":"确认未发送";
         return <button key={op} disabled={busy} onClick={()=>save({op,id:j.id},"通知状态已更新",name+"「"+j.data.ref+"」？请先核对群内实际消息。")}>{name}</button>})}</div>
       </section></details>)}</article>

@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from flask import g, request, jsonify
 import preview
+import feishu_alert as alerts
 
 if not Path(__file__).with_name("contract22.py").is_file():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "desktop/lab22"))
@@ -77,6 +78,10 @@ def store(path):
             center.init(db)
             assurance.init(db)
             insights.init(db)
+            alerts.init(db)
+            for old in db.execute("""SELECT j.* FROM jobs j JOIN editor36 e ON j.id=e.job
+                    WHERE j.state='queued' AND e.deadline<=?""", (clock(),)).fetchall():
+                transition(db, old, "review", "输入框占用超时，核对后处理")
             for status, new, timeout, reason in (
                 ("queued", "expired", 0, "超过有效期"),
                 ("reserved", "review", 90, "输入未确认"),
@@ -252,7 +257,7 @@ def plan(db, body, items, vendors):
         not any(x["state"] in ("queued", "reserved", "submitted", "review") for x in prior),
         "原单仍有未完成或待核对任务",
     )
-    done = [x for x in prior if x["state"] in ("confirmed", "verified")]
+    done = [x for x in prior if x["state"] in ("confirmed", "verified") or x["reason"]=="已人工发送"]
     check(
         (not done and kind == "进货") or (done and kind != "进货"),
         "已发单请使用追加、更正或取消，首次请选择进货",
@@ -362,7 +367,7 @@ def statistics(db):
     now=clock()
     start=(now+28800)//86400*86400-28800
     return dict(db.execute("""SELECT COUNT(*) total,
-        COALESCE(SUM(state IN ('confirmed','verified')),0) sent,
+        COALESCE(SUM(state IN ('confirmed','verified') OR reason='已人工发送'),0) sent,
         COALESCE(SUM(state IN ('queued','reserved','submitted')),0) waiting,
         COALESCE(SUM(state='review'),0) review,
         COALESCE(SUM(state IN ('unsent','lookup_failed','expired')),0) failed
@@ -384,13 +389,56 @@ def snapshot(db):
         device=cfg(db, "device", {}),
         now=clock(),
         jobs=[
-            dict(dict(x), data=json.loads(x["data"]))
-            for x in db.execute("SELECT * FROM jobs ORDER BY rowid DESC LIMIT 100")
+            dict(dict(x), data=json.loads(x["data"]), tag=digest(json.loads(x["data"])))
+            for x in db.execute("""SELECT j.*,e.since editorSince,e.due editorDue,e.closed editorClosed
+                FROM jobs j LEFT JOIN editor36 e ON e.job=j.id ORDER BY j.rowid DESC LIMIT 100""")
         ],
     )
 
 
+def check_binding(db, task):
+    check(task["config"] == cfg(db, "revision", 1), "群配置已变化")
+    if task.get("supplier"):
+        dest = parallel.destination(db, task["vendor"])
+        check(dest["room"] == task["room"] and dest["name"] == task["supplier"]["group"])
+        check(parallel.profiles(db)[str(task["vendor"])]["revision"] == task["supplier"]["revision"])
+
+
+def manual_sent(db, b, user):
+    row = db.execute("SELECT * FROM jobs WHERE id=?", (b["id"],)).fetchone()
+    check(row and row["state"] == b["state"], "状态已变化，请刷新核对")
+    task = json.loads(row["data"])
+    check(task["room"] == b["room"] and digest(task) == b["tag"]
+          and row["rev"] == b["rev"] and task["config"] == cfg(db, "revision", 1),
+          "明细、群绑定或版本已变更")
+    check("vendor" in task and not task.get("trial"), "仅适用于厂家通知")
+    if row["state"] in ("reserved", "submitted"):
+        transition(db, row, "review", "已冻结，先核实是否有在途发送及客户端草稿")
+        log(db, row["id"], "manualFreeze", user)
+        return
+    check(row["state"] in ("queued", "review"))
+    if row["grant_at"]:
+        check(clock() - row["grant_at"] > 90, "授权可能在途，请稍后复核")
+    check_binding(db, task)
+    parallel.reconcile(db, row, task, user)
+    new = "cancelled" if row["state"] == "queued" else "verified"
+    transition(db, row, new, "已人工发送")
+    db.execute("""UPDATE fault232 SET state='已处理',revision=revision+1,updated=?,actor=?
+                  WHERE job=? AND state='待处理'""", (clock(), user, row["id"]))
+    log(db, row["id"], "manualSent", user)
+
+
 def manage(db, b, user):
+    if b["op"] == "editorHandled":
+        row = db.execute("SELECT * FROM jobs WHERE id=?", (b["id"],)).fetchone()
+        check(row and digest(json.loads(row["data"])) == b["tag"])
+        check(db.execute("UPDATE editor36 SET closed=? WHERE job=? AND since=? AND closed=0",
+                         (clock(), row["id"], b["since"])).rowcount, "告警状态已变化")
+        log(db, row["id"], "editorHandled", user)
+        return snapshot(db)
+    if b["op"] == "manualSent":
+        manual_sent(db, b, user)
+        return snapshot(db)
     if b["op"] == "pause":
         check(type(b["value"]) is bool)
         if center.session(db):
@@ -415,6 +463,7 @@ def manage(db, b, user):
             == 1,
             "状态已变化，请刷新核对",
         )
+        alerts.close(db, key, clock())
         log(db, key, action, user)
         center.transition(db,db.execute("SELECT * FROM jobs WHERE id=?",(key,)).fetchone(),new)
     return snapshot(db)
@@ -424,8 +473,40 @@ def transition(db, row, state, reason=""):
     db.execute(
         "UPDATE jobs SET state=?,updated=?,reason=? WHERE id=?", (state, clock(), reason, row["id"])
     )
+    if state in ("confirmed", "verified", "cancelled", "unsent", "expired"):
+        alerts.close(db, row["id"], clock())
     log(db, row["id"], state)
     center.transition(db,row,state)
+
+
+def editor_event(db, row, b, incident, now):
+    kind = b["kind"]
+    check(kind in ("editor_busy", "healed", "suspected", "history_gap") and b["phase"] in ("sample", "E"))
+    check(re.fullmatch("[a-f0-9]{32}", b["eventId"]) and type(b["since"]) is int
+          and type(b["attempt"]) is int and 0 <= b["attempt"] <= 100)
+    if not db.execute("INSERT OR IGNORE INTO editor_events36 VALUES(?,?,?,?,?)",
+                      (b["eventId"], row["id"], kind, b["phase"], now)).rowcount:
+        return dict(ok=True)
+    check(row["state"] in ("queued", "reserved", "submitted"))
+    check(b["attempt"] == (incident["attempt"] if incident else 0))
+    if incident:
+        check(incident["station"] == b["station"] and now >= incident["due"])
+    if kind == "healed":
+        log(db, row["id"], "INFO editor healed")
+        # Close the incident when E and history checks have passed at take.
+        return dict(ok=True)
+    since = incident["since"] if incident else now
+    deadline = min(since + 600, row["until"] - 25)
+    due = min(now + (15, 30, 60, 120)[min(b["attempt"], 3)], deadline)
+    db.execute("""INSERT INTO editor36(job,station,since,attempt,due,deadline)
+        VALUES(?,?,?,?,?,?) ON CONFLICT(job) DO UPDATE SET due=excluded.due,attempt=excluded.attempt""",
+        (row["id"], b["station"], since, b["attempt"] + 1, due, deadline))
+    if kind != "editor_busy" or deadline <= now or row["state"] != "queued":
+        transition(db, row, "review", "疑似已发、历史不足或输入占用，需核对")
+    else:
+        db.execute("UPDATE jobs SET reason='输入框占用，等待复查' WHERE id=?", (row["id"],))
+    log(db, row["id"], kind)
+    return dict(ok=True)
 
 
 def device(db, b, lookup):
@@ -439,13 +520,21 @@ def device(db, b, lookup):
             check(b["desk"] in duty.HEALTH and type(b.get("current")) is int and 0<=b["current"]<=204)
             put(db,"desk24",dict(status=b["desk"],room=b["current"],at=current))
         center.recovered(db)
-        put(db, "device", dict(version=b["worker"], at=current, station=b["station"],ops33=b.get("ops33") is True,health33=assurance.telemetries(b),ops31=b.get("ops31") is True,supplier30=b.get("supplier30") is True,cards29=b.get("cards29") is True))
+        put(db, "device", dict(version=b["worker"], at=current, station=b["station"],editor36=b.get("editor36") is True,ops33=b.get("ops33") is True,health33=assurance.telemetries(b),ops31=b.get("ops31") is True,supplier30=b.get("supplier30") is True,cards29=b.get("cards29") is True))
     else:
         row = db.execute("SELECT * FROM jobs WHERE id=?", (b["id"],)).fetchone()
         check(row, "任务不存在")
         task = json.loads(row["data"])
         check(task["room"] == b["room"] and b["tag"] == digest(task), "任务版本不一致")
         state = row["state"]
+        incident = db.execute("SELECT * FROM editor36 WHERE job=?", (row["id"],)).fetchone()
+        if op in ("editorEvent", "checkTake", "checkSubmit"):
+            check(cfg(db, "device", {}).get("editor36") and task["config"] == cfg(db, "revision", 1))
+        if op == "editorEvent":
+            return editor_event(db, row, b, incident, current)
+        if op in ("take", "checkTake", "missing", "multiple", "unresolved") and incident:
+            check(incident["due"] <= current < incident["deadline"] and
+                  b.get("attempt") == incident["attempt"], "等待输入复核")
         if op in ("confirmed", "uncertain"):
             # A confirmed click can be reconciled after connectivity returns.
             if state in ("confirmed", "verified", "unsent"):
@@ -477,6 +566,11 @@ def device(db, b, lookup):
         else:
             transition(db,row,"lookup_failed",dict(missing="群聊未找到",multiple="存在同名群",unresolved="搜索结果不确定")[op])
         return {"ok":True}
+    if op == "checkSubmit":
+        return dict(ok=state == "reserved" and current-row["updated"] <= 22)
+    if op == "checkTake":
+        check_binding(db, task)
+        return dict(ok=state == "queued" and row["until"] > current + (0 if "duty" in task else 25))
     if op != "submit" and (
         cfg(db, "cool", 0) > current
         or db.execute("SELECT 1 FROM jobs WHERE state IN ('reserved','submitted')").fetchone()
@@ -486,9 +580,10 @@ def device(db, b, lookup):
         row = db.execute("""SELECT * FROM jobs WHERE state='queued'
             AND ((? IS NULL AND COALESCE(json_extract(data,'$.trial'),0)=0) OR batch=?)
             AND NOT EXISTS(SELECT 1 FROM retries33 WHERE id=jobs.id AND due>?)
+            AND NOT EXISTS(SELECT 1 FROM editor36 WHERE job=jobs.id AND (due>? OR NOT ? OR station<>?))
             AND (json_type(data,'$.report33') IS NULL OR ?)
             ORDER BY json_type(data,'$.report33') IS NOT NULL, (created+COALESCE(json_extract(data,'$.priority'),2)*20),rowid LIMIT 1""",
-            (pilot.get("batch"),pilot.get("batch"),current,b.get("ops33") is True)).fetchone()
+            (pilot.get("batch"),pilot.get("batch"),current,current,b.get("editor36") is True,b["station"],b.get("ops33") is True)).fetchone()
         if not row:
             return dict(ok=True, job=None)
         task = json.loads(row["data"])
@@ -533,12 +628,15 @@ def device(db, b, lookup):
         return dict(ok=False)
     if op == "poll":
         keys = {"id", "kind", "items", "ref", "original", "format", "room", "text", "receipt","more","event","trial","alert","manual","duty","supplier","center31","report33"}
+        retry = db.execute("SELECT since,attempt FROM editor36 WHERE job=?", (row["id"],)).fetchone()
         return dict(
+            editorRetry=dict(retry) if retry else None,
             ok=True, job=dict({k: v for k, v in task.items() if k in keys}, tag=digest(task))
         )
     if op == "take":
         check(task["kind"]!="群定位")
         transition(db, row, "reserved")
+        alerts.close(db, row["id"], current)
     elif op == "submit":
         transition(db, row, "submitted")
         db.execute("UPDATE jobs SET grant_at=? WHERE id=?", (current, row["id"]))
@@ -630,16 +728,18 @@ def register(app, file, transaction, require):
         b = g.body
         require(
             b.get("worker") in ("0.25.0",VERSION)
-            and b.get("op") in ("observe35","scan25","dutyNew","dutyCheck","dutyStop","poll", "take", "submit", "confirmed", "uncertain","found","missing","multiple","unresolved")
+            and b.get("op") in ("editorEvent","checkTake","checkSubmit","observe35","scan25","dutyNew","dutyCheck","dutyStop","poll", "take", "submit", "confirmed", "uncertain","found","missing","multiple","unresolved")
         )
         require(
             set(b)
             == (
-                {"op","worker","station","room","group","revision","config","events"} if b["op"]=="observe35"
+                {"op","worker","station","room","id","tag","kind","phase","since","attempt","eventId"} if b["op"]=="editorEvent"
+                else {"op","worker","station","room","id","tag","attempt"} if "attempt" in b and b["op"] in ("checkTake","take","missing","multiple","unresolved")
+                else {"op","worker","station","room","group","revision","config","events"} if b["op"]=="observe35"
                 else {"op","worker","station","scan","events"} if b["op"]=="scan25"
                 else ({"op","worker","station","room","anchor","window"}|({"revision"} if type(b.get("room")) is int and b["room"]>4 else set())) if b["op"].startswith("duty")
-                else ({"op","worker","station","desk","current"} | ({"cards29"} if b.get("cards29") is True else set()) | ({"supplier30"} if b.get("supplier30") is True and b.get("cards29") is True else set()) | ({"ops31"} if b.get("ops31") is True and b.get("supplier30") is True else set()) | ({"ops33","health33"} if b.get("ops33") is True and b.get("ops31") is True else set())) if b["op"]=="poll" and "desk" in b
-                else {"op", "worker", "station"} if b["op"] == "poll"
+                else ({"op","worker","station","desk","current"} | ({"editor36"} if b.get("editor36") is True else set()) | ({"cards29"} if b.get("cards29") is True else set()) | ({"supplier30"} if b.get("supplier30") is True and b.get("cards29") is True else set()) | ({"ops31"} if b.get("ops31") is True and b.get("supplier30") is True else set()) | ({"ops33","health33"} if b.get("ops33") is True and b.get("ops31") is True else set())) if b["op"]=="poll" and "desk" in b
+                else ({"op", "worker", "station"} | ({"editor36"} if b.get("editor36") is True else set())) if b["op"] == "poll"
                 else {"op", "worker", "station", "room", "id", "tag"}
             )
         )
@@ -660,7 +760,7 @@ def register(app, file, transaction, require):
                 if b["op"]=="observe35":return jsonify(insights.receive(db,b))
                 result=device(db,b,lookup)
                 if b["op"]=="poll":
-                    result.update(duty=duty.state(db,True),cards29=True,supplier30=True,ops31=True,ops33=True,ops351=True,ops352=True,ops353=True)
+                    result.update(editor36=True,duty=duty.state(db,True),cards29=True,supplier30=True,ops31=True,ops33=True,ops351=True,ops352=True,ops353=True)
                     result["duty"]["learning35"]=insights.policy(db,result["duty"]["now"])
                 return jsonify(result)
         except (ValueError, KeyError, TypeError):

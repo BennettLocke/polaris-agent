@@ -35,7 +35,9 @@ try {
         } elseif(-not (Test-Path -LiteralPath build\Lab19\Notice22.exe)){throw 'missing installed supervisor'}
     }
     $extra=@()
-    if($Purchase){$extra+=@("desktop\lab22\PurchaseFormat.cs","desktop\lab22\PurchasePaste.cs","desktop\lab22\NoticeSearch.cs")}
+    if($Purchase){
+        $wpf=Join-Path (Split-Path $compiler) 'WPF'
+        $extra+=@("/r:$wpf\WindowsBase.dll","/r:$wpf\UIAutomationClient.dll","/r:$wpf\UIAutomationTypes.dll","desktop\lab22\EditorGuard.cs","desktop\lab22\PurchaseFormat.cs","desktop\lab22\PurchasePaste.cs","desktop\lab22\NoticeSearch.cs")}
     & $compiler @common /out:build\Lab19\Core.exe @extra build\Lab19\Bundle.cs desktop\lab16\Lab.cs desktop\lab18\Guard18.cs desktop\sendtest\StationDesktop.cs desktop\lab18\Worker.cs desktop\lab19\AutoReply.cs desktop\wecom\Window.cs desktop\wecom\Guard.cs
     if($LASTEXITCODE){throw 'worker compile'}
     if(-not $WorkerOnly){
