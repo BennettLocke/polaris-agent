@@ -34,6 +34,7 @@ static class PurchaseData {
         long g=j.N("room");
         if(g==4&&j.Get("center31")!=null)return j.Get("center31").S("group");
         if(g>=5&&g<=204&&j.S("kind")=="进货"&&j.Get("supplier")!=null)return j.Get("supplier").S("group");
+        if(j.S("kind")=="工作提醒"&&j.Get("work_reminder")!=null)return j.Get("work_reminder").S("group");
         if(g>=5&&g<=204&&j.S("kind")=="下班回复"&&j.Get("duty").N("room")==g)return j.Get("duty").S("group");
         return g==4&&(j.S("kind")=="值班提醒"||j.S("kind")=="内部通知"||j.S("kind")=="群定位"||j.S("kind")=="异常提醒")?"北极星通知中心":g>=1 && g<=3?Groups[g-1]:"未识别群";
     }

@@ -71,7 +71,7 @@ def exact(reader, px, box, text):
 def exact_lines(reader, px, box, text, *, draft=False, diag=None):
     """Reject extra lines, missing fields, clipped ink, or any uncertain value."""
     lines = text.split("\n")
-    if len(lines) != 4:
+    if not (2 <= len(lines) <= 12):
         return False
     ink = box.crop(px).min(2) < (232 if draft else 163)
     rows = np.flatnonzero(ink.any(axis=1))
@@ -79,7 +79,7 @@ def exact_lines(reader, px, box, text, *, draft=False, diag=None):
         return False
     bands = np.split(rows, np.flatnonzero(np.diff(rows) > 3) + 1)
     if diag is not None: diag["bands"] = len(bands)
-    if len(bands) != 4:
+    if len(bands) != len(lines):
         return False
     for expected, band in zip(lines, bands):
         top, bottom = int(band[0]), int(band[-1]) + 1
@@ -125,7 +125,8 @@ def card_echo(reader, px, geo, text, diag=None):
     """Last outgoing notice only. The generic timeline can discard isolated cards."""
     import cv2
     chat=geo.chat
-    if text.count("\n")!=3:
+    line_count=len(text.split("\n"))
+    if not (2<=line_count<=12):
         return False
     b,g,r=chat.crop(px).astype(np.int16).transpose(2,0,1)
     mask=((b>=243)&(b-r>=32)&(g>=206)&(g-r>=13)).astype(np.uint8)
@@ -136,8 +137,10 @@ def card_echo(reader, px, geo, text, diag=None):
     if not bubbles:return False
     end,x,y,right,area=max(bubbles)
     if diag is not None:diag["bounds"]=[x,y,right-x,end-y,chat.height-end]
-    if not (84<=end-y<=135 and 96<=right-x<=580 and x>54 and y>=2 and end<=chat.height-2
-            and area>.49*(end-y)*(right-x)):return False
+    min_h=84 if line_count==4 else max(40,line_count*18)
+    max_h=135 if line_count==4 else line_count*38+30
+    if not (min_h<=end-y<=max_h and 96<=right-x<=680 and x>54 and y>=2 and end<=chat.height-2
+            and area>.45*(end-y)*(right-x)):return False
     box=Box(chat.left+x,chat.top+y,chat.left+right,chat.top+end)
     red=(r[:,x-53:x]-b[:,x-53:x]>55)&(r[:,x-53:x]>188)
     failed=int(red[y:end].sum())
@@ -290,7 +293,7 @@ class ReplyRooms(Live):
             return {"state": "title"}
         px = frame.pixels
         text = offer[2]
-        state, entry, _ = composer(px, geo, self.ocr, "",notice_draft=op=="D" and text.count("\n")==3)
+        state, entry, _ = composer(px, geo, self.ocr, "",notice_draft=op=="D" and "\n" in text)
         lines = text.split("\n")
         width = max(sum(10 if ch.isdigit() else 17 for ch in line) for line in lines)
         if entry is None or entry.width < width + 35 or (len(lines)>1 and entry.bottom-entry.top<100):

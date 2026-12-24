@@ -87,7 +87,7 @@ sealed partial class Observer {
     }
     // Paste a single verified block. Never type CR/LF or simulate the Enter key.
     async Task PasteNotice(IntPtr editor,string text,int source){
-        Require((source==7?PurchaseFormat.CenterCard(text,active):PurchaseFormat.ForRoom(text,active))&&text.Contains("\n")&&editor!=IntPtr.Zero,"format");
+        Require((source==8?PurchaseFormat.WorkReminder(text,active):source==7?PurchaseFormat.CenterCard(text,active):PurchaseFormat.ForRoom(text,active))&&text.Contains("\n")&&editor!=IntPtr.Zero,"format");
         var type=ControlClass(editor);
         Require(type.Length>0,"focus");
         string block=text.Replace("\n","\r\n");

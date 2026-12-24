@@ -338,6 +338,10 @@ def run_once(path,tr,now):
         deliver_reports(db,now)
         last=db.execute("SELECT checked FROM audit33 WHERE day=?",(day,)).fetchone()
         yesterday=db.execute("SELECT checked FROM audit33 WHERE day=?",(day-DAY,)).fetchone()
+    try:
+        p.reminder.tick(path, now)
+    except Exception as ex:
+        print("reminder37", type(ex).__name__, flush=True)
     if day>midnight(started) and now-day>=9*3600 and (not yesterday or yesterday[0]<day+9*3600):
         reconcile_period(path,tr,day-DAY,now)
     if not last or now-last[0]>=180:

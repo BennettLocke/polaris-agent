@@ -13,7 +13,7 @@ type Room = {
   format: string;
   priority: number;
 };
-type Part = { id: string; room: number; vendor: number; text: string; center31?:{group:string}; supplier?:{group:string}; ref: string; kind: string };
+type Part = { id: string; room: number; vendor: number; text: string; center31?:{group:string}; supplier?:{group:string}; work_reminder?:{group:string;slot:string;date:string;formal:boolean;is_test:boolean}; ref: string; kind: string };
 type Job = {
   id: string;
   batch: string;
@@ -38,12 +38,54 @@ type Center = {cases:Fault[];openCount:number;faultTypes:string[];group:string; 
   errors:{ref:string;reason:string;created:number}[]};
 type Report33={day:string;at:number;sent:number;waiting:number;failed:number;missing:number;mismatch:number;duplicate:number;total:number;notices:number;excluded:number};
 type Assurance33={daily:boolean;today:string;reports:Report33[];last:{state?:string;updated?:number};retry:number;alert:string;since:number;auditOK:boolean};
+type ReminderSlotKey = "evening" | "night" | "morning";
+type ReminderSlotCfg = { enabled: boolean; time: string; skip_zero: boolean };
+type ReminderConfig = {
+  enabled: boolean;
+  target_group: string;
+  formal: boolean;
+  proved: boolean;
+  pending: string;
+  room: number;
+  room_revision: number;
+  scope: "all" | "exclude_screen_print" | "uv_only";
+  max_items: number;
+  day_mode: "daily" | "workdays";
+  skip: string[];
+  slots: Record<ReminderSlotKey, ReminderSlotCfg>;
+  revision: number;
+};
+type ReminderRun = {
+  id: string;
+  bizDate: string;
+  slot: ReminderSlotKey;
+  isTest: boolean;
+  targetGroup: string;
+  scope: string;
+  status: string;
+  itemCount: number;
+  attempts: number;
+  nextRetryAt: number;
+  jobId: string;
+  jobState: string;
+  jobReason: string;
+  previewText: string;
+  error: string;
+  createdAt: number;
+  updatedAt: number;
+};
+type WorkReminderState = {
+  config: ReminderConfig;
+  env: { urlConfigured: boolean; tokenConfigured: boolean; ready: boolean };
+  runs: ReminderRun[];
+};
 export type Data = {
   week34?:Week34;
   learning35?:Learning35;
   assurance:Assurance33;
   duty:Shift;
   discovery:Directory25;
+  workReminder?:WorkReminderState;
   center: Center;
   parallel: Pilot;
   rooms: Room[];
@@ -51,7 +93,7 @@ export type Data = {
   base: number;
   paused: boolean;
   now: number;
-  device: { at?: number; version?: string; health33?:{v?:string;age?:number;pending?:number;restarts?:number;uptime?:number} };
+  device: { at?: number; version?: string; reminder37?: boolean; health33?:{v?:string;age?:number;pending?:number;restarts?:number;uptime?:number} };
   jobs: Job[];
   today:{total:number;sent:number;waiting:number;review:number;failed:number};
 };
@@ -101,11 +143,11 @@ const when25=(t?:number)=>t?stamp(t):"—";
 
 export type Save=(body:object,notice:string,question?:string)=>Promise<boolean>;
 export type PanelProps={data:Data;save:Save;busy:boolean};
-const tabs=["通知记录","进货管理","内部通知","群聊与值班","异常处理"];
-const icons=[ClipboardList,Store,Bell,Users,TriangleAlert];
+const tabs=["通知记录","进货管理","内部通知","群聊与值班","异常处理","工作提醒"];
+const icons=[ClipboardList,Store,Bell,Users,TriangleAlert,CalendarClock];
 const roomName=(d:Data,n:number)=>d.discovery.groups.find(g=>g.room===n)?.name||d.rooms[n-1]?.name||"群名待核对";
 const label=(s:string)=>states[s]||s;
-const target=(d:Data,j:Job)=>j.data.center31?.group||j.data.supplier?.group||roomName(d,j.data.room);
+const target=(d:Data,j:Job)=>j.data.center31?.group||j.data.supplier?.group||j.data.work_reminder?.group||roomName(d,j.data.room);
 const short=(s:number)=>stamp(s).replace(/^\d{4}[/.-]/,"");
 export default function PurchasePage({visible}:{visible:boolean}){
   const [data,set]=useState<Data>(), [tab,view]=useState(0), [vendor,select]=useState(0);
@@ -163,6 +205,7 @@ export default function PurchasePage({visible}:{visible:boolean}){
       {tab===2&&<Internal {...props}/>}
       {tab===3&&<Duty {...props}/>}
       {tab===4&&<Cases {...props} go={go}/>}
+      {tab===5&&<WorkReminder {...props} refresh={refresh}/>}
     </div>}
   </section>
 }
@@ -411,4 +454,443 @@ function Learning({data,saved,busy,save}:PanelProps&{saved:Learning35}){
       {chosen===g.room&&<History35 keyId={g.room} data={data} mode="learn"/>}
     </div>})}
   </article>
+}
+
+const REMINDER_SLOT_META: { key: ReminderSlotKey; name: string; desc: string }[] = [
+  { key: "evening", name: "傍晚提醒", desc: "默认 18:00 · 轻提醒展示当日待完成总数" },
+  { key: "night", name: "晚间清单", desc: "默认 22:30 · 再提醒并附今日未完成工单清单" },
+  { key: "morning", name: "零点/次日遗留", desc: "默认 00:00 · 昨日遗留清单与更早积压总数（支持 30 分钟跨日宽限窗）" },
+];
+const REMINDER_SCOPES: { value: ReminderConfig["scope"]; label: string }[] = [
+  { value: "all", label: "全部礼盒工单（默认，附工艺/丝印备注）" },
+  { value: "exclude_screen_print", label: "排除丝印单" },
+  { value: "uv_only", label: "仅含 UV 工单" },
+];
+const REMINDER_STATUS: Record<string, string> = {
+  claimed: "拉取中",
+  erp_retrying: "ERP重试中",
+  erp_failed: "ERP失败",
+  skipped_zero: "0单静音跳过",
+  pending_enqueue: "等待队列/B端",
+  queued: "已入队待发",
+  reserved: "核对输入",
+  submitted: "提交待回读",
+  confirmed: "B 已回读",
+  verified: "人工确认已发",
+  review: "需要核对",
+  unsent: "确认未发",
+  cancelled: "已取消",
+  expired: "已过期",
+  failed: "入队失败",
+};
+const REMINDER_TEST_ROOMS = ["北极星测试群", "北极星测试群2", "北极星测试群3"];
+
+function WorkReminder({ data, busy, save, refresh }: PanelProps & { refresh: () => Promise<void> }) {
+  const wr = data.workReminder;
+  const saved = wr?.config;
+  const [form, setForm] = useState<ReminderConfig | undefined>(saved);
+  const [skipText, setSkipText] = useState((saved?.skip || []).join("，"));
+  const [mode, setMode] = useState<"test" | "formal">(saved?.formal ? "formal" : "test");
+  const [testSlot, setTestSlot] = useState<ReminderSlotKey>("evening");
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [previewErr, setPreviewErr] = useState("");
+  const [previewRes, setPreviewRes] = useState<{
+    slot: ReminderSlotKey;
+    bizDate: string;
+    itemCount: number;
+    wouldSkipZero: boolean;
+    text: string;
+  } | null>(null);
+  const [formalConfirmOpen, setFormalConfirmOpen] = useState(false);
+
+  useEffect(() => {
+    if (!saved) return;
+    setForm(saved);
+    setSkipText((saved.skip || []).join("，"));
+    setMode(saved.formal ? "formal" : "test");
+  }, [saved?.revision, saved?.proved, saved?.pending, saved?.target_group]);
+
+  if (!wr || !form || !saved) return <article><p>工作提醒数据加载中…</p></article>;
+
+  const discoveredChoices = data.discovery.groups
+    .filter((g) => g.room > 4 && g.mode !== "内部群" && g.mode !== "进货群")
+    .map((g) => g.name);
+  const bindStatus = !saved.formal
+    ? { text: "测试群（灰度试发）", cls: "on" }
+    : saved.pending
+      ? { text: "等待 B 核实（已豁免值班与白天观察）", cls: "warn" }
+      : saved.proved
+        ? { text: "已核实 · 工作群（已豁免值班与白天观察）", cls: "on" }
+        : { text: "待核实", cls: "warn" };
+
+  function updateSlot(key: ReminderSlotKey, patch: Partial<ReminderSlotCfg>) {
+    setForm((prev) =>
+      prev ? { ...prev, slots: { ...prev.slots, [key]: { ...prev.slots[key], ...patch } } } : prev
+    );
+  }
+
+  async function onSave() {
+    if (!form) return;
+    const skip = skipText.trim() ? skipText.trim().split(/[，,\s]+/).filter(Boolean) : [];
+    const targetName = form.target_group.trim();
+    const switchingFormal = !REMINDER_TEST_ROOMS.includes(targetName) && targetName !== saved?.target_group;
+    const question = switchingFormal
+      ? `确认将工作提醒目标群绑定为正式群「${targetName}」？保存后该群将自动归类为「工作群」（不触发下班值班和白天客户群采集），需等待 B 端搜索核实通过后才会发送。`
+      : form.enabled && !saved?.enabled && !REMINDER_TEST_ROOMS.includes(targetName)
+        ? `确认开启向正式群「${targetName}」的定时工单提醒？`
+        : undefined;
+    const ok = await save(
+      {
+        op: "reminderSave",
+        revision: form.revision,
+        enabled: form.enabled,
+        target_group: targetName,
+        scope: form.scope,
+        max_items: form.max_items,
+        day_mode: form.day_mode,
+        skip,
+        slots: form.slots,
+      },
+      "工作提醒配置已保存",
+      question
+    );
+    if (ok) await refresh();
+  }
+
+  async function onPreview() {
+    if (!form || previewBusy) return;
+    setPreviewBusy(true);
+    setPreviewErr("");
+    try {
+      const res = await request<{
+        slot: ReminderSlotKey;
+        bizDate: string;
+        itemCount: number;
+        wouldSkipZero: boolean;
+        text: string;
+      }>({
+        op: "reminderPreview",
+        slot: testSlot,
+        scope: form.scope,
+        max_items: form.max_items,
+      });
+      setPreviewRes(res);
+    } catch (e) {
+      setPreviewErr((e as Error).message);
+      setPreviewRes(null);
+    } finally {
+      setPreviewBusy(false);
+    }
+  }
+
+  async function runTestSend(confirmFormal: boolean) {
+    if (!saved) return;
+    const slotName = REMINDER_SLOT_META.find((x) => x.key === testSlot)?.name || testSlot;
+    const ok = await save(
+      {
+        op: "reminderTest",
+        revision: saved.revision,
+        slot: testSlot,
+        confirmFormal,
+      },
+      `已提交「${slotName}」试发至「${saved.target_group}」（独立试发键，不影响当日正式定时）`,
+      confirmFormal ? undefined : `确认向「${saved.target_group}」试发一次「${slotName}」？`
+    );
+    setFormalConfirmOpen(false);
+    if (ok) await refresh();
+  }
+
+  const slotLabel = (k: string) => REMINDER_SLOT_META.find((x) => x.key === k)?.name || k;
+
+  return (
+    <div className="o-stack">
+      {!wr.env.ready && (
+        <div className="o-alert" role="status">
+          ERP 只读接口环境变量尚未就绪（接口地址：{wr.env.urlConfigured ? "已配置" : "未配置"}，鉴权 Token：{wr.env.tokenConfigured ? "已配置" : "未配置"}）。配置完成后可预览并试发。
+        </div>
+      )}
+      {!data.device.reminder37 && (
+        <div className="o-alert" role="status">
+          当前 B 端尚未上报 <code>reminder37</code> 能力位，工作提醒任务将保持等待，不会下发给旧版 B 端。
+        </div>
+      )}
+      <article>
+        <div className="o-bar">
+          <h3>UV 制作群定时工单提醒 <small>默认关闭 · 低优先级不抢占进货通知</small></h3>
+          <span className={"o-tag " + bindStatus.cls}>{bindStatus.text}</span>
+        </div>
+        <div className="o-pair">
+          <div className="o-stack">
+            <label className="o-check">
+              <input
+                type="checkbox"
+                checked={form.enabled}
+                onChange={(e) => setForm({ ...form, enabled: e.target.checked })}
+              />
+              开启定时工作提醒总开关
+            </label>
+            <div className="o-stack o-box37">
+              <h4>目标群设置</h4>
+              <div className="o-actions">
+                <button
+                  type="button"
+                  className={mode === "test" ? "primary" : ""}
+                  onClick={() => {
+                    setMode("test");
+                    if (!REMINDER_TEST_ROOMS.includes(form.target_group)) {
+                      setForm({ ...form, target_group: REMINDER_TEST_ROOMS[0] });
+                    }
+                  }}
+                >
+                  测试群（灰度）
+                </button>
+                <button
+                  type="button"
+                  className={mode === "formal" ? "primary" : ""}
+                  onClick={() => {
+                    setMode("formal");
+                    if (REMINDER_TEST_ROOMS.includes(form.target_group)) {
+                      setForm({ ...form, target_group: discoveredChoices[0] || "" });
+                    }
+                  }}
+                >
+                  正式工作群
+                </button>
+              </div>
+              {mode === "test" ? (
+                <label>
+                  选择测试群
+                  <select
+                    value={REMINDER_TEST_ROOMS.includes(form.target_group) ? form.target_group : REMINDER_TEST_ROOMS[0]}
+                    onChange={(e) => setForm({ ...form, target_group: e.target.value })}
+                  >
+                    {REMINDER_TEST_ROOMS.map((name) => (
+                      <option key={name} value={name}>{name}</option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <>
+                  <label>
+                    正式群全名（如：UV制作群）
+                    <input
+                      maxLength={24}
+                      placeholder="填写企业微信群全名"
+                      value={form.target_group}
+                      onChange={(e) => setForm({ ...form, target_group: e.target.value })}
+                    />
+                  </label>
+                  {!!discoveredChoices.length && (
+                    <div className="o-actions">
+                      <small>已发现群快选：</small>
+                      {discoveredChoices.slice(0, 6).map((name) => (
+                        <button
+                          key={name}
+                          type="button"
+                          onClick={() => setForm({ ...form, target_group: name })}
+                        >
+                          {name}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <small>
+                    绑定正式群后自动归类为「工作群」（duty=false），彻底豁免夜间值班与白天客户群采集，需等待 B 端搜索核实（pending → proved）后生效。
+                  </small>
+                </>
+              )}
+            </div>
+
+            <label>
+              工单筛选口径
+              <select
+                value={form.scope}
+                onChange={(e) => setForm({ ...form, scope: e.target.value as ReminderConfig["scope"] })}
+              >
+                {REMINDER_SCOPES.map((s) => (
+                  <option key={s.value} value={s.value}>{s.label}</option>
+                ))}
+              </select>
+            </label>
+
+            <div className="o-pair">
+              <label>
+                生效日策略
+                <select
+                  value={form.day_mode}
+                  onChange={(e) => setForm({ ...form, day_mode: e.target.value as ReminderConfig["day_mode"] })}
+                >
+                  <option value="daily">每日生效（默认）</option>
+                  <option value="workdays">仅工作日（周一至周五）</option>
+                </select>
+              </label>
+              <label>
+                清单展示上限（3~10 条）
+                <input
+                  type="number"
+                  min={3}
+                  max={10}
+                  value={form.max_items}
+                  onChange={(e) =>
+                    setForm({ ...form, max_items: Math.max(3, Math.min(10, Number(e.target.value) || 6)) })
+                  }
+                />
+              </label>
+            </div>
+
+            <label>
+              停发日期列表（YYYY-MM-DD，多个用逗号或空格隔开）
+              <input
+                placeholder="例如：2027-01-01，2027-02-05"
+                value={skipText}
+                onChange={(e) => setSkipText(e.target.value)}
+              />
+            </label>
+          </div>
+
+          <div className="o-stack">
+            <h4>三段定时配置（北京时间 00:00~23:59）</h4>
+            {REMINDER_SLOT_META.map(({ key, name, desc }) => {
+              const sc = form.slots[key];
+              return (
+                <div key={key} className="o-slot37">
+                  <div className="o-bar">
+                    <label className="o-check">
+                      <input
+                        type="checkbox"
+                        checked={sc.enabled}
+                        onChange={(e) => updateSlot(key, { enabled: e.target.checked })}
+                      />
+                      <b>{name}</b>
+                    </label>
+                    <input
+                      aria-label={name + "时间"}
+                      type="time"
+                      value={sc.time}
+                      onChange={(e) => updateSlot(key, { time: e.target.value })}
+                    />
+                  </div>
+                  <div className="o-bar">
+                    <small>{desc}</small>
+                    <label className="o-check">
+                      <input
+                        type="checkbox"
+                        checked={sc.skip_zero}
+                        onChange={(e) => updateSlot(key, { skip_zero: e.target.checked })}
+                      />
+                      0 单静音跳过
+                    </label>
+                  </div>
+                </div>
+              );
+            })}
+            <button className="primary" disabled={busy || !form.target_group.trim()} onClick={onSave}>
+              保存工作提醒设置
+            </button>
+          </div>
+        </div>
+      </article>
+
+      <article>
+        <div className="o-bar">
+          <h3>文案预览与手动试发 <small>手动试发使用独立前缀，不占用当日正式幂等键</small></h3>
+          <div className="o-actions">
+            <select
+              aria-label="试发时段"
+              value={testSlot}
+              onChange={(e) => setTestSlot(e.target.value as ReminderSlotKey)}
+            >
+              {REMINDER_SLOT_META.map((m) => (
+                <option key={m.key} value={m.key}>{m.name}</option>
+              ))}
+            </select>
+            <button disabled={busy || previewBusy} onClick={onPreview}>
+              {previewBusy ? "读取中…" : "预览文案"}
+            </button>
+            <button
+              className="primary"
+              disabled={busy || (saved.formal && (!saved.proved || !!saved.pending))}
+              onClick={() => {
+                if (saved.formal) setFormalConfirmOpen(true);
+                else void runTestSend(false);
+              }}
+            >
+              立即试发一次
+            </button>
+          </div>
+        </div>
+        {previewErr && <div className="o-alert" role="alert">{previewErr}</div>}
+        {previewRes ? (
+          <div>
+            <small>
+              业务日期 {previewRes.bizDate}　·　{slotLabel(previewRes.slot)}　·　命中 {previewRes.itemCount} 单
+              {previewRes.wouldSkipZero ? "（当前为 0 单，正式定时将安静跳过）" : ""}
+            </small>
+            <pre>{previewRes.text}</pre>
+          </div>
+        ) : (
+          <p>点击「预览文案」实时读取 ERP 只读汇总并校验消息格式（不入队、不发送）。</p>
+        )}
+      </article>
+
+      <article>
+        <div className="o-bar">
+          <h3>最近 30 条执行记录 <small>幂等防重 · ERP 异常绝不发送空消息</small></h3>
+        </div>
+        {!wr.runs.length && <div className="o-empty">暂无工作提醒执行记录</div>}
+        {wr.runs.map((r) => {
+          const isErr = r.status === "erp_failed" || r.status === "failed" || r.status === "expired";
+          const isOk = r.status === "confirmed" || r.status === "verified" || r.status === "skipped_zero";
+          const statusText =
+            (REMINDER_STATUS[r.status] || r.status) +
+            (r.jobState && r.jobState !== r.status ? ` · ${label(r.jobState)}` : "");
+          return (
+            <details key={r.id}>
+              <summary className="o-run37">
+                <small>{short(r.createdAt)}</small>
+                <span>{r.bizDate}</span>
+                <b>{slotLabel(r.slot)}</b>
+                <span className="o-tag">{r.isTest ? "试发" : "正式"}</span>
+                <span>{r.targetGroup}</span>
+                <span>{r.itemCount} 单</span>
+                <span className={"o-tag " + (isErr ? "danger" : isOk ? "on" : "warn")}>{statusText}</span>
+                <ChevronDown size={15} />
+              </summary>
+              <section className="o-detail">
+                <div>
+                  <p>
+                    记录键 {r.id}　口径 {r.scope}　拉取次数 {r.attempts}
+                    {r.jobId ? `　关联任务 ${r.jobId.slice(0, 10)}` : ""}
+                  </p>
+                  {r.error && <p className="o-red">原因：{r.error}</p>}
+                  {r.jobReason && r.jobReason !== r.error && <p>任务说明：{r.jobReason}</p>}
+                  {r.previewText && <pre>{r.previewText}</pre>}
+                </div>
+              </section>
+            </details>
+          );
+        })}
+      </article>
+
+      {formalConfirmOpen && (
+        <div className="o-overlay">
+          <section role="dialog" aria-modal="true" aria-label="正式群试发二次确认" className="o-modal">
+            <div className="o-bar">
+              <h3>向正式工作群试发二次确认</h3>
+            </div>
+            <p>
+              当前目标群为正式群 <b>「{saved.target_group}」</b>，试发「{slotLabel(testSlot)}」将由 B 端实际发送消息至该企微群（带「（试发）」标识，且不占用当日正式幂等键）。
+            </p>
+            <p className="o-red">请再次确认当前适合在正式群发出试发消息，避免误触打扰生产同事。</p>
+            <div className="o-actions">
+              <button disabled={busy} onClick={() => setFormalConfirmOpen(false)}>取消</button>
+              <button className="primary" disabled={busy} onClick={() => void runTestSend(true)}>
+                确认向正式群试发
+              </button>
+            </div>
+          </section>
+        </div>
+      )}
+    </div>
+  );
 }

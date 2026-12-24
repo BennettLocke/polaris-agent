@@ -90,7 +90,7 @@ sealed partial class Observer {
         using(var b=bound.Paint(3)){
             ChatSame(b);
 #if LAB22
-            if(op=='E'&&v.source==5){
+            if(op=='E'&&(v.source==5||v.source==8)){
                 var focus=FocusedControl();
                 if(DraftVeto(focus)){
                     var gate=await Call('H',active,0,b);
@@ -119,6 +119,7 @@ sealed partial class Observer {
     }
     bool CurrentSource(Frame v){
 #if LAB22
+        if(v.source==8)return PurchaseFormat.WorkReminder(v.reply,v.group);
         if(v.source==7)return PurchaseFormat.CenterCard(v.reply,v.group);
         return v.source==5||(v.source==6&&PurchaseFormat.Duty(v.reply,v.group));
 #else
@@ -163,7 +164,7 @@ sealed partial class Observer {
             var editor=FocusedControl();
             using(var b=bound.Paint(3))Require(Same(b),"changed");
 #if LAB22
-            if(v.source==5&&DraftVeto(editor)){
+            if((v.source==5||v.source==8)&&DraftVeto(editor)){
                 using(var current=bound.Paint(3))await Call('H',active,5,current);
                 throw new InvalidOperationException("editor-busy");
             }
@@ -221,7 +222,7 @@ sealed partial class Observer {
             preview="";
             Audit(v,submitted?"uncertain":typed?"draft-stop":"defer",e.Message.Length<=32?e.Message:"guard");
 #if LAB22
-            if(!submitted&&typed&&(e.Message=="D-revoked"||e.Message=="D-size"||e.Message=="D-draft")&&(v.source==5||v.source==7)&&v.reply.Contains("\n")){
+            if(!submitted&&typed&&(e.Message=="D-revoked"||e.Message=="D-size"||e.Message=="D-draft")&&(v.source==5||v.source==7||v.source==8)&&v.reply.Contains("\n")){
                 revoked=true;
             }
 #endif

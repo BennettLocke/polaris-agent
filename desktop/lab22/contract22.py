@@ -129,8 +129,162 @@ def report_text(task):
     return "\n".join(rows)
 
 
+REMINDER_SLOTS = ("evening", "night", "morning")
+REMINDER_FIELD = re.compile(r"^[A-Za-z0-9.\u3400-\u9fff·+\-/ ]*$")
+
+
+def _reminder_field(value, limit, optional=False):
+    check(type(value) is str and (optional or bool(value)) and len(value) <= limit, "提醒字段为空或过长")
+    check(value == value.strip() and "  " not in value, "提醒字段空白格式无效")
+    check(bool(REMINDER_FIELD.fullmatch(value)), "提醒字段含不支持的字符")
+    check(
+        not re.search(r"[0-9]{7,}|https?|www|@", value, re.I),
+        "提醒字段含受限内容",
+    )
+    return value
+
+
+def work_reminder_text(task):
+    """Structured UV work reminder. Server and B independently render and verify."""
+    x = task["work_reminder"]
+    keys = {
+        "slot",
+        "date",
+        "group",
+        "formal",
+        "revision",
+        "is_test",
+        "today_total",
+        "today_made",
+        "today_unmade",
+        "yesterday_unmade",
+        "older_unmade",
+        "items",
+        "truncated_total",
+    }
+    check(type(x) is dict and set(x) == keys, "工作提醒结构不完整")
+    check(task.get("kind") == "工作提醒" and task.get("items") == [], "工作提醒任务类型错误")
+    check(type(task.get("ref")) is str and bool(re.fullmatch(r"[0-9]{4}", task["ref"])), "工作提醒编号无效")
+    check(
+        not any(
+            k in task
+            for k in (
+                "supplier",
+                "receipt",
+                "alert",
+                "event",
+                "duty",
+                "more",
+                "manual",
+                "trial",
+                "original",
+                "center31",
+                "report33",
+            )
+        ),
+        "工作提醒不可混用其他任务字段",
+    )
+    slot = x["slot"]
+    check(slot in REMINDER_SLOTS, "工作提醒时段无效")
+    date = x["date"]
+    check(type(date) is str and bool(re.fullmatch(r"20[0-9]{2}-[01][0-9]-[0-3][0-9]", date)), "工作提醒日期无效")
+    formal = x["formal"]
+    check(type(formal) is bool and type(x["is_test"]) is bool, "工作提醒标记无效")
+    room = task.get("room")
+    check(type(room) is int, "工作提醒群编号无效")
+    if formal:
+        check(
+            4 < room <= MAX_ROOM
+            and group_name(x["group"])
+            and x["group"] not in TARGETS
+            and type(x["revision"]) is int
+            and x["revision"] > 0,
+            "正式工作群校验失败",
+        )
+    else:
+        check(
+            1 <= room <= 3
+            and x["group"] == ROOMS[room - 1]
+            and type(x["revision"]) is int
+            and x["revision"] == 0,
+            "测试工作群校验失败",
+        )
+    for k in ("today_total", "today_made", "today_unmade", "yesterday_unmade", "older_unmade", "truncated_total"):
+        check(type(x[k]) is int and 0 <= x[k] <= 99999, "工作提醒计数无效")
+    raw_items = x["items"]
+    check(type(raw_items) is list and len(raw_items) <= 10, "工作提醒清单条数超限")
+    if slot == "evening":
+        check(len(raw_items) == 0 and x["truncated_total"] == 0, "傍晚提醒不含明细清单")
+
+    suffix = "（试发）" if x["is_test"] else ""
+    rows = []
+    if slot == "evening":
+        rows.append(f"UV工单提醒·傍晚 {date}{suffix}")
+        if x["today_unmade"] > 0:
+            rows.append(f"今日共{x['today_total']}单，已完成{x['today_made']}单，待完成{x['today_unmade']}单")
+            rows.append("请安排进度，明细请看北极星网站")
+        else:
+            rows.append(f"今日共{x['today_total']}单，已全部完成，无待做工单")
+    elif slot == "night":
+        rows.append(f"UV工单提醒·晚间 {date} 待做{x['today_unmade']}单{suffix}")
+        if x["today_unmade"] == 0:
+            check(len(raw_items) == 0 and x["truncated_total"] == 0)
+            rows.append(f"今日共{x['today_total']}单，已全部完成，无待做工单")
+        else:
+            for idx, item in enumerate(raw_items, 1):
+                check(type(item) is dict and set(item) == {"customer", "goods", "qty", "tag"})
+                customer = _reminder_field(item["customer"], 12, True)
+                goods = _reminder_field(item["goods"], 16, False)
+                tag = _reminder_field(item["tag"], 12, True)
+                qty = item["qty"]
+                check(type(qty) is int and 0 <= qty <= 999999)
+                label = f"{customer} {goods}" if customer else goods
+                line_text = f"{idx}. {label} {qty}套" + (f"（{tag}）" if tag else "")
+                rows.append(line_text)
+            if x["truncated_total"] > 0:
+                check(x["truncated_total"] == x["today_unmade"] and x["today_unmade"] > len(raw_items))
+                rows.append(f"……等共 {x['truncated_total']} 单，其余请看北极星网站")
+            elif not raw_items:
+                rows.append("明细请看北极星网站")
+    else:
+        rows.append(f"UV工单提醒·遗留 {date} 昨日{x['yesterday_unmade']}单{suffix}")
+        if x["yesterday_unmade"] == 0 and x["older_unmade"] == 0:
+            check(len(raw_items) == 0 and x["truncated_total"] == 0)
+            rows.append("昨日礼盒工单已全部完成，无遗留积压")
+        else:
+            if x["yesterday_unmade"] == 0:
+                check(len(raw_items) == 0 and x["truncated_total"] == 0)
+                rows.append("昨日礼盒工单已完成，无新增遗留")
+            else:
+                for idx, item in enumerate(raw_items, 1):
+                    check(type(item) is dict and set(item) == {"customer", "goods", "qty", "tag"})
+                    customer = _reminder_field(item["customer"], 12, True)
+                    goods = _reminder_field(item["goods"], 16, False)
+                    tag = _reminder_field(item["tag"], 12, True)
+                    qty = item["qty"]
+                    check(type(qty) is int and 0 <= qty <= 999999)
+                    label = f"{customer} {goods}" if customer else goods
+                    line_text = f"{idx}. {label} {qty}套" + (f"（{tag}）" if tag else "")
+                    rows.append(line_text)
+                if x["truncated_total"] > 0:
+                    check(x["truncated_total"] == x["yesterday_unmade"] and x["yesterday_unmade"] > len(raw_items))
+                    rows.append(f"……等共 {x['truncated_total']} 单，其余请看北极星网站")
+                elif not raw_items:
+                    rows.append("昨日遗留明细请看北极星网站")
+            if x["older_unmade"] > 0:
+                rows.append(f"另前日及更早积压 {x['older_unmade']} 单")
+
+    check(2 <= len(rows) <= 12, "工作提醒行数超限")
+    check(all(1 <= len(r) <= 36 for r in rows), "工作提醒单行超过36字")
+    msg = "\n".join(rows)
+    check(len(msg) <= 600, "工作提醒总长超过600字")
+    return msg
+
+
 def render(task):
     check("report33" not in task or "center31" in task)
+    if "work_reminder" in task:
+        return work_reminder_text(task)
     if "center31" in task:
         x=task["center31"]
         check(type(x) is dict and set(x)=={"room","group","revision"} and type(x["room"]) is int and type(x["revision"]) is int)
