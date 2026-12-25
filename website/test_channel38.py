@@ -83,18 +83,54 @@ class Channel38Tests(unittest.TestCase):
             "POLARIS_ERP_BASE_URL": "http://127.0.0.1:8080",
         }
         self.assertEqual(ch38.resolve_gateway_url(env_direct), "http://10.0.0.2:9000/api/channel/inbound")
+        # POLARIS_ERP_READ_TOKEN takes precedence over SJAGENT_AGENT_READ_TOKEN,
+        # and whitespace-only primary falls back cleanly to SJAGENT_AGENT_READ_TOKEN.
+        self.assertEqual(
+            ch38.resolve_token(
+                {
+                    "POLARIS_ERP_READ_TOKEN": "erp-primary-tok",
+                    "SJAGENT_AGENT_READ_TOKEN": "sj-fallback-tok",
+                }
+            ),
+            "erp-primary-tok",
+        )
+        self.assertEqual(
+            ch38.resolve_token(
+                {
+                    "POLARIS_ERP_READ_TOKEN": "   ",
+                    "SJAGENT_AGENT_READ_TOKEN": "sj-fallback-tok",
+                }
+            ),
+            "sj-fallback-tok",
+        )
+        self.assertEqual(ch38.resolve_token({"POLARIS_ERP_READ_TOKEN": "erp-only"}), "erp-only")
+        self.assertEqual(ch38.resolve_token({"SJAGENT_AGENT_READ_TOKEN": "sj-only"}), "sj-only")
+        self.assertTrue(ch38.env_status({"SJAGENT_AGENT_READ_TOKEN": "sj-only"})["ready"])
 
     def test_mention_extraction_cleaning_and_2000_truncation(self):
+        self.assertEqual(ch38.DEFAULT_CONFIG["bot_names"], ["北极星", "北极星AI"])
         self.assertEqual(ch38.extract_mention_content("@北极星 查一下库存"), (True, "查一下库存"))
         self.assertEqual(ch38.extract_mention_content("@北极星\u2005SJ1047库存"), (True, "SJ1047库存"))
         self.assertEqual(ch38.extract_mention_content("＠北极星：查今日UV工单"), (True, "查今日UV工单"))
         self.assertEqual(ch38.extract_mention_content("@北极星查喜悦红"), (True, "查喜悦红"))
         self.assertEqual(ch38.extract_mention_content("麻烦 @北极星 查一下订单"), (True, "麻烦 查一下订单"))
+        # Default bot_names also matches @北极星AI and WeCom autocomplete @北极星AI(北极星AI)
+        self.assertEqual(ch38.extract_mention_content("@北极星AI 查喜悦红库存"), (True, "查喜悦红库存"))
+        self.assertEqual(ch38.extract_mention_content("＠北极星AI：查今日UV工单"), (True, "查今日UV工单"))
+        self.assertEqual(ch38.extract_mention_content("@北极星AI(北极星AI) 查喜悦红库存"), (True, "查喜悦红库存"))
+        self.assertEqual(ch38.extract_mention_content("@北极星AI（北极星AI）\u2005查喜悦红库存"), (True, "查喜悦红库存"))
+        self.assertEqual(ch38.extract_mention_content("＠北极星AI(北极星AI)：查喜悦红库存"), (True, "查喜悦红库存"))
+        self.assertEqual(ch38.extract_mention_content("@北极星AI(北极星AI)查喜悦红库存"), (True, "查喜悦红库存"))
+        self.assertEqual(ch38.extract_mention_content("麻烦 @北极星AI(北极星AI) 查喜悦红库存"), (True, "麻烦 查喜悦红库存"))
+        # Preserve genuine user parentheses that are NOT a bot alias
+        self.assertEqual(ch38.extract_mention_content("@北极星AI (查喜悦红)"), (True, "(查喜悦红)"))
         # Empty after stripping @
         self.assertEqual(ch38.extract_mention_content("@北极星   "), (True, ""))
+        self.assertEqual(ch38.extract_mention_content("@北极星AI(北极星AI)   "), (True, ""))
         # Mentioning someone else or quoted/forwarded messages are ignored
         self.assertEqual(ch38.extract_mention_content("@张三 查库存"), (False, ""))
         self.assertEqual(ch38.extract_mention_content("「@北极星 查库存」好的"), (False, ""))
+        self.assertEqual(ch38.extract_mention_content("「@北极星AI(北极星AI) 查库存」好的"), (False, ""))
         self.assertEqual(ch38.extract_mention_content("回复@北极星 查库存"), (False, ""))
         self.assertEqual(ch38.extract_mention_content("> @北极星 查库存"), (False, ""))
         # Over-long content truncated strictly to <= 2000 chars
@@ -102,6 +138,52 @@ class Channel38Tests(unittest.TestCase):
         matched, cleaned = ch38.extract_mention_content(long_q)
         self.assertTrue(matched)
         self.assertEqual(len(cleaned), 2000)
+
+    def test_wecom_autocomplete_mention_and_token_fallback_end_to_end(self):
+        self.set_staff(["老板管理员", "北极星AI"])
+        poll0 = self.poll_b(channel38=True)
+        self.assertEqual(poll0.json["duty"]["channel38"]["botNames"], ["北极星", "北极星AI"])
+
+        # Self-message with WeCom autocomplete name is strictly blocked
+        r_self = self.send_inbound(token="1" * 31 + "b", sender="北极星AI(北极星AI)", text="@北极星AI 查库存")
+        self.assertFalse(r_self.json["accepted"])
+        self.assertEqual(r_self.json["reason"], "self_message")
+
+        # Admin @北极星AI(北极星AI) -> stripped cleanly before calling gateway
+        res = self.send_inbound(
+            token="1" * 31 + "c",
+            sender="老板管理员",
+            text="@北极星AI(北极星AI)\u2005查喜悦红库存",
+        )
+        self.assertTrue(res.json["accepted"])
+
+        captured = {}
+
+        def fake_urlopen(req, timeout=20):
+            captured["headers"] = {k.lower(): v for k, v in req.header_items()}
+            captured["body"] = json.loads(req.data.decode("utf-8"))
+            resp_bytes = json.dumps(
+                {
+                    "ok": True,
+                    "reply": "可用库存\n喜悦 红 A1 · 主仓 可用 12套",
+                    "channel": "wecom_desktop",
+                    "policy": "external_admin",
+                    "denied": False,
+                    "reason": "",
+                    "elapsed_ms": 55,
+                },
+                ensure_ascii=False,
+            ).encode("utf-8")
+            cm = BytesIO(resp_bytes)
+            cm.status = 200
+            return cm
+
+        env = {"POLARIS_ERP_READ_TOKEN": "", "SJAGENT_AGENT_READ_TOKEN": "sj-compat-tok"}
+        with patch.dict("os.environ", env, clear=False), patch.object(ch38, "urlopen", side_effect=fake_urlopen):
+            ch38.tick(self.orders_path, now=p.clock())
+
+        self.assertEqual(captured["headers"]["x-sj-agent-token"], "sj-compat-tok")
+        self.assertEqual(captured["body"]["content"], "查喜悦红库存")
 
     def test_global_staff_hit_calls_gateway_and_enqueues_full_delivery_lifecycle(self):
         self.set_staff(["老板管理员"])

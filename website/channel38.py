@@ -47,10 +47,12 @@ MAX_BOT_NAMES = 8
 MAX_BOT_NAME_LEN = 24
 QUOTE_MARKERS = ("「", "」", "“", "”", '"', "引用", "转发", "回复@", ">")
 
+DEFAULT_BOT_NAMES = ["北极星", "北极星AI"]
+
 DEFAULT_CONFIG = {
     "enabled": True,
     "rooms": [1],  # Default pilot: only 北极星测试群 (room 1)
-    "bot_names": ["北极星"],
+    "bot_names": list(DEFAULT_BOT_NAMES),
     "revision": 0,
 }
 
@@ -223,32 +225,34 @@ def extract_mention_content(text, bot_names=None):
         return False, ""
     if any(marker in raw for marker in QUOTE_MARKERS):
         return False, ""
-    names = [n.strip() for n in (bot_names or ["北极星"]) if isinstance(n, str) and n.strip()]
+    names = [n.strip() for n in (bot_names or DEFAULT_BOT_NAMES) if isinstance(n, str) and n.strip()]
     if not names:
-        names = ["北极星"]
+        names = list(DEFAULT_BOT_NAMES)
     names.sort(key=len, reverse=True)
+    alias_group = "|".join(re.escape(n) for n in names)
 
     matched = False
     remainder = raw
     for bot in names:
-        esc = re.escape(bot)
-        # 1) Leading @bot followed by separator (including WeCom U+2005 four-per-em space)
-        #    or directly attached to question text (OCR AT_GAP fallback).
-        m = re.match(rf"^[@＠]\s*{esc}(?:[\u2005\u2006\u00a0\s,，。!！?？:：、]+|$)", remainder)
+        bot_pat = rf"{re.escape(bot)}(?:\s*[（(]\s*(?:{alias_group})\s*[)）])?"
+        # 1) Leading @bot (with optional WeCom autocomplete suffix like @北极星AI(北极星AI))
+        #    followed by separator (including WeCom U+2005 four-per-em space) or end.
+        m = re.match(rf"^[@＠]\s*{bot_pat}(?:[\u2005\u2006\u00a0\s,，。!！?？:：、]+|$)", remainder, re.IGNORECASE)
         if m:
             matched = True
             remainder = remainder[m.end() :]
             break
         # Leading @bot directly attached without space (e.g. OCR dropped U+2005)
-        m_gap = re.match(rf"^[@＠]{esc}(?=\S)", remainder)
+        m_gap = re.match(rf"^[@＠]{bot_pat}(?=\S)", remainder, re.IGNORECASE)
         if m_gap:
             matched = True
             remainder = remainder[m_gap.end() :]
             break
         # 2) Inline @bot separated by boundary punctuation/whitespace
         m_inline = re.search(
-            rf"(?:(?<=^)|(?<=[\s,，。!！?？:：、]))[@＠]\s*{esc}(?=$|[\u2005\u2006\u00a0\s,，。!！?？:：、])",
+            rf"(?:(?<=^)|(?<=[\s,，。!！?？:：、]))[@＠]\s*{bot_pat}(?=$|[\u2005\u2006\u00a0\s,，。!！?？:：、])",
             remainder,
+            re.IGNORECASE,
         )
         if m_inline:
             matched = True
@@ -508,8 +512,9 @@ def receive(db, b):
         return {"ok": True, "accepted": False, "reason": "self_message"}
 
     sender_key = p.insights.name_key(clean_sender)
+    base_sender = re.sub(r"\s*[（(][^()（）]{1,24}[)）]\s*$", "", clean_sender).strip()
     bot_keys = {p.insights.name_key(n) for n in cfg["bot_names"]}
-    if sender_key in bot_keys:
+    if sender_key in bot_keys or (base_sender and p.insights.name_key(base_sender) in bot_keys):
         return {"ok": True, "accepted": False, "reason": "self_message"}
 
     # Iron-wall authorization: ONLY global staff/admins may trigger external_admin.
