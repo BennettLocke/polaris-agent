@@ -2,6 +2,7 @@
   "enabled": false,
   "popup_guard_enabled": false,
   "dry_run": true,
+  "popup_guard_dry_run": true,
   "allow_buyers": [],
   "replies": [
     "您好，收到您的消息了，请稍等。",

@@ -31,24 +31,36 @@ internal static partial class Probe {
         if(Has(s,"个账号","个联系人","超时","新消息")) return "reminder";
         return s.Length==0?"empty":"other";
     }
+    static bool HasSafetyKeyword(string text) {
+        return Has(text,"验证","登录","密码","滑动","校验");
+    }
+    static bool IsProtectedMainWindow(Window w,int width,int height) {
+        if((w.process!="AliWorkbench" && w.process!="AliRender") || !w.rect.Valid || w.scale<=0)
+            return true;
+        if(w.Reception(width,height)) return true;
+        double x=(w.rect.right-w.rect.left)/w.scale,y=(w.rect.bottom-w.rect.top)/w.scale;
+        if(x>=800 || y>500) return true;
+        string meta=Compact(w.cls+"|"+w.title);
+        return Has(meta,"工作台","Reception","接待","客服","北极星","Polaris","WeWorkWindow","WXWork","企业微信");
+    }
     static string MatchPopup(Window w,int width,int height) {
-        if((w.process!="AliWorkbench" && w.process!="AliRender") || !w.rect.Valid ||
-           w.scale<=0 || PopupRisk(w)!=null || Category(w.cls+"|"+w.title+"|"+w.body)=="main_window" ||
-           w.cls=="Qt5152QWindowIcon") return null;
+        if(IsProtectedMainWindow(w,width,height) || PopupRisk(w)!=null) return null;
         var r=w.rect;
         double dx=(width-r.right)/w.scale,dy=(height-r.bottom)/w.scale;
         double x=(r.right-r.left)/w.scale,y=(r.bottom-r.top)/w.scale;
-        if(x<160 || x>680 || y<40 || y>500 || x>=width/w.scale*.75 ||
+        if(x<160 || x>720 || y<40 || y>500 || x>=width/w.scale*.75 ||
            y>=height/w.scale*.75 || r.left<0 || r.top<0 || dx<0 || dy<0) return null;
         string text=Compact(w.title+"|"+w.body);
-        if(Has(text,"验证","登录","密码","滑动","校验")) return null;
-        if(dx<=120 && dy<=180 && x<=480 && y<=240 &&
+        if(HasSafetyKeyword(text)) return null;
+        if(w.cls=="Qt5152QWindowToolSaveBits" && dx<=120 && dy<=180 && x<=480 && y>=80 && y<=240 &&
            Has(text,"个账号","个联系人","超时","新消息")) return "corner_toast";
-        if(x>=260 && y>=150 && Math.Abs(r.left+r.right-width)<=width*.22 &&
+        if((w.cls=="Qt5152QWindowIcon" || w.cls=="Qt5152QWindowToolSaveBits") &&
+           x>=260 && x<=720 && y>=150 && y<=500 &&
+           Math.Abs(r.left+r.right-width)<=width*.22 &&
            Math.Abs(r.top+r.bottom-height)<=height*.24 &&
            Has(text,"消息通知","新订单","待付款")) return "center_notice";
-        if(dx<=180 && r.top<=180*w.scale && x>=240 && x<=500 && y<=180 &&
-           x/y>=2 && x/y<=6 && w.cls=="Qt5152QWindowToolSaveBits") return "floating_bar";
+        if(w.cls=="Qt5152QWindowToolSaveBits" && r.left>=width*.4 && r.top<=180*w.scale &&
+           x>=240 && x<=500 && y>=60 && y<=180 && x/y>=2 && x/y<=6) return "floating_bar";
         return null;
     }
 
@@ -69,6 +81,7 @@ internal static partial class Probe {
         string body=null;
         if(Capture(h,w.rect,2u,b=>body=ReadRegion(b,new System.Drawing.Rectangle(
             System.Drawing.Point.Empty,b.Size)))!="non_black" || !SameContent(w,body)) return false;
+        if(PopupRisk(w)!=null || HasSafetyKeyword(Compact(w.title+"|"+w.body))) return false;
         var cls=new StringBuilder(256);
         var title=new StringBuilder(512);
         Rect rect;

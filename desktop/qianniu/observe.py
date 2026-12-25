@@ -26,12 +26,17 @@ def load_config(path: Path) -> Config:
         "enabled",
         "popup_guard_enabled",
         "dry_run",
+        "popup_guard_dry_run",
         "allow_buyers",
         "replies",
     }:
         raise ValueError("invalid configuration")
+    if "popup_guard_dry_run" not in data and "dry_run" in data:
+        data = {**data, "popup_guard_dry_run": data["dry_run"]}
     config = Config(**data)
-    if not config.dry_run and (config.enabled or not config.popup_guard_enabled):
+    if not config.dry_run and (
+        config.enabled or not config.popup_guard_enabled or config.popup_guard_dry_run
+    ):
         raise ValueError("stage one requires dry_run=true")
     return config
 
@@ -39,7 +44,7 @@ def load_config(path: Path) -> Config:
 def frame_mode(config: Config) -> str:
     if not config.popup_guard_enabled:
         return "--frame"
-    return "--guard-plan" if config.dry_run else "--guard-hide"
+    return "--guard-plan" if config.popup_guard_dry_run else "--guard-hide"
 
 
 def capture(exe: Path, config: Config) -> dict:
@@ -61,7 +66,10 @@ class Observer:
             dict(
                 timestamp=datetime.now(UTC).isoformat(),
                 decision=decision,
-                dry_run=self.engine.config.dry_run,
+                dry_run=self.engine.config.popup_guard_dry_run
+                if decision == "popup_guard"
+                else self.engine.config.dry_run,
+                popup_guard_dry_run=self.engine.config.popup_guard_dry_run,
                 layout=self.layout,
                 wecom_overlap=self.any_overlap,
                 **fields,

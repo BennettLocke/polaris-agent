@@ -38,6 +38,20 @@ internal static partial class Probe {
             using(var g=Graphics.FromImage(blank)) g.Clear(Color.FromArgb(245,245,245));
             Verify(BuyerName(ReadRegion(blank,new Rectangle(118,272,127,27),true))=="");
         }
+        using(var b=new Bitmap(400,120))
+        using(var font=new Font("Microsoft YaHei",14f,GraphicsUnit.Pixel)) {
+            b.SetResolution(96,96);
+            using(var g=Graphics.FromImage(b)) {
+                g.Clear(Color.White);
+                g.TextRenderingHint=TextRenderingHint.ClearTypeGridFit;
+                g.DrawString("1个账号·1个联系人",font,Brushes.Black,16,24);
+                g.DrawString("超时 123 秒",font,Brushes.Black,16,64);
+            }
+            var toast=new Window {process="AliWorkbench",cls="Qt5152QWindowToolSaveBits",title="",scale=1,
+                rect=new Rect {left=2160,top=1280,right=2560,bottom=1400}};
+            toast.body=ReadRegion(b,new Rectangle(0,0,b.Width,b.Height));
+            Verify(MatchPopup(toast,2560,1440)=="corner_toast");
+        }
         using(var b=new Bitmap(450,110))
         using(var font=new Font("Microsoft YaHei",30)) {
             using(var g=Graphics.FromImage(b)) {

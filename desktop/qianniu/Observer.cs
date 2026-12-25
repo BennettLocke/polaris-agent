@@ -24,6 +24,18 @@ internal static partial class Probe {
         }
     }
 
+    static bool ShouldReadPopupBody(Window win,Window target,bool guard) {
+        if(!guard || win==target || win.scale<=0) return false;
+        double x=(win.rect.right-win.rect.left)/win.scale;
+        double y=(win.rect.bottom-win.rect.top)/win.scale;
+        if(x>720 || y>500) return false;
+        return y>=150 || (win.cls=="Qt5152QWindowToolSaveBits" && y>=60);
+    }
+
+    static bool AnyOverlap(IEnumerable<Window> windows,List<Rect> wecom) {
+        return Layout(windows.Select(w=>w.rect).ToList(),wecom)=="overlap";
+    }
+
     static object Frame(string mode) {
         bool guard=mode!="--frame";
         var windows=new List<Window>();
@@ -55,7 +67,7 @@ internal static partial class Probe {
         var matches=windows.Where(w=>w.Reception(width,height)).ToList();
         var target=matches.Count==1?matches[0]:null;
         string layout=Layout(matches.Select(w=>w.rect).ToList(),wecom);
-        bool anyOverlap=Layout(windows.Select(w=>w.rect).ToList(),wecom)=="overlap";
+        bool anyOverlap=AnyOverlap(windows,wecom);
         string risk=windows.Select(w=>guard?PopupRisk(w):Risk(w.title)).FirstOrDefault(r=>r!=null);
         var rows=new List<object>();
         // Check separate dialogs before the embedded modal and buyer strips.
@@ -63,23 +75,47 @@ internal static partial class Probe {
             if(risk!=null) break;
             var r=win.rect;
             if(!guard && win!=target && (r.right-r.left<200*win.scale ||
-                r.bottom-r.top<150*win.scale)) continue;
+                r.bottom-r.top<150*win.scale) &&
+                !(win.cls=="Qt5152QWindowToolSaveBits" && r.bottom-r.top>=80*win.scale)) continue;
             Rect current;
             if(Owner(win.handle)!=win.pid || !GetWindowRect(win.handle,out current) ||
                !current.Equals(r) || IsIconic(win.handle) || !IsWindowVisible(win.handle))
                 throw new InvalidOperationException("stale");
             if(guard && win.scale<=0) throw new InvalidOperationException("dpi");
             if(Capture(win.handle,r,2u,b=>{
-                if(guard && win!=target && r.right-r.left<=680*win.scale &&
-                   r.bottom-r.top<=500*win.scale) {
+                if(ShouldReadPopupBody(win,target,guard)) {
                     win.body=ReadRegion(b,new Rectangle(Point.Empty,b.Size));
                     risk=PopupRisk(win);
-                } else risk=Scan(b,win.scale,win==target && mode!="--guard-hide",ReadRegion,rows,
+                } else risk=Scan(b,win.scale,win==target,ReadRegion,rows,
                     (bmp,box)=>ReadRegion(bmp,box,true));
             })
                 !="non_black") throw new InvalidOperationException("capture");
         }
-        var popups=guard?Guard(windows,width,height,mode=="--guard-hide",ref risk,HidePopup):null;
+        var hidden=new HashSet<Window>();
+        var popups=guard?Guard(windows,width,height,mode=="--guard-hide",ref risk,w=>{
+            bool ok=HidePopup(w);
+            if(ok) hidden.Add(w);
+            return ok;
+        }):null;
+        if(hidden.Count>0) {
+            var remaining=windows.Where(w=>!hidden.Contains(w)).ToList();
+            matches=remaining.Where(w=>w.Reception(width,height)).ToList();
+            target=matches.Count==1?matches[0]:null;
+            layout=Layout(matches.Select(w=>w.rect).ToList(),wecom);
+            anyOverlap=AnyOverlap(remaining,wecom);
+            rows.Clear();
+            if(risk==null && target!=null) {
+                var r=target.rect;
+                Rect current;
+                if(Owner(target.handle)!=target.pid || !GetWindowRect(target.handle,out current) ||
+                   !current.Equals(r) || IsIconic(target.handle) || !IsWindowVisible(target.handle))
+                    throw new InvalidOperationException("stale");
+                if(Capture(target.handle,r,2u,b=>risk=Scan(b,target.scale,true,ReadRegion,rows,
+                    (bmp,box)=>ReadRegion(bmp,box,true)))!="non_black")
+                    throw new InvalidOperationException("capture");
+            }
+        }
+        if(risk!=null) rows.Clear();
         return new {layout,anyOverlap,rows,reason=risk,matched=matches.Count,popups,
             mutex=ForegroundInput.Dispatch(true,null)};
     }
