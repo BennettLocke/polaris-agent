@@ -27,6 +27,7 @@ import discovery25 as discovery
 import assurance33 as assurance
 import insights35 as insights
 import reminder37 as reminder
+import channel38 as channel38
 
 
 def clock():
@@ -85,6 +86,7 @@ def store(path):
             insights.migrate_staff(db)
             alerts.init(db)
             reminder.init(db)
+            channel38.init(db)
             for old in db.execute("""SELECT j.*, e.kind ekind FROM jobs j JOIN editor36 e ON j.id=e.job
                     WHERE j.state='queued' AND e.deadline<=?""", (clock(),)).fetchall():
                 timeout_reason = {
@@ -390,6 +392,7 @@ def snapshot(db):
         duty=duty.state(db),
         discovery=discovery.state(db),
         workReminder=reminder.snapshot(db),
+        channel38=channel38.snapshot(db),
         rooms=[dict(r,staff=insights.staff(db)) for r in rooms(db)],
         base=cfg(db, "revision", 1),
         paused=cfg(db, "paused", False),
@@ -415,6 +418,10 @@ def check_binding(db, task):
         wr = task["work_reminder"]
         check(dest["room"] == task["room"] and dest["group"] == wr["group"]
               and dest["formal"] == wr["formal"] and dest["revision"] == wr["revision"])
+    if task.get("channel_reply"):
+        cr = task["channel_reply"]
+        dest = channel38.resolve_destination(db, task["room"], cr["group"], cr["revision"], require_enabled=True)
+        check(dest is not None, "北极星问答目标群已关闭或状态变更")
 
 
 def manual_sent(db, b, user):
@@ -481,6 +488,7 @@ def manage(db, b, user):
         updated_row = db.execute("SELECT * FROM jobs WHERE id=?", (key,)).fetchone()
         center.transition(db, updated_row, new)
         reminder.on_job_transition(db, updated_row, new, "人工核实")
+        channel38.on_job_transition(db, updated_row, new, "人工核实")
     return snapshot(db)
 
 
@@ -493,6 +501,7 @@ def transition(db, row, state, reason=""):
     log(db, row["id"], state)
     center.transition(db,row,state)
     reminder.on_job_transition(db, row, state, reason)
+    channel38.on_job_transition(db, row, state, reason)
 
 
 RETRY_BACKOFF = (5, 10, 15, 30)
@@ -554,7 +563,8 @@ def device(db, b, lookup):
             check(b["desk"] in duty.HEALTH and type(b.get("current")) is int and 0<=b["current"]<=204)
             put(db,"desk24",dict(status=b["desk"],room=b["current"],at=current))
         center.recovered(db)
-        put(db, "device", dict(version=b["worker"], at=current, station=b["station"],editor36=b.get("editor36") is True,ops33=b.get("ops33") is True,health33=assurance.telemetries(b),ops31=b.get("ops31") is True,supplier30=b.get("supplier30") is True,cards29=b.get("cards29") is True,reminder37=b.get("reminder37") is True))
+        put(db, "device", dict(version=b["worker"], at=current, station=b["station"],editor36=b.get("editor36") is True,ops33=b.get("ops33") is True,health33=assurance.telemetries(b),ops31=b.get("ops31") is True,supplier30=b.get("supplier30") is True,cards29=b.get("cards29") is True,reminder37=b.get("reminder37") is True,channel38=b.get("channel38") is True))
+        channel38.deliver_pending(db, current)
     else:
         row = db.execute("SELECT * FROM jobs WHERE id=?", (b["id"],)).fetchone()
         check(row, "任务不存在")
@@ -617,8 +627,9 @@ def device(db, b, lookup):
             AND NOT EXISTS(SELECT 1 FROM editor36 WHERE job=jobs.id AND (due>? OR NOT ? OR station<>?))
             AND (json_type(data,'$.report33') IS NULL OR ?)
             AND (json_type(data,'$.work_reminder') IS NULL OR ?)
-            ORDER BY (json_type(data,'$.report33') IS NOT NULL OR json_type(data,'$.work_reminder') IS NOT NULL), (created+COALESCE(json_extract(data,'$.priority'),2)*20),rowid LIMIT 1""",
-            (pilot.get("batch"),pilot.get("batch"),current,current,b.get("editor36") is True,b["station"],b.get("ops33") is True,b.get("reminder37") is True)).fetchone()
+            AND (json_type(data,'$.channel_reply') IS NULL OR ?)
+            ORDER BY (json_type(data,'$.report33') IS NOT NULL OR json_type(data,'$.work_reminder') IS NOT NULL OR json_type(data,'$.channel_reply') IS NOT NULL), (created+COALESCE(json_extract(data,'$.priority'),2)*20),rowid LIMIT 1""",
+            (pilot.get("batch"),pilot.get("batch"),current,current,b.get("editor36") is True,b["station"],b.get("ops33") is True,b.get("reminder37") is True,b.get("channel38") is True)).fetchone()
         if not row:
             has_pending = bool(db.execute("SELECT 1 FROM jobs WHERE state IN ('queued','reserved','submitted')").fetchone())
             return dict(ok=True, job=None, hasPending=has_pending)
@@ -649,12 +660,15 @@ def device(db, b, lookup):
         if "work_reminder" in task:
             if not cfg(db,"device",{}).get("reminder37"):return dict(ok=False,reason="upgrade")
             reminder.verify(db,row,task)
+        elif "channel_reply" in task:
+            if not cfg(db,"device",{}).get("channel38"):return dict(ok=False,reason="upgrade")
+            channel38.verify(db,row,task)
         elif "report33" in task:
             check(cfg(db,"device",{}).get("ops33"))
             assurance.verify_report(db,row,task)
         elif "duty" in task: duty.verify(db,row,task)
         else: center.verify(db,row,task)
-        if "work_reminder" in task or "report33" in task or "duty" in task or "event" in task or "alert" in task or task.get("trial"):
+        if "work_reminder" in task or "channel_reply" in task or "report33" in task or "duty" in task or "event" in task or "alert" in task or task.get("trial"):
             pass
         elif op != "poll" and "receipt" in task:
             assurance.check_owner(db,task)
@@ -666,7 +680,7 @@ def device(db, b, lookup):
         transition(db, row, "review", "原单、有效期或群配置有变化")
         return dict(ok=False)
     if op == "poll":
-        keys = {"id", "kind", "items", "ref", "original", "format", "room", "text", "receipt","more","event","trial","alert","manual","duty","supplier","center31","report33","work_reminder"}
+        keys = {"id", "kind", "items", "ref", "original", "format", "room", "text", "receipt","more","event","trial","alert","manual","duty","supplier","center31","report33","work_reminder","channel_reply"}
         retry = db.execute("SELECT since,attempt,kind FROM editor36 WHERE job=?", (row["id"],)).fetchone()
         editor_retry = (
             dict(
@@ -737,6 +751,9 @@ def register(app, file, transaction, require):
                     return jsonify(duty.configure(db,b,g.actor))
             if op in ("reminderSave","reminderPreview","reminderTest"):
                 return jsonify(reminder.admin(path,b,g.actor))
+            if op == "channelSave":
+                with store(path) as db:
+                    return jsonify(channel38.configure(db,b,g.actor))
             if op in ("manualPreview","manualStart","caseAction","casePreview","caseRetry","caseList"):
                 return jsonify(center.handle(path,transaction,b,g.actor))
             if op in ("center23","trial23","trialProof23"):
@@ -783,7 +800,7 @@ def register(app, file, transaction, require):
         b = g.body
         require(
             b.get("worker") in ("0.25.0",VERSION)
-            and b.get("op") in ("editorEvent","checkTake","checkSubmit","observe35","scan25","dutyNew","dutyCheck","dutyStop","poll", "take", "submit", "confirmed", "uncertain","found","missing","multiple","unresolved")
+            and b.get("op") in ("editorEvent","checkTake","checkSubmit","observe35","scan25","channel38","dutyNew","dutyCheck","dutyStop","poll", "take", "submit", "confirmed", "uncertain","found","missing","multiple","unresolved")
         )
         require(
             set(b)
@@ -792,9 +809,10 @@ def register(app, file, transaction, require):
                 else {"op","worker","station","room","id","tag","attempt"} if "attempt" in b and b["op"] in ("checkTake","take","missing","multiple","unresolved")
                 else {"op","worker","station","room","group","revision","config","events"} if b["op"]=="observe35"
                 else {"op","worker","station","scan","events"} if b["op"]=="scan25"
+                else {"op","worker","station","room","group","revision","token","sender","text","at"} if b["op"]=="channel38"
                 else ({"op","worker","station","room","anchor","window"}|({"revision"} if type(b.get("room")) is int and b["room"]>4 else set())) if b["op"].startswith("duty")
-                else ({"op","worker","station","desk","current"} | ({"editor36"} if b.get("editor36") is True else set()) | ({"cards29"} if b.get("cards29") is True else set()) | ({"supplier30"} if b.get("supplier30") is True and b.get("cards29") is True else set()) | ({"ops31"} if b.get("ops31") is True and b.get("supplier30") is True else set()) | ({"ops33","health33"} if b.get("ops33") is True and b.get("ops31") is True else set()) | ({"reminder37"} if b.get("reminder37") is True else set())) if b["op"]=="poll" and "desk" in b
-                else ({"op", "worker", "station"} | ({"editor36"} if b.get("editor36") is True else set()) | ({"reminder37"} if b.get("reminder37") is True else set())) if b["op"] == "poll"
+                else ({"op","worker","station","desk","current"} | ({"editor36"} if b.get("editor36") is True else set()) | ({"cards29"} if b.get("cards29") is True else set()) | ({"supplier30"} if b.get("supplier30") is True and b.get("cards29") is True else set()) | ({"ops31"} if b.get("ops31") is True and b.get("supplier30") is True else set()) | ({"ops33","health33"} if b.get("ops33") is True and b.get("ops31") is True else set()) | ({"reminder37"} if b.get("reminder37") is True else set()) | ({"channel38"} if b.get("channel38") is True else set())) if b["op"]=="poll" and "desk" in b
+                else ({"op", "worker", "station"} | ({"editor36"} if b.get("editor36") is True else set()) | ({"reminder37"} if b.get("reminder37") is True else set()) | ({"channel38"} if b.get("channel38") is True else set())) if b["op"] == "poll"
                 else {"op", "worker", "station", "room", "id", "tag"}
             )
         )
@@ -811,12 +829,19 @@ def register(app, file, transaction, require):
                 403,
             )
         try:
+            if b["op"]=="channel38":
+                with store(path) as db:
+                    res = channel38.receive(db, b)
+                if res.get("accepted"):
+                    channel38.notify_worker()
+                return app.response_class(enc(res), mimetype="application/json")
             with store(path) as db:
                 if b["op"]=="observe35":return jsonify(insights.receive(db,b))
                 result=device(db,b,lookup)
                 if b["op"]=="poll":
-                    result.update(editor36=True,reminder37=True,duty=duty.state(db,True,request.headers.get("X-Global-Staff")=="1"),cards29=True,supplier30=True,ops31=True,ops33=True,ops351=True,ops352=True,ops353=True)
+                    result.update(editor36=True,reminder37=True,channel38=True,duty=duty.state(db,True,request.headers.get("X-Global-Staff")=="1"),cards29=True,supplier30=True,ops31=True,ops33=True,ops351=True,ops352=True,ops353=True)
                     result["duty"]["learning35"]=insights.policy(db,result["duty"]["now"])
+                    result["duty"]["channel38"]=channel38.policy(db)
                 return app.response_class(enc(result),mimetype="application/json")
         except (ValueError, KeyError, TypeError):
             return jsonify(ok=False), 409

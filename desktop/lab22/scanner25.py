@@ -239,6 +239,8 @@ class Finder:
         self.first_badges={}
         self.day_badges={}
         self.started35=None
+        self.channel_badges={}
+        self.started38=None
         self.stamp_cache={}
         self.scanned_window=None
         self.clear_at={}
@@ -345,6 +347,7 @@ class Finder:
         s=self.sync()
         if not s.get("monitor"):
             self.first_badges.clear()
+            self.channel_badges.clear()
             self.clear_at.clear()
             self.hints.clear()
             self.proved_badges.clear()
@@ -392,20 +395,34 @@ class Finder:
             self.started35=None
         elif self.started35 is None:self.started35=s["now"]
         self.day_badges={n:t for n,t in self.day_badges.items() if t>now}
+        ch_cfg=s.get("channel38",{})
+        ch_rooms=ch_cfg.get("rooms",[]) if ch_cfg.get("enabled") else []
+        ch_names={self.names[r] for r in ch_rooms if r in self.names and r!=4}
+        if not ch_names:
+            self.channel_badges.clear()
+            self.started38=None
+        elif self.started38 is None:self.started38=s["now"]
+        self.channel_badges={n:t for n,t in self.channel_badges.items() if t>now}
         def record(name,box):
             # Only a recent red mark during this shift can qualify on a first
             # visit. No contact text is kept and no hint authorizes a click.
-            if name==TARGETS[3] or (learning and name in TARGETS) or not (learning or (s.get("active") and s.get("shiftStart"))):return
+            if name==TARGETS[3]:return
+            need_ch=name in ch_names
+            need_duty=bool(s.get("active") and s.get("shiftStart"))
+            need_learn=bool(learning and name not in TARGETS)
+            if not (need_ch or need_learn or need_duty):return
             token=w.token(box.crop(px))
             if token not in self.stamp_cache:
                 if len(self.stamp_cache)>96:self.stamp_cache.clear()
                 self.stamp_cache[token]=stamp_label(px,box,ocr)
             age=badge_age(self.stamp_cache[token] or "",s["now"])
+            if need_ch and age is not None and self.started38 is not None and s["now"]-age>=self.started38-60:
+                self.channel_badges[name]=now+90
             if learning:
-                if age is not None and s["now"]-age>self.started35:
+                if need_learn and age is not None and s["now"]-age>self.started35:
                     self.day_badges[name]=now+90
                 return
-            if age is not None and (s["now"]-age>=s["shiftStart"] or
+            if need_duty and age is not None and (s["now"]-age>=s["shiftStart"] or
                  age==60 and self.clear_at.get(name,0)>=s["shiftStart"]):
                 self.first_badges.setdefault(name,(s["window"],now+max(30,300-age)))
         partial=set()
@@ -492,6 +509,9 @@ class Finder:
         unread=self.first_badges.pop(name,None)
         return bool(unread and unread[0]==self.q.schedule.get("window") and
                     time.monotonic()<unread[1])
+    def fresh_channel_badge(self,name):
+        until=self.channel_badges.pop(name,0)
+        return bool(until and time.monotonic()<until)
 
     @staticmethod
     def deadlines(s,within=0):
@@ -598,6 +618,7 @@ class Finder:
         policy=self.catalog.get(g)
         if not s.get("monitor"):
             self.first_badges.clear()
+            self.channel_badges.clear()
             self.clear_at.clear()
             self.sessions.pop(g,None)
             return v,False

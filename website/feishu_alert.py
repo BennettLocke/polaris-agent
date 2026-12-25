@@ -39,6 +39,8 @@ KINDS = {
 def task_title(task, level):
     if "work_reminder" in task or task.get("kind") == "工作提醒":
         return level + " · 工作提醒异常待核对"
+    if "channel_reply" in task or task.get("kind") == "大脑回复":
+        return level + " · 北极星问答回复异常待核对"
     return level + " · 进货通知异常待核对"
 
 

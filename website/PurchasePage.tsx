@@ -13,7 +13,7 @@ type Room = {
   format: string;
   priority: number;
 };
-type Part = { id: string; room: number; vendor: number; text: string; center31?:{group:string}; supplier?:{group:string}; work_reminder?:{group:string;slot:string;date:string;formal:boolean;is_test:boolean}; ref: string; kind: string };
+type Part = { id: string; room: number; vendor: number; text: string; center31?:{group:string}; supplier?:{group:string}; work_reminder?:{group:string;slot:string;date:string;formal:boolean;is_test:boolean}; channel_reply?:{group:string;formal:boolean;denied:boolean}; ref: string; kind: string };
 type Job = {
   id: string;
   batch: string;
@@ -81,6 +81,36 @@ type WorkReminderState = {
   env: { urlConfigured: boolean; tokenConfigured: boolean; ready: boolean };
   runs: ReminderRun[];
 };
+type Channel38Config = {
+  enabled: boolean;
+  rooms: number[];
+  bot_names: string[];
+  revision: number;
+};
+type Channel38Run = {
+  id: string;
+  room: number;
+  group: string;
+  sender: string;
+  content: string;
+  status: string;
+  denied: boolean;
+  reason: string;
+  elapsedMs: number;
+  replyText: string;
+  jobId: string;
+  jobState: string;
+  jobReason: string;
+  error: string;
+  createdAt: number;
+  updatedAt: number;
+};
+type Channel38State = {
+  config: Channel38Config;
+  activeRooms: number[];
+  env: { urlConfigured: boolean; tokenConfigured: boolean; ready: boolean };
+  runs: Channel38Run[];
+};
 export type Data = {
   week34?:Week34;
   learning35?:Learning35;
@@ -88,6 +118,7 @@ export type Data = {
   duty:Shift;
   discovery:Directory25;
   workReminder?:WorkReminderState;
+  channel38?:Channel38State;
   center: Center;
   parallel: Pilot;
   rooms: Room[];
@@ -95,7 +126,7 @@ export type Data = {
   base: number;
   paused: boolean;
   now: number;
-  device: { at?: number; version?: string; reminder37?: boolean; health33?:{v?:string;age?:number;pending?:number;restarts?:number;uptime?:number} };
+  device: { at?: number; version?: string; reminder37?: boolean; channel38?: boolean; health33?:{v?:string;age?:number;pending?:number;restarts?:number;uptime?:number} };
   jobs: Job[];
   today:{total:number;sent:number;waiting:number;review:number;failed:number};
 };
@@ -159,7 +190,7 @@ const tabs=["通知记录","进货管理","内部通知","群聊与值班","异�
 const icons=[ClipboardList,Store,Bell,Users,TriangleAlert,CalendarClock];
 const roomName=(d:Data,n:number)=>d.discovery.groups.find(g=>g.room===n)?.name||d.rooms[n-1]?.name||"群名待核对";
 const label=(s:string)=>states[s]||s;
-const target=(d:Data,j:Job)=>j.data.center31?.group||j.data.supplier?.group||j.data.work_reminder?.group||roomName(d,j.data.room);
+const target=(d:Data,j:Job)=>j.data.center31?.group||j.data.supplier?.group||j.data.work_reminder?.group||j.data.channel_reply?.group||roomName(d,j.data.room);
 const short=(s:number)=>stamp(s).replace(/^\d{4}[/.-]/,"");
 export default function PurchasePage({visible}:{visible:boolean}){
   const [data,set]=useState<Data>(), [tab,view]=useState(0), [vendor,select]=useState(0);
@@ -334,6 +365,7 @@ function Duty({data,busy,save}:PanelProps){
     <small>确认新消息后等待 {d.wait} 秒。无人接手时先通知内部群，核实后再回复原群，每群每晚最多一次。</small></div></div>
     </article>
     {data.learning35&&<StaffList saved={data.learning35} busy={busy} save={save}/>}
+    {data.channel38&&<Channel38Panel data={data} ch={data.channel38} busy={busy} save={save}/>}
     {data.learning35&&<Learning data={data} saved={data.learning35} busy={busy} save={save}/>}
     <article><div className="o-bar"><h3>群聊监控 <small>上次扫描 {when25(data.discovery.scan.at)}</small></h3><label className="o-search"><Search size={16}/><input placeholder="查找群聊" value={txt} onChange={e=>search(e.target.value)}/></label></div>
     <Navigation351 data={data}/>
@@ -376,6 +408,111 @@ function StaffList({saved,busy,save}:{saved:Learning35;busy:boolean;save:Save}){
         <button aria-label={"删除 "+n} title="删除" disabled={busy}
           onClick={()=>save({op:"staff35",revision:saved.revision,remove:[n]},"已删除「"+n+"」","从全局名单删除「"+n+"」？删除后其发言按客户处理。")}>×</button></li>)}</ul>
       {!!query.trim()&&!shown.length&&<p>没有匹配的昵称</p>}
+    </div>}
+  </article>
+}
+const CHANNEL_STATUS: Record<string, string> = {
+  pending_call: "等待调用大脑",
+  calling: "调用北极星中",
+  pending_enqueue: "待入发送队列",
+  queued: "已入队待发",
+  reserved: "核对输入中",
+  submitted: "已提交待回读",
+  confirmed: "已原路回发",
+  verified: "人工确认已发",
+  gateway_failed: "网关降级未发",
+  failed: "入队失败",
+  cancelled: "已取消",
+  expired: "已过期",
+};
+function Channel38Panel({data,ch,busy,save}:{data:Data;ch:Channel38State;busy:boolean;save:Save}){
+  const cfg=ch.config;
+  const [enabled,setEnabled]=useState(cfg.enabled);
+  const [rooms,setRooms]=useState<number[]>(cfg.rooms);
+  const [botsText,setBotsText]=useState(cfg.bot_names.join("，"));
+  const [openRuns,setOpenRuns]=useState(false);
+  useEffect(()=>{
+    setEnabled(cfg.enabled);
+    setRooms(cfg.rooms);
+    setBotsText(cfg.bot_names.join("，"));
+  },[cfg.revision]);
+  const testRooms=data.rooms.filter(r=>r.room>=1&&r.room<=3&&r.enabled&&r.role!=="只读");
+  const customerRooms=data.discovery.groups.filter(g=>g.room>4&&g.mode==="客户群"&&g.duty);
+  const toggleRoom=(room:number)=>setRooms(prev=>prev.includes(room)?prev.filter(x=>x!==room):[...prev,room].sort((a,b)=>a-b));
+  const onSave=()=>{
+    const bots=botsText.split(/[，,\s]+/).map(x=>x.trim()).filter(Boolean);
+    void save({op:"channelSave",revision:cfg.revision,enabled,rooms,bot_names:bots.length?bots:["北极星"]},"北极星问答通道设置已保存");
+  };
+  return <article>
+    <div className="o-bar">
+      <h3>管理员 @ 北极星问答 <small>统一通道网关 · 仅全局内部人员名单可触发</small></h3>
+      <span className={"o-tag "+(cfg.enabled&&ch.env.ready&&data.device.channel38?"on":"warn")}>
+        {!cfg.enabled?"已关闭":!ch.env.tokenConfigured?"缺少网关密钥":!data.device.channel38?"等待 B 端升级":"已就绪 · "+ch.activeRooms.length+" 个群"}
+      </span>
+    </div>
+    <p>仅在下方勾选的群聊中，当「内部人员名单」内的管理员明确 @ 机器人时，由服务端固定以 external_admin 策略调用北极星大脑并原路回发。非管理员与未勾选群严格拦截，绝不影响进货通知与 UV 工单提醒。</p>
+    <div className="o-pair">
+      <div className="o-stack">
+        <label className="o-check">
+          <input type="checkbox" checked={enabled} onChange={e=>setEnabled(e.target.checked)}/>
+          开启管理员 @ 北极星统一通道问答
+        </label>
+        <label>
+          触发 @ 昵称（默认「北极星」，多个用逗号隔开）
+          <input value={botsText} onChange={e=>setBotsText(e.target.value)} placeholder="北极星"/>
+        </label>
+        <small>
+          鉴权复用现有只读密钥（{ch.env.tokenConfigured?"已配置":"未配置"}）· B 端能力位：{data.device.channel38?"已上报 channel38":"未上报"}
+        </small>
+      </div>
+      <div className="o-stack">
+        <h4>允许触发的群范围（默认仅「北极星测试群」）</h4>
+        <div className="o-actions">
+          {testRooms.map(r=>(
+            <label className="o-check" key={r.room}>
+              <input type="checkbox" checked={rooms.includes(r.room)} onChange={()=>toggleRoom(r.room)}/>
+              {r.name}
+            </label>
+          ))}
+        </div>
+        {!!customerRooms.length&&<>
+          <small>已核实的客户群（可选放开，仅管理员 @ 生效，客户发言保持原值班规则）：</small>
+          <div className="o-actions">
+            {customerRooms.map(g=>(
+              <label className="o-check" key={g.room}>
+                <input type="checkbox" checked={rooms.includes(g.room)} onChange={()=>toggleRoom(g.room)}/>
+                {g.name}
+              </label>
+            ))}
+          </div>
+        </>}
+        <div className="o-actions">
+          <button className="primary" disabled={busy} onClick={onSave}>保存通道设置</button>
+          <button onClick={()=>setOpenRuns(!openRuns)}>{openRuns?"收起调用记录":"查看最近记录 ("+ch.runs.length+")"}</button>
+        </div>
+      </div>
+    </div>
+    {openRuns&&<div className="o-stack">
+      {!ch.runs.length&&<div className="o-empty">暂无通道调用记录</div>}
+      {ch.runs.map(r=>(
+        <details key={r.id}>
+          <summary className="o-run37">
+            <small>{short(r.createdAt)}</small>
+            <span>{r.group}</span>
+            <b>{r.sender}</b>
+            <span className="o-clip">{r.content}</span>
+            <span className={"o-tag "+(r.status==="gateway_failed"||r.status==="failed"?"warn":r.status==="confirmed"||r.status==="verified"?"on":"")}>
+              {r.denied?"策略拒绝 · ":""}{CHANNEL_STATUS[r.status]||r.status}
+            </span>
+            <ChevronDown size={15}/>
+          </summary>
+          <section className="o-detail"><div>
+            <p>耗时 {r.elapsedMs}ms{r.reason?" · "+r.reason:""}{r.jobId?" · 任务 "+r.jobId.slice(0,10):""}</p>
+            {r.error&&<p className="o-red">说明：{r.error}</p>}
+            {r.replyText&&<pre>{r.replyText}</pre>}
+          </div></section>
+        </details>
+      ))}
     </div>}
   </article>
 }

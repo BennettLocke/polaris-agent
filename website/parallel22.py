@@ -670,6 +670,7 @@ def run(transaction):
 
     threading.Thread(target=work, name="parallel-purchase", daemon=True).start()
     p.assurance.start(path, transaction)
+    p.channel38.start(path)
 
 
 OPS = {"supplier31","bind30", "proof", "route", "samples", "simulate", "replay", "report", "mark"}
