@@ -8,7 +8,40 @@ from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
+from typing import Literal, Protocol
+
+
+class ReplyGenerator(Protocol):
+    def generate(self, buyer: str) -> str: ...
+
+
+class ReplyPool:
+    def __init__(self, replies: tuple[str, ...]):
+        self.replies = replies
+        self.index = 0
+
+    def generate(self, buyer: str) -> str:
+        reply = self.replies[self.index % len(self.replies)]
+        self.index += 1
+        return reply
+
+
+class GatewayContract:
+    """Phase two server-side request shape only. No transport or credentials."""
+
+    method = "POST"
+    path = "/api/channel/inbound"
+
+    @staticmethod
+    def payload(chat_id: str, sender_id: str, sender_name: str, content: str) -> dict:
+        return {
+            "channel": "qianniu_desktop",
+            "policy": "qianniu_cs",
+            "chat_id": chat_id,
+            "sender_id": sender_id,
+            "sender_name": sender_name,
+            "content": content,
+        }
 
 
 @dataclass(frozen=True)
@@ -66,6 +99,7 @@ class Plan:
     reply: str
     ready_at: float
     dry_run: bool
+    delay_seconds: float
 
 
 Event = Literal["ok", "error", "slider", "security_popup", "offline"]
@@ -80,13 +114,15 @@ class FirstReply:
         ledger: Ledger,
         alert: Callable[[dict], None] | None = None,
         clock: Callable[[], float] = time.monotonic,
+        generator: ReplyGenerator | None = None,
     ):
         self.config = config
         self.ledger = ledger
         self.alert = alert
         self.clock = clock
         self.halted = False
-        self.failures = self.index = 0
+        self.failures = 0
+        self.generator = generator or ReplyPool(config.replies)
 
     def observe(self, event: Event):
         if self.halted:
@@ -114,20 +150,14 @@ class FirstReply:
 
     def allowed(self, buyer: str) -> bool:
         c = self.config
-        return (
-            c.enabled
-            and not self.halted
-            and bool(buyer.strip())
-            and (not c.allow_buyers or buyer in c.allow_buyers)
-        )
+        return c.enabled and not self.halted and bool(buyer.strip()) and buyer in c.allow_buyers
 
     def plan(self, buyer: str) -> Plan | None:
         if not self.allowed(buyer):
             return None
-        pool = self.config.replies
-        reply = pool[self.index % len(pool)]
-        self.index += 1
-        return Plan(buyer, reply, self.clock() + random.uniform(3, 8), self.config.dry_run)
+        delay = random.uniform(3, 8)
+        reply = self.generator.generate(buyer)
+        return Plan(buyer, reply, self.clock() + delay, self.config.dry_run, delay)
 
     def reserve(self, plan: Plan, current_buyer: str) -> bool:
         if (

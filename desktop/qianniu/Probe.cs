@@ -8,7 +8,7 @@ using System.Text;
 using System.Web.Script.Serialization;
 using System.Windows.Automation;
 
-internal static class Probe {
+internal static partial class Probe {
     delegate bool Callback(IntPtr hwnd, IntPtr data);
     [DllImport("user32")] static extern bool EnumWindows(Callback callback, IntPtr data);
     [DllImport("user32")] static extern bool IsWindowVisible(IntPtr hwnd);
@@ -77,7 +77,7 @@ internal static class Probe {
             route=sessions && unread && buyer && chat && input && send ? "UIA优先" : "局部视觉红点兜底"};
     }
 
-    static string Capture(IntPtr hwnd, Rect rect, uint flags) {
+    static string Capture(IntPtr hwnd, Rect rect, uint flags, Action<Bitmap> inspect=null) {
         int width=rect.right-rect.left, height=rect.bottom-rect.top;
         if (!rect.Valid || (long)width*height>20000000) return "invalid_size";
         using (var bmp=new Bitmap(width,height)) {
@@ -93,7 +93,9 @@ internal static class Probe {
                     if (Math.Max(pixel.R,Math.Max(pixel.G,pixel.B))>12) bright++;
                     total++;
                 }
-            return bright*100<=total ? "black" : "non_black";
+            if (bright*100<=total) return "black";
+            if (inspect!=null) inspect(bmp);
+            return "non_black";
         }
     }
 
@@ -181,10 +183,23 @@ internal static class Probe {
     static int Main(string[] args) {
         Console.OutputEncoding=new UTF8Encoding(false);
         try {
+#if OBSERVER
+            if (args.Length==1 && args[0]=="--ocr-test") {
+                OcrSmoke();
+                return 0;
+            }
+            if (args.Length==1 && args[0]=="--self-test") VisualTests();
+#endif
             if (args.Length==1 && args[0]=="--self-test") return Checks.Run();
             if (args.Length==2 && args[0]=="--test-timeout" && args[1].StartsWith(@"Local\PolarisTest-"))
                 return ForegroundInput.Run(args[1],100,150,()=>System.Threading.Thread.Sleep(2000))?5:6;
             if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) return 2;
+#if OBSERVER
+            if (args.Length==1 && args[0]=="--frame") {
+                Console.WriteLine(Json.Serialize(Frame()));
+                return 0;
+            }
+#endif
             if (args.Length==3) {
                 var h=new IntPtr(long.Parse(args[1]));
                 int pid=int.Parse(args[2]);
