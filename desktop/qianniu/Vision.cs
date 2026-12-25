@@ -4,14 +4,15 @@ using System.Drawing;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
+using System.Text.RegularExpressions;
 using Windows.Graphics.Imaging;
 using Windows.Media.Ocr;
 
 internal static partial class Probe {
     // Scale physical pixels to logical UI units, not to the full monitor width.
     internal static IEnumerable<Point> Badges(Bitmap image, double scale) {
-        int left=(int)(48*scale), top=(int)(85*scale);
-        int width=Math.Min(image.Width/4,(int)(310*scale))-left;
+        int left=(int)(75*scale), top=(int)(220*scale);
+        int width=Math.Min(image.Width,(int)(135*scale)+1)-left;
         int height=image.Height-top-(int)(25*scale);
         if (width<=0 || height<=0) yield break;
         var mask=new bool[width,height];
@@ -48,7 +49,7 @@ internal static partial class Probe {
     static string ReadRegion(Bitmap source, Rectangle region) {
         var engine=OcrEngine.TryCreateFromLanguage(new Windows.Globalization.Language("zh-Hans-CN"));
         if(engine==null) throw new InvalidOperationException("OCR language");
-        int zoom=(int)Math.Min(2,OcrEngine.MaxImageDimension/Math.Max(region.Width,region.Height));
+        int zoom=(int)Math.Min(3,OcrEngine.MaxImageDimension/Math.Max(region.Width,region.Height));
         if(zoom<1) throw new InvalidOperationException("ROI");
         // PrintWindow can leave alpha zero. Copy RGB before resizing.
         using(var rgb=source.Clone(region,System.Drawing.Imaging.PixelFormat.Format24bppRgb))
@@ -65,6 +66,15 @@ internal static partial class Probe {
                 return String.Join("\n",result.Lines.Select(l=>l.Text.Trim())).Trim();
             }
         }
+    }
+
+    static string BuyerName(string text) {
+        const string han=@"[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]";
+        foreach(string line in text.Split('\r','\n')) {
+            if(String.IsNullOrWhiteSpace(line)) continue;
+            return Regex.Replace(line.Trim(),@"(?<="+han+@")[ \u3000]+(?="+han+")","");
+        }
+        return "";
     }
 
     static string Risk(string text) {
@@ -84,13 +94,12 @@ internal static partial class Probe {
         var risk=Risk(read(image,new Rectangle(w/5,h/6,3*w/5,2*h/3)));
         if(risk!=null || !reception) return risk;
         foreach(var p in Badges(image,scale)) {
-            // Badge on avatar upper right, or right edge of the session row.
-            int start=p.X<180*scale ? p.X+(int)(10*scale) : (int)(125*scale);
-            int end=Math.Min((int)(285*scale),p.X<180*scale ? w : p.X-(int)(10*scale));
+            // Nickname beside the avatar, before the wait timer.
+            int start=p.X+(int)(10*scale);
+            int end=Math.Min((int)(245*scale),w);
             if(end-start<40*scale || rows.Count>=16) throw new InvalidOperationException("ROI");
             var box=new Rectangle(start,p.Y-(int)(9*scale),end-start,(int)(24*scale));
-            string buyer=read(image,box);
-            rows.Add(new {x=p.X,y=p.Y,buyer=buyer.Contains("\n")?"":buyer});
+            rows.Add(new {x=p.X,y=p.Y,buyer=BuyerName(read(image,box))});
         }
         return null;
     }
