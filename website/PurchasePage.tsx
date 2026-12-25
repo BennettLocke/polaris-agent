@@ -441,7 +441,7 @@ function Channel38Panel({data,ch,busy,save}:{data:Data;ch:Channel38State;busy:bo
   const toggleRoom=(room:number)=>setRooms(prev=>prev.includes(room)?prev.filter(x=>x!==room):[...prev,room].sort((a,b)=>a-b));
   const onSave=()=>{
     const bots=botsText.split(/[，,\s]+/).map(x=>x.trim()).filter(Boolean);
-    void save({op:"channelSave",revision:cfg.revision,enabled,rooms,bot_names:bots.length?bots:["北极星"]},"北极星问答通道设置已保存");
+    void save({op:"channelSave",revision:cfg.revision,enabled,rooms,bot_names:bots.length?bots:["北极星","北极星AI"]},"北极星问答通道设置已保存");
   };
   return <article>
     <div className="o-bar">
@@ -458,8 +458,8 @@ function Channel38Panel({data,ch,busy,save}:{data:Data;ch:Channel38State;busy:bo
           开启管理员 @ 北极星统一通道问答
         </label>
         <label>
-          触发 @ 昵称（默认「北极星」，多个用逗号隔开）
-          <input value={botsText} onChange={e=>setBotsText(e.target.value)} placeholder="北极星"/>
+          触发 @ 昵称（默认「北极星，北极星AI」，多个用逗号隔开）
+          <input value={botsText} onChange={e=>setBotsText(e.target.value)} placeholder="北极星，北极星AI"/>
         </label>
         <small>
           鉴权复用现有只读密钥（{ch.env.tokenConfigured?"已配置":"未配置"}）· B 端能力位：{data.device.channel38?"已上报 channel38":"未上报"}

@@ -454,30 +454,52 @@ class ChannelWatch:
     staff check). Ignores outbound/self messages, quotes, and duplicate observations.
     """
     QUOTES = ("「", "」", "“", "”", '"', "引用", "转发", "回复@", ">")
+    DEFAULT_BOT_NAMES = ("北极星", "北极星AI")
+    DEDUPE_WINDOW_SEC = 60
+    EMIT_RETRY_COOLDOWN_SEC = 30
 
-    def __init__(self, channel):
+    def __init__(self, channel, diag_path=None):
         self.channel = channel
+        self._diag_path = diag_path
         self.visited = {}
+        self.baseline_tokens = {}
         self.candidate = {}
         self.dyn_sessions = {}
         self.sent_order = collections.deque()
         self.sent_tokens = set()
+        self.seen_tokens = self.sent_tokens
+        self.recent_content = {}
+        self.failed_until = {}
+        self.last_diag = {}
 
     @classmethod
-    def matches_mention(cls, text, bot_names):
+    def _clean_bot_names(cls, bot_names=None):
+        names = [n.strip() for n in (bot_names or cls.DEFAULT_BOT_NAMES) if isinstance(n, str) and n.strip()]
+        if not names:
+            names = list(cls.DEFAULT_BOT_NAMES)
+        names.sort(key=len, reverse=True)
+        return names
+
+    @classmethod
+    def matches_mention(cls, text, bot_names=None):
         if not isinstance(text, str):
             return False
         raw = text.replace("\r\n", "\n").replace("\r", "\n").strip()
         if not raw or any(q in raw for q in cls.QUOTES):
             return False
-        names = sorted([n.strip() for n in (bot_names or ["北极星"]) if isinstance(n, str) and n.strip()], key=len, reverse=True)
-        for bot in names or ["北极星"]:
-            esc = re.escape(bot)
-            if re.match(rf"^[@＠]\s*{esc}(?:[\u2005\u2006\u00a0\s,，。!！?？:：、]+|$)", raw):
+        names = cls._clean_bot_names(bot_names)
+        alias_group = "|".join(re.escape(n) for n in names)
+        for bot in names:
+            bot_pat = rf"{re.escape(bot)}(?:\s*[（(]\s*(?:{alias_group})\s*[)）])?"
+            if re.match(rf"^[@＠]\s*{bot_pat}(?:[\u2005\u2006\u00a0\s,，。!！?？:：、]+|$)", raw, re.IGNORECASE):
                 return True
-            if re.match(rf"^[@＠]{esc}(?=\S)", raw):
+            if re.match(rf"^[@＠]{bot_pat}(?=\S)", raw, re.IGNORECASE):
                 return True
-            if re.search(rf"(?:(?<=^)|(?<=[\s,，。!！?？:：、]))[@＠]\s*{esc}(?=$|[\u2005\u2006\u00a0\s,，。!！?？:：、])", raw):
+            if re.search(
+                rf"(?:(?<=^)|(?<=[\s,，。!！?？:：、]))[@＠]\s*{bot_pat}(?=$|[\u2005\u2006\u00a0\s,，。!！?？:：、])",
+                raw,
+                re.IGNORECASE,
+            ):
                 return True
         return False
 
@@ -489,13 +511,27 @@ class ChannelWatch:
         return s
 
     def _remember(self, token):
-        if token in self.sent_tokens:
+        if not token or token in self.seen_tokens:
             return
-        self.sent_tokens.add(token)
+        self.seen_tokens.add(token)
         self.sent_order.append(token)
         while len(self.sent_order) > 256:
             old = self.sent_order.popleft()
-            self.sent_tokens.discard(old)
+            self.seen_tokens.discard(old)
+
+    def _content_key(self, room, sender, text):
+        from advice import staff_key
+        norm_text = re.sub(r"\s+", " ", (text or "").strip())
+        digest = hashlib.sha256(norm_text.encode("utf-8")).hexdigest()[:24]
+        return (room, staff_key(sender), digest)
+
+    def _is_recent_content(self, room, sender, text, now):
+        self.recent_content = {k: ts for k, ts in self.recent_content.items() if now - ts < self.DEDUPE_WINDOW_SEC}
+        return self._content_key(room, sender, text) in self.recent_content
+
+    def _remember_content(self, room, sender, text, now):
+        self.recent_content = {k: ts for k, ts in self.recent_content.items() if now - ts < self.DEDUPE_WINDOW_SEC}
+        self.recent_content[self._content_key(room, sender, text)] = now
 
     def _staff_names(self, s, g, app):
         if "globalStaff" in s:
@@ -505,32 +541,160 @@ class ChannelWatch:
         policy = app.finder.catalog.get(g) if getattr(app, "finder", None) else None
         return policy[4] if policy and len(policy) > 4 else []
 
-    def _eligible_row(self, row, staff_set, bot_names):
+    def _bot_keys(self, bot_names):
         from advice import staff_key
-        msg = row.message
-        if (
-            msg.direction != "INBOUND"
-            or msg.kind != "TEXT"
-            or row.source != "label"
-            or row.score < 0.88
-            or msg.status in ("OCR_PARTIAL", "SKU_UNCERTAIN")
-        ):
-            return None
-        sender = (msg.sender_name or "").strip()
-        text = (msg.text or "").strip()
-        if not sender or sender == "本机人工" or not text:
-            return None
-        who = staff_key(sender)
-        bot_keys = {staff_key(n) for n in (bot_names or ["北极星"])}
-        if not who or who in bot_keys or who not in staff_set:
-            return None
-        if not self.matches_mention(text, bot_names):
-            return None
-        return sender, self.trim_text(text)
+        return {staff_key(n) for n in self._clean_bot_names(bot_names)}
 
-    def _emit(self, room, group, revision, token, sender, text, now_ts):
-        if token in self.sent_tokens:
-            return False
+    @staticmethod
+    def _sender_is_bot(sender, bot_keys):
+        from advice import staff_key
+        who = staff_key(sender)
+        if who in bot_keys:
+            return True
+        base = re.sub(r"\s*[（(][^()（）]{1,24}[)）]\s*$", "", sender).strip()
+        return bool(base and staff_key(base) in bot_keys)
+
+    def _inspect_row(self, row, staff_set, bot_names):
+        from advice import staff_key
+        info = {
+            "direction": "",
+            "sender": "",
+            "score": 0.0,
+            "staff_hit": False,
+            "mention_hit": False,
+            "reject_reason": "",
+            "parsed": None,
+        }
+        if row is None:
+            info["reject_reason"] = "no_rows"
+            return info
+        msg = row.message
+        direction = str(getattr(msg, "direction", "") or "")
+        kind = str(getattr(msg, "kind", "") or "")
+        source = str(getattr(row, "source", "") or "")
+        try:
+            score = round(float(getattr(row, "score", 0.0) or 0.0), 3)
+        except (TypeError, ValueError):
+            score = 0.0
+        status = str(getattr(msg, "status", "") or "")
+        sender = (getattr(msg, "sender_name", "") or "").strip()
+        text = (getattr(msg, "text", "") or "").strip()
+
+        who = staff_key(sender) if sender else ""
+        bot_keys = self._bot_keys(bot_names)
+        is_bot = bool(sender) and (sender == "本机人工" or self._sender_is_bot(sender, bot_keys))
+        staff_hit = bool(who and not is_bot and who in staff_set)
+        mention_hit = self.matches_mention(text, bot_names)
+
+        info.update(
+            direction=direction,
+            sender=sender[:40],
+            score=score,
+            staff_hit=staff_hit,
+            mention_hit=mention_hit,
+        )
+
+        if direction != "INBOUND":
+            info["reject_reason"] = "outbound" if direction == "OUTBOUND" else "non_inbound"
+            return info
+        if kind != "TEXT":
+            info["reject_reason"] = "non_text"
+            return info
+        if source != "label":
+            info["reject_reason"] = "non_label_source"
+            return info
+        if score < 0.88:
+            info["reject_reason"] = "low_score"
+            return info
+        if status in ("OCR_PARTIAL", "SKU_UNCERTAIN"):
+            info["reject_reason"] = "ocr_status"
+            return info
+        if not sender or not text:
+            info["reject_reason"] = "empty_sender_or_text"
+            return info
+        if is_bot:
+            info["reject_reason"] = "self_message"
+            return info
+        if not staff_hit:
+            info["reject_reason"] = "not_staff"
+            return info
+        if not mention_hit:
+            raw = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+            info["reject_reason"] = "quote_blocked" if any(q in raw for q in self.QUOTES) else "not_mention"
+            return info
+        info["parsed"] = (sender, self.trim_text(text))
+        return info
+
+    def _eligible_row(self, row, staff_set, bot_names):
+        return self._inspect_row(row, staff_set, bot_names)["parsed"]
+
+    def _diag_file(self):
+        from pathlib import Path as _Path
+        if self._diag_path is not None:
+            return _Path(self._diag_path)
+        folder = getattr(self.channel, "folder", None)
+        if not folder:
+            return None
+        return _Path(folder) / "channel38.jsonl"
+
+    def _log_diag(
+        self,
+        *,
+        at,
+        g,
+        read_state,
+        fresh,
+        tail_token,
+        info,
+        reject_reason,
+        emit_ok=None,
+        event="reject",
+    ):
+        # Anti-spam: do not repeat identical (tail_token, event, reject_reason, emit_ok)
+        # across consecutive idle frames for the same room.
+        key = (tail_token or "", event, reject_reason or "", emit_ok)
+        if self.last_diag.get(g) == key:
+            return
+        self.last_diag[g] = key
+
+        path = self._diag_file()
+        if path is None:
+            return
+        import json as _json
+        entry = {
+            "at": int(at),
+            "g": int(g),
+            "event": str(event),
+            "readState": str(read_state or ""),
+            "fresh": int(fresh or 0),
+            "tail_token": str(tail_token or ""),
+            "direction": str(info.get("direction") or ""),
+            "sender": str(info.get("sender") or "")[:40],
+            "score": round(float(info.get("score") or 0.0), 3),
+            "staff_hit": bool(info.get("staff_hit")),
+            "mention_hit": bool(info.get("mention_hit")),
+            "reject_reason": str(reject_reason or ""),
+            "emit_ok": emit_ok,
+        }
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as fp:
+                fp.write(_json.dumps(entry, ensure_ascii=False) + "\n")
+        except OSError:
+            pass
+
+    @staticmethod
+    def _tail_token(store, g, row):
+        if row is None:
+            return ""
+        ctx = (store.data.get("groups") or {}).get(str(g), {})
+        return store.tag("channel38", g, ctx.get("total", 0), store.signature(g, row))
+
+    def _emit_detail(self, room, group, revision, token, sender, text, now_ts, now_mono=None):
+        if token in self.seen_tokens:
+            return False, "duplicate_token"
+        mono = time.monotonic() if now_mono is None else now_mono
+        self.failed_until = {k: v for k, v in self.failed_until.items() if v > mono}
         payload = {
             "room": room,
             "group": group,
@@ -544,14 +708,26 @@ class ChannelWatch:
             res = self.channel.call("channel38", payload)
             if isinstance(res, dict) and res.get("ok"):
                 self._remember(token)
-                return True
-        except (OSError, ValueError):
-            pass
-        return False
+                self._remember_content(room, sender, text, mono)
+                self.failed_until.pop(token, None)
+                return True, ""
+            self.failed_until[token] = mono + self.EMIT_RETRY_COOLDOWN_SEC
+            return False, "http_error"
+        except OSError:
+            self.failed_until[token] = mono + self.EMIT_RETRY_COOLDOWN_SEC
+            return False, "os_error"
+        except ValueError:
+            self.failed_until[token] = mono + self.EMIT_RETRY_COOLDOWN_SEC
+            return False, "value_error"
+
+    def _emit(self, room, group, revision, token, sender, text, now_ts):
+        ok, _ = self._emit_detail(room, group, revision, token, sender, text, now_ts)
+        return ok
 
     def observe_test_room(self, app, v, out, task):
         s = getattr(self.channel, "schedule", {}) or {}
         now = time.monotonic()
+        now_ts = int(s.get("now") or time.time())
         if now - s.get("read", 0) >= 18 or not s.get("monitor"):
             return False
         ch = s.get("channel38") or {}
@@ -559,56 +735,223 @@ class ChannelWatch:
         if not ch.get("enabled") or g not in ch.get("rooms", []) or g not in (1, 2, 3):
             self.candidate.pop(g, None)
             return False
-        if v["readState"] == "checking":
-            return False
-        if (
-            v.get("hold")
-            or v.get("possible")
-            or v.get("badgeCheck")
-            or out["visible"].get("noDir")
-            or v["readState"] in ("gap", "shift", "reframe")
-        ):
-            self.candidate.pop(g, None)
+        read_state = str(v.get("readState") or "")
+        fresh = int(v.get("fresh") or 0)
+        if read_state == "checking":
             return False
 
         from advice import staff_key
         rows = app.readers[g].items
+        row = rows[-1] if rows else None
+        store = app.history.stores[g - 1]
+        tail_token = self._tail_token(store, g, row)
+        staff_set = {staff_key(n) for n in self._staff_names(s, g, app)}
+        bot_names = ch.get("botNames") or list(self.DEFAULT_BOT_NAMES)
+        info = self._inspect_row(row, staff_set, bot_names)
+
+        block_reason = ""
+        if v.get("hold"):
+            block_reason = "hold"
+        elif v.get("possible"):
+            block_reason = "possible"
+        elif v.get("badgeCheck"):
+            block_reason = "badge_check"
+        elif out["visible"].get("noDir"):
+            block_reason = "no_dir"
+        elif read_state in ("shift", "reframe"):
+            block_reason = f"read_state_{read_state}"
+        if block_reason:
+            self.candidate.pop(g, None)
+            self._log_diag(
+                at=now_ts,
+                g=g,
+                read_state=read_state,
+                fresh=fresh,
+                tail_token=tail_token,
+                info=info,
+                reject_reason=block_reason,
+            )
+            return False
+
         recent = bool(app.finder and app.finder.fresh_channel_badge(TARGETS[g - 1]))
-        baseline = (g not in self.visited or now - self.visited[g] > 150) and not recent
         self.visited[g] = now
 
-        store = app.history.stores[g - 1]
-        staff_set = {staff_key(n) for n in self._staff_names(s, g, app)}
-        bot_names = ch.get("botNames") or ["北极星"]
-        current = None
-        if rows:
-            row = rows[-1]
-            parsed = self._eligible_row(row, staff_set, bot_names)
-            if parsed:
-                ctx = store.data["groups"][str(g)]
-                token = store.tag("channel38", g, ctx["total"], store.signature(g, row))
-                current = (token, parsed[0], parsed[1])
-
-        if v.get("fresh"):
-            self.candidate.pop(g, None)
-            if not baseline and current and v["readState"] == "append" and not v.get("resumeFresh"):
-                self.candidate[g] = current
-            return False
-        if recent and current and g not in self.candidate and current[0] not in self.sent_tokens:
-            self.candidate[g] = current
-            return False
-        cand = self.candidate.get(g)
-        if cand and current and cand[0] == current[0]:
-            if task is None:
+        if g not in self.baseline_tokens:
+            if not recent:
+                self.baseline_tokens[g] = tail_token
                 self.candidate.pop(g, None)
-                return self._emit(g, TARGETS[g - 1], 0, cand[0], cand[1], cand[2], s.get("now") or time.time())
-        else:
+                self._log_diag(
+                    at=now_ts,
+                    g=g,
+                    read_state=read_state,
+                    fresh=fresh,
+                    tail_token=tail_token,
+                    info=info,
+                    reject_reason="baseline",
+                )
+                return False
+            self.baseline_tokens[g] = ""
+
+        if v.get("resumeFresh"):
+            if tail_token:
+                self._remember(tail_token)
             self.candidate.pop(g, None)
+            self._log_diag(
+                at=now_ts,
+                g=g,
+                read_state=read_state,
+                fresh=fresh,
+                tail_token=tail_token,
+                info=info,
+                reject_reason="resume_fresh",
+            )
+            return False
+
+        if not row or not tail_token:
+            self.candidate.pop(g, None)
+            self._log_diag(
+                at=now_ts,
+                g=g,
+                read_state=read_state,
+                fresh=fresh,
+                tail_token=tail_token,
+                info=info,
+                reject_reason="no_rows",
+            )
+            return False
+
+        if self.baseline_tokens.get(g) and tail_token == self.baseline_tokens[g]:
+            self.candidate.pop(g, None)
+            self._log_diag(
+                at=now_ts,
+                g=g,
+                read_state=read_state,
+                fresh=fresh,
+                tail_token=tail_token,
+                info=info,
+                reject_reason="baseline",
+            )
+            return False
+
+        if tail_token in self.seen_tokens:
+            self.candidate.pop(g, None)
+            self._log_diag(
+                at=now_ts,
+                g=g,
+                read_state=read_state,
+                fresh=fresh,
+                tail_token=tail_token,
+                info=info,
+                reject_reason="duplicate_token",
+            )
+            return False
+
+        if info["parsed"] is None:
+            self.candidate.pop(g, None)
+            self._log_diag(
+                at=now_ts,
+                g=g,
+                read_state=read_state,
+                fresh=fresh,
+                tail_token=tail_token,
+                info=info,
+                reject_reason=info["reject_reason"] or "ineligible",
+            )
+            return False
+
+        sender, text = info["parsed"]
+        if self._is_recent_content(g, sender, text, now):
+            self.candidate.pop(g, None)
+            self._log_diag(
+                at=now_ts,
+                g=g,
+                read_state=read_state,
+                fresh=fresh,
+                tail_token=tail_token,
+                info=info,
+                reject_reason="duplicate_recent",
+            )
+            return False
+
+        if now < self.failed_until.get(tail_token, 0):
+            self.candidate.pop(g, None)
+            self._log_diag(
+                at=now_ts,
+                g=g,
+                read_state=read_state,
+                fresh=fresh,
+                tail_token=tail_token,
+                info=info,
+                reject_reason="emit_cooldown",
+            )
+            return False
+
+        current = (tail_token, sender, text)
+        # Never emit on a gap or fresh transition frame directly; buffer as a
+        # 2-frame debounce candidate and confirm on the next stable frame.
+        if read_state == "gap" or fresh:
+            self.candidate[g] = current
+            self._log_diag(
+                at=now_ts,
+                g=g,
+                read_state=read_state,
+                fresh=fresh,
+                tail_token=tail_token,
+                info=info,
+                reject_reason="",
+                emit_ok=None,
+                event="candidate",
+            )
+            return False
+
+        cand = self.candidate.get(g)
+        if cand and cand[0] == tail_token:
+            if task is not None:
+                self._log_diag(
+                    at=now_ts,
+                    g=g,
+                    read_state=read_state,
+                    fresh=fresh,
+                    tail_token=tail_token,
+                    info=info,
+                    reject_reason="task_busy",
+                )
+                return False
+            self.candidate.pop(g, None)
+            ok, err_kind = self._emit_detail(g, TARGETS[g - 1], 0, cand[0], cand[1], cand[2], now_ts, now)
+            self._log_diag(
+                at=now_ts,
+                g=g,
+                read_state=read_state,
+                fresh=fresh,
+                tail_token=tail_token,
+                info=info,
+                reject_reason="" if ok else err_kind,
+                emit_ok=ok,
+                event="emit",
+            )
+            return ok
+
+        # First stable frame observing a strictly unseen non-baseline tail bubble
+        # (including recovery after a gap/held frame or a fresh unread badge).
+        self.candidate[g] = current
+        self._log_diag(
+            at=now_ts,
+            g=g,
+            read_state=read_state,
+            fresh=fresh,
+            tail_token=tail_token,
+            info=info,
+            reject_reason="",
+            emit_ok=None,
+            event="candidate",
+        )
         return False
 
     def observe_dynamic_room(self, app, v, out, task):
         s = getattr(self.channel, "schedule", {}) or {}
         now = time.monotonic()
+        now_ts = int(s.get("now") or time.time())
         if now - s.get("read", 0) >= 18 or not s.get("monitor"):
             return False
         ch = s.get("channel38") or {}
@@ -660,12 +1003,56 @@ class ChannelWatch:
         sess["seq"] += 1
         row = rows[-1]
         staff_set = {staff_key(n) for n in self._staff_names(s, g, app)}
-        bot_names = ch.get("botNames") or ["北极星"]
-        parsed = self._eligible_row(row, staff_set, bot_names)
-        if not parsed or task is not None:
-            return False
+        bot_names = ch.get("botNames") or list(self.DEFAULT_BOT_NAMES)
+        info = self._inspect_row(row, staff_set, bot_names)
         token = hashlib.sha256(f"ch38:{g}:{policy[0]}:{policy[2]}:{tail[-1]}:{sess['seq']}".encode()).hexdigest()[:32]
-        return self._emit(g, policy[0], policy[2], token, parsed[0], parsed[1], s.get("now") or time.time())
+        if info["parsed"] is None:
+            self._log_diag(
+                at=now_ts,
+                g=g,
+                read_state=str(v.get("readState") or "dynamic"),
+                fresh=1,
+                tail_token=token,
+                info=info,
+                reject_reason=info["reject_reason"] or "ineligible",
+            )
+            return False
+        sender, text = info["parsed"]
+        if task is not None:
+            self._log_diag(
+                at=now_ts,
+                g=g,
+                read_state=str(v.get("readState") or "dynamic"),
+                fresh=1,
+                tail_token=token,
+                info=info,
+                reject_reason="task_busy",
+            )
+            return False
+        if self._is_recent_content(g, sender, text, now):
+            self._log_diag(
+                at=now_ts,
+                g=g,
+                read_state=str(v.get("readState") or "dynamic"),
+                fresh=1,
+                tail_token=token,
+                info=info,
+                reject_reason="duplicate_recent",
+            )
+            return False
+        ok, err_kind = self._emit_detail(g, policy[0], policy[2], token, sender, text, now_ts, now)
+        self._log_diag(
+            at=now_ts,
+            g=g,
+            read_state=str(v.get("readState") or "dynamic"),
+            fresh=1,
+            tail_token=token,
+            info=info,
+            reject_reason="" if ok else err_kind,
+            emit_ok=ok,
+            event="emit",
+        )
+        return ok
 
 
 def _norm_lines(text):
