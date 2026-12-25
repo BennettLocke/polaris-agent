@@ -69,6 +69,16 @@ static class WindowRestorePlan {
         int y=workArea.Top+Math.Max(0,(workArea.Height-h)/2);
         return new Rectangle(x,y,w,h);
     }
+    public static long NextRestoreDelayMs(int consecutiveFlapsOrFailures){
+        if(consecutiveFlapsOrFailures<=0)return 2500;
+        long[] ladder={3000,6000,12000,30000};
+        return ladder[Math.Min(consecutiveFlapsOrFailures-1,ladder.Length-1)];
+    }
+    // Never send VK_ESCAPE to WeWorkWindow (WeCom 5.0 hides the main window to system tray on ESC).
+    // Only emit Win32 WM_CANCELMODE (0x001F) when an actual menu/popup mode is detected.
+    public static string MenuDismissAction(bool hasOpenMenu){
+        return hasOpenMenu?"WM_CANCELMODE":"none";
+    }
     public static bool Test(){
         var screen=new Rectangle(0,0,1920,1040);
         if(NeedsSizeOrMove(new Rectangle(100,80,1200,800),screen))return false;
@@ -114,6 +124,10 @@ static class WindowRestorePlan {
             new[]{0,740,100},
             out outcome);
         if(idx!=1||outcome!="hidden")return false;
+        // Anti-flap backoff and safe WM_CANCELMODE-only menu dismissal (never VK_ESCAPE).
+        if(MenuDismissAction(false)!="none"||MenuDismissAction(true)!="WM_CANCELMODE")return false;
+        if(NextRestoreDelayMs(0)!=2500||NextRestoreDelayMs(1)!=3000||NextRestoreDelayMs(2)!=6000||
+           NextRestoreDelayMs(3)!=12000||NextRestoreDelayMs(4)!=30000||NextRestoreDelayMs(10)!=30000)return false;
         return true;
     }
 }
@@ -151,14 +165,16 @@ static class EditorHealPolicy {
 
 sealed partial class Observer {
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h,int cmd);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h,IntPtr after,int x,int y,int cx,int cy,uint flags);
     [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
     [DllImport("user32.dll")] static extern bool AttachThreadInput(uint idAttach,uint idAttachTo,bool attach);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h,out Rect rect);
+    [DllImport("user32.dll")] static extern IntPtr FindWindowEx(IntPtr parent,IntPtr childAfter,string cls,string title);
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
 
-    long retryActivation,retryTrayLaunch;
-    int restoreFailures,composerRescueTries;
+    long retryActivation,retryTrayLaunch,lastRestoreOkAt;
+    int restoreFailures,restoreFlaps,composerRescueTries;
 
     static Stroke[] ClearAttemptKeys(uint time,bool includeDelete){
         if(!includeDelete){
@@ -172,9 +188,6 @@ sealed partial class Observer {
             new Stroke(8,false,time),new Stroke(8,true,time),
             new Stroke(46,false,time),new Stroke(46,true,time)
         };
-    }
-    static Stroke[] EscapeKeys(uint time){
-        return new[]{new Stroke(27,false,time),new Stroke(27,true,time)};
     }
     static bool PhysicalInputPressed(){
         return new[]{1,2,4,16,17,18,91,92}.Any(k=>GetAsyncKeyState(k)<0);
@@ -200,14 +213,40 @@ sealed partial class Observer {
         uint after=Lab.Tick();
         return guard.RecordSyntheticInput(before,when,after,position,Cursor.Position,Now,kind,allowDuringForegroundHold);
     }
-    async Task<bool> DismissOverlayWithEsc(bool allowDuringForegroundHold=false){
-        if(!ForegroundIsWeCom()||PhysicalInputPressed()||!guard.HumanIdle(2000,Now))return false;
-        bool ok=await SendSyntheticChordAsync(EscapeKeys,"esc",allowDuringForegroundHold);
-        if(ok){
-            Lab.Log("restore24",new{at=Lab.Now,action="dismiss-esc"});
-            await Task.Delay(80);
+    IntPtr FindWeComPopupMenu(){
+        if(bound==null)return IntPtr.Zero;
+        IntPtr cur=IntPtr.Zero;
+        while((cur=FindWindowEx(IntPtr.Zero,cur,"#32768",null))!=IntPtr.Zero){
+            uint pid;
+            if(IsWindowVisible(cur)&&GetWindowThreadProcessId(cur,out pid)!=0&&pid==(uint)bound.Pid)
+                return cur;
         }
-        return ok;
+        return IntPtr.Zero;
+    }
+    // Cancel an open Win32 popup/context menu safely via WM_CANCELMODE (0x001F).
+    // NEVER send VK_ESCAPE to WeWorkWindow — WeCom 5.0 treats ESC on the main window as "hide to tray".
+    bool DismissOpenMenuSafe(){
+        if(bound==null||!WeWindow.Unlocked()||!ForegroundIsWeCom())return false;
+        IntPtr menuOwner;
+        bool open=HasOpenMenu(out menuOwner);
+        IntPtr popupMenu=FindWeComPopupMenu();
+        if(WindowRestorePlan.MenuDismissAction(open||popupMenu!=IntPtr.Zero)!="WM_CANCELMODE")return false;
+        IntPtr ignored;
+        if(popupMenu!=IntPtr.Zero){
+            SendMessageTimeout(popupMenu,0x001F,IntPtr.Zero,IntPtr.Zero,0x22,250,out ignored);
+        }
+        if(menuOwner!=IntPtr.Zero&&menuOwner!=popupMenu){
+            SendMessageTimeout(menuOwner,0x001F,IntPtr.Zero,IntPtr.Zero,0x22,250,out ignored);
+        }
+        if(bound.Handle!=menuOwner&&bound.Handle!=popupMenu){
+            SendMessageTimeout(bound.Handle,0x001F,IntPtr.Zero,IntPtr.Zero,0x22,250,out ignored);
+        }
+        Lab.Log("restore24",new{at=Lab.Now,action="cancel-mode",hasPopup=popupMenu!=IntPtr.Zero,hasGuiMenu=open});
+        return true;
+    }
+    void NoteForegroundStable(){
+        restoreFailures=0;
+        restoreFlaps=0;
     }
     bool ActivateWindowSafe(IntPtr hwnd){
         if(GetForegroundWindow()==hwnd)return true;
@@ -273,7 +312,12 @@ sealed partial class Observer {
             return false;
         }
         if(Now<retryActivation)return false;
-        retryActivation=Now+2500;
+        if(lastRestoreOkAt>0&&Now-lastRestoreOkAt<10000){
+            restoreFlaps++;
+        }else if(lastRestoreOkAt>0&&Now-lastRestoreOkAt>=10000){
+            restoreFlaps=0;
+        }
+        retryActivation=Now+WindowRestorePlan.NextRestoreDelayMs(Math.Max(restoreFailures,restoreFlaps));
         Safe();
         string tier;
         var w=PickWeComWindowTiered(out tier);
@@ -292,6 +336,7 @@ sealed partial class Observer {
         }
         if(w==null){
             restoreFailures++;
+            retryActivation=Now+WindowRestorePlan.NextRestoreDelayMs(restoreFailures);
             if(restoreFailures>=2){
                 await ReportFault(1);
                 restoreFailures=0;
@@ -331,20 +376,24 @@ sealed partial class Observer {
         }
         bool ok=ActivateWindowSafe(w.Handle);
         await Task.Delay(180);
-        if(ok||GetForegroundWindow()==w.Handle){
+        if((ok||GetForegroundWindow()==w.Handle)&&IsWindowVisible(w.Handle)&&!IsIconic(w.Handle)){
             var wins=WeWindow.All();
             bound=wins.Count==1&&wins[0].Dpi==96?wins[0]:null;
-            if(bound!=null&&Front()){
-                await DismissOverlayWithEsc(true);
-                guard.ReleaseForegroundHold(Now,2000);
-                restoreFailures=0;
-                Lab.Log("restore24",new{at=Lab.Now,tier,wasHidden,wasMini,ok=true});
-                Update("standby","已自动恢复企微窗口，准备核对","restoring");
-                return true;
+            if(bound!=null&&IsWindowVisible(bound.Handle)&&!IsIconic(bound.Handle)&&Front()){
+                if(DismissOpenMenuSafe())await Task.Delay(60);
+                if(IsWindowVisible(bound.Handle)&&!IsIconic(bound.Handle)&&Front()){
+                    guard.ReleaseForegroundHold(Now,2000);
+                    restoreFailures=0;
+                    lastRestoreOkAt=Now;
+                    Lab.Log("restore24",new{at=Lab.Now,tier,wasHidden,wasMini,ok=true});
+                    Update("standby","已自动恢复企微窗口，准备核对","restoring");
+                    return true;
+                }
             }
         }
         restoreFailures++;
-        Lab.Log("restore24",new{at=Lab.Now,tier,wasHidden,wasMini,ok=false,restoreFailures});
+        retryActivation=Now+WindowRestorePlan.NextRestoreDelayMs(Math.Max(restoreFailures,restoreFlaps));
+        Lab.Log("restore24",new{at=Lab.Now,tier,wasHidden,wasMini,ok=false,restoreFailures,restoreFlaps});
         if(restoreFailures>=2){
             await ReportFault(1);
             restoreFailures=0;
@@ -369,7 +418,7 @@ sealed partial class Observer {
         if(!Front()||PhysicalInputPressed()||!guard.HumanIdle(2000,Now))return;
         composerRescueTries++;
         Lab.Log("restore24",new{at=Lab.Now,action="rescue-composer",tryNo=composerRescueTries,state=gate.state});
-        await DismissOverlayWithEsc(false);
+        if(DismissOpenMenuSafe())await Task.Delay(60);
         // Step 1: Click the WeCom left-rail "消息" (Messages) entry (safe left rail, never near close/exit/send).
         if(bound.W>=400&&bound.H>=320){
             ClickClientSafe(new Point(30,118));
