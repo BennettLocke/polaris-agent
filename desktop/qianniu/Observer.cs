@@ -74,7 +74,8 @@ internal static partial class Probe {
                    r.bottom-r.top<=500*win.scale) {
                     win.body=ReadRegion(b,new Rectangle(Point.Empty,b.Size));
                     risk=PopupRisk(win);
-                } else risk=Scan(b,win.scale,win==target && mode!="--guard-hide",ReadRegion,rows);
+                } else risk=Scan(b,win.scale,win==target && mode!="--guard-hide",ReadRegion,rows,
+                    (bmp,box)=>ReadRegion(bmp,box,true));
             })
                 !="non_black") throw new InvalidOperationException("capture");
         }
