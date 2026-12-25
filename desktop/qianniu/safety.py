@@ -1,0 +1,145 @@
+"""Local planning only. No desktop or network access."""
+
+import hashlib
+import random
+import sqlite3
+import time
+from collections.abc import Callable
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+
+@dataclass(frozen=True)
+class Config:
+    enabled: bool = False
+    dry_run: bool = True
+    allow_buyers: tuple[str, ...] = ()
+    cooldown_seconds: int = 7200
+    replies: tuple[str, ...] = (
+        "您好，收到您的消息了，请稍等。",
+        "您好，您可以先说一下具体需求。",
+        "您好，很高兴为您服务，请问需要什么帮助？",
+    )
+
+    def __post_init__(self):
+        if type(self.enabled) is not bool or type(self.dry_run) is not bool:
+            raise ValueError("expected boolean switches")
+        if type(self.cooldown_seconds) is not int or self.cooldown_seconds <= 0:
+            raise ValueError("invalid cooldown")
+        for items in (self.allow_buyers, self.replies):
+            if not isinstance(items, (list, tuple)) or any(
+                not isinstance(s, str) or not s.strip() for s in items
+            ):
+                raise ValueError("expected nonempty strings")
+        if not 3 <= len(self.replies) <= 5 or len(set(self.replies)) != len(self.replies):
+            raise ValueError("expected 3-5 distinct replies")
+        object.__setattr__(self, "allow_buyers", tuple(self.allow_buyers))
+        object.__setattr__(self, "replies", tuple(self.replies))
+
+
+class Ledger:
+    def __init__(self, path: Path, clock: Callable[[], float] = time.time):
+        self.path = path
+        self.clock = clock
+
+    def reserve(self, buyer: str, seconds: int) -> bool:
+        # A failed attempt consumes its slot. Never retry an ambiguous delivery.
+        with closing(sqlite3.connect(self.path, timeout=1)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS slots (id TEXT PRIMARY KEY, expiry REAL)")
+            now = self.clock()
+            db.execute("DELETE FROM slots WHERE expiry <= ?", (now,))
+            key = hashlib.sha256(buyer.encode()).hexdigest()
+            return (
+                db.execute(
+                    "INSERT OR IGNORE INTO slots VALUES (?, ?)", (key, now + seconds)
+                ).rowcount
+                == 1
+            )
+
+
+@dataclass(frozen=True)
+class Plan:
+    buyer: str
+    reply: str
+    ready_at: float
+    dry_run: bool
+
+
+Event = Literal["ok", "error", "slider", "security_popup", "offline"]
+
+
+class FirstReply:
+    """Single event loop. Report safety events even while waiting for ready_at."""
+
+    def __init__(
+        self,
+        config: Config,
+        ledger: Ledger,
+        alert: Callable[[dict], None] | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ):
+        self.config = config
+        self.ledger = ledger
+        self.alert = alert
+        self.clock = clock
+        self.halted = False
+        self.failures = self.index = 0
+
+    def observe(self, event: Event):
+        if self.halted:
+            return
+        if event == "ok":
+            self.failures = 0
+            return
+        if event == "error":
+            self.failures += 1
+            if self.failures < 3:
+                return
+        self.halted = True
+        if self.alert:
+            self.alert(
+                {
+                    "source": "qianniu",
+                    "event": "first_reply_halted",
+                    "reason": event
+                    if event in ("slider", "security_popup", "offline")
+                    else "errors",
+                    "consecutive_failures": self.failures,
+                    "halted": True,
+                }
+            )
+
+    def allowed(self, buyer: str) -> bool:
+        c = self.config
+        return (
+            c.enabled
+            and not self.halted
+            and bool(buyer.strip())
+            and (not c.allow_buyers or buyer in c.allow_buyers)
+        )
+
+    def plan(self, buyer: str) -> Plan | None:
+        if not self.allowed(buyer):
+            return None
+        pool = self.config.replies
+        reply = pool[self.index % len(pool)]
+        self.index += 1
+        return Plan(buyer, reply, self.clock() + random.uniform(3, 8), self.config.dry_run)
+
+    def reserve(self, plan: Plan, current_buyer: str) -> bool:
+        if (
+            plan.dry_run
+            or self.config.dry_run
+            or not self.allowed(current_buyer)
+            or plan.buyer != current_buyer
+            or self.clock() < plan.ready_at
+        ):
+            return False
+        try:
+            return self.ledger.reserve(current_buyer, self.config.cooldown_seconds)
+        except sqlite3.Error:
+            self.observe("error")
+            return False
