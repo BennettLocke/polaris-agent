@@ -321,6 +321,10 @@ def test_removed_false_positive_draft_veto_and_imm_composing():
     assert "ImmGetContext" not in editor_cs and "Composing(" not in editor_cs
     assert "15000" not in guard_cs and ":5000;" in guard_cs
     assert "RecordSyntheticInput(" in guard_cs
+    # NEVER send VK_ESCAPE to WeWorkWindow (WeCom 5.0 hides main window to tray on ESC).
+    assert "DismissOverlayWithEsc" not in editor_cs and "DismissOverlayWithEsc" not in auto_cs
+    assert "EscapeKeys" not in editor_cs and "new Stroke(27" not in editor_cs and "dismiss-esc" not in editor_cs
+    assert "0x001F" in editor_cs and "DismissOpenMenuSafe" in editor_cs and "DismissOpenMenuSafe" in auto_cs
 
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows C# compiler required")
@@ -351,13 +355,25 @@ class TestDriver {
         Check(g.Sample(11, p, false, true, 9000), "released-at-5000ms");
         Check(!g.HumanIdle(2000, 5999), "human-idle-false-under-2s");
         Check(g.HumanIdle(2000, 6000), "human-idle-true-at-2s");
-        // Verify Ctrl+A / BackSpace / Delete / Ctrl+V / Esc never self-lock.
+        // Verify Ctrl+A / BackSpace / Delete / Ctrl+V never self-lock (and no ESC is sent during restore).
         Check(g.RecordSyntheticInput(11, 9100, 9100, p, p, 9100, "ctrl-a"), "syn-ctrl-a");
         Check(g.RecordSyntheticInput(9100, 9120, 9120, p, p, 9120, "backspace"), "syn-bs");
         Check(g.RecordSyntheticInput(9120, 9140, 9140, p, p, 9140, "delete"), "syn-del");
         Check(g.RecordSyntheticInput(9140, 9160, 9160, p, p, 9160, "paste"), "syn-paste");
-        Check(g.RecordSyntheticInput(9160, 9180, 9180, p, p, 9180, "esc"), "syn-esc");
-        Check(g.Sample(9180, p, false, true, 9185), "not-self-locked");
+        Check(g.Sample(9160, p, false, true, 9165), "not-self-locked");
+        // Verify restore -> foreground release does NOT re-lock InputGuard and menu dismiss only uses WM_CANCELMODE.
+        Check(!g.Sample(9160, p, false, false, 9200) && g.reason == "foreground", "fg-lost-sets-foreground-hold");
+        Check(WindowRestorePlan.MenuDismissAction(false) == "none", "no-menu-no-action");
+        Check(WindowRestorePlan.MenuDismissAction(true) == "WM_CANCELMODE", "open-menu-uses-cancelmode");
+        Check(g.ReleaseForegroundHold(9250, 2000), "release-fg-hold");
+        Check(g.Sample(9160, p, false, true, 9255), "fg-stable-immediately-after-restore");
+        // Verify anti-flap backoff ladder prevents 3s infinite flicker loop.
+        Check(WindowRestorePlan.NextRestoreDelayMs(0) == 2500, "delay-0");
+        Check(WindowRestorePlan.NextRestoreDelayMs(1) == 3000, "delay-1");
+        Check(WindowRestorePlan.NextRestoreDelayMs(2) == 6000, "delay-2");
+        Check(WindowRestorePlan.NextRestoreDelayMs(3) == 12000, "delay-3");
+        Check(WindowRestorePlan.NextRestoreDelayMs(4) == 30000, "delay-4");
+        Check(WindowRestorePlan.NextRestoreDelayMs(8) == 30000, "delay-capped-30s");
         // Verify 3-tier WeWorkWindow selection:
         // (1) 1 normal visible main window + N hidden / 0x0 / tiny WeWorkWindow helpers -> picks main, NOT multiple.
         string outcome;

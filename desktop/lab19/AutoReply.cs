@@ -144,7 +144,7 @@ sealed partial class Observer {
         try{
 #if LAB22
             if(!Front())await RecoverForegroundDedicated();
-            if(HasOpenMenu())await DismissOverlayWithEsc(false);
+            if(HasOpenMenu()){DismissOpenMenuSafe();await Task.Delay(60);}
             // Retry only the preflight, never a message or a send click.
             if(v.reply.Contains("\n")&&!NoticeInputReady()){
                 Update("guarded","剪贴板被占用，等待释放后自动继续。任务尚未领取。","clip-busy");

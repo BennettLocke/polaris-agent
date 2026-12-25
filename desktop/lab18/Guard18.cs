@@ -49,12 +49,11 @@ sealed class InputGuard {
         if(!s.RecordSyntheticInput(3540,3580,3580,p,p,3680,"paste"))return false;
         if(!s.Sample(3580,p,false,true,3681))return false;
         if(s.Sample(3682,p,false,true,3682))return false;
-        // Foreground-only hold may accept Esc once human has been idle >= 2s.
+        // Foreground-only hold releases cleanly without synthetic ESC once human has been idle >= 2s.
         if(!s.Sample(3682,p,false,true,8682))return false;
         if(s.Sample(3682,p,false,false,8700)||s.reason!="foreground")return false;
-        if(!s.RecordSyntheticInput(3682,8750,8750,p,p,8750,"esc",true))return false;
         if(!s.ReleaseForegroundHold(8760,2000))return false;
-        return s.Sample(8750,p,false,true,8760)&&s.syntheticInputs==5;
+        return s.Sample(3682,p,false,true,8760)&&s.syntheticInputs==4;
     }
     public bool Sample(uint current,Point position,bool buttons,bool foreground,long now){
         bool humanInput=!first&&(current!=tick||position!=cursor||buttons);

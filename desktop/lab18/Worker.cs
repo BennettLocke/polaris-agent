@@ -419,6 +419,9 @@ sealed partial class Observer : StationDesktop {
                     var v=await Observe();
                     if(v==null){await Task.Delay(phase=="confirm"?350:1200);continue;}
                     retries=0;
+#if LAB22
+                    NoteForegroundStable();
+#endif
 #if LAB19
 #if UNIFIED
                     if(!String.IsNullOrEmpty(v.ticket)&&Quiet()){
