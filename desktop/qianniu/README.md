@@ -37,19 +37,20 @@ Get-Content .\observation.jsonl -Encoding UTF8 -Tail 20 -Wait
 
 ## 弹窗卫士
 
-沿用 observe.cmd 和 observation.jsonl。每轮重读配置，关闭两个开关后退出。
+沿用 observe.cmd 和 observation.jsonl。每轮重读配置，关闭两个开关后退出。`popup_guard_dry_run` 独立控制弹窗卫士是否真实隐藏（默认 `true`，缺省时向后兼容跟随 `dry_run`）；阶段一仍严格禁止 `enabled=true` 且 `dry_run=false`。
 
-| enabled | popup_guard_enabled | dry_run | 行为 |
-| --- | --- | --- | --- |
-| false | false | true | 默认关闭，不采集 |
-| true | false | true | 仅首响观察 |
-| true 或 false | true | true | 记录 would_clean，可同时观察首响 |
-| false | true | false | 仅隐藏命中窗口，禁止首响 |
-| 其他 | | | 拒绝配置 |
+| enabled | dry_run | popup_guard_enabled | popup_guard_dry_run | 行为 |
+| --- | --- | --- | --- | --- |
+| false | true | false | true | 默认关闭，不采集 |
+| true | true | false | true | 仅首响干跑观察 |
+| true 或 false | true | true | true | 弹窗卫士干跑记录 would_clean，可同时观察首响 |
+| false | true 或 false | true | false | 仅隐藏命中弹窗，禁止首响 |
+| true | true | true | false | 弹窗卫士真实隐藏命中干扰弹窗，首响仍严格干跑（仅记录 would_reply，绝不发消息） |
+| 其他（含 enabled=true 且 dry_run=false） | | | | 拒绝配置 |
 
-仅检查 AliWorkbench 和 AliRender 的可见、未最小化顶层窗。按窗口 DPI 换算逻辑尺寸。主屏右上角要求匹配 Qt5152QWindowToolSaveBits 及扁长尺寸，居中通知和右下小气泡还要求标题或 OCR 命中对应关键词。接待类、工作台、其他主窗和尺寸超限窗口受保护。安全风险优先阻止整帧动作并沿用 halted 告警。真实模式再次检查内容、归属和窗口属性，使用 SetWindowPos 隐藏且不激活，不关闭进程。OCR 可能误识别，窗口也可能重新出现，先在授权环境核对干跑结果。
+仅检查 AliWorkbench 和 AliRender 的可见、未最小化顶层窗。按窗口 DPI 换算逻辑尺寸。右半屏上部浮条要求匹配 Qt5152QWindowToolSaveBits 及扁长尺寸（`left >= width*0.4`、`top <= 180*scale`、`240 <= x <= 500`、`60 <= y <= 180`、`2 <= x/y <= 6`）；居中通知允许 `Qt5152QWindowIcon` 或 `Qt5152QWindowToolSaveBits`，需满足居中、尺寸 `260..720 × 150..500`、非主窗且标题或 OCR 命中 `消息通知 / 新订单 / 待付款`；右下超时气泡匹配 `Qt5152QWindowToolSaveBits`（高度 `>= 80*scale` 正常执行正文 OCR）并命中 `个账号 / 个联系人 / 超时 / 新消息`。接待主窗（`Reception`）、工作台主窗、大尺寸主窗（`x >= 800 || y > 500`）、企微 `WeWorkWindow`、北极星主窗及全部滑块/安全验证弹窗受硬保护永不隐藏。安全风险优先阻止整帧动作并沿用 halted 告警。真实模式（`--guard-hide`）在隐藏前二次核对内容无安全验证关键词及窗口归属，使用 SetWindowPos 隐藏且不激活，不关闭进程，并在有隐藏动作时同帧重算 `layout`/`anyOverlap` 并重新扫描接待窗 `rows`。OCR 可能误识别，窗口也可能重新出现，先在授权环境核对干跑结果。
 
-每个受检千牛窗口写一条 decision=popup_guard 记录，含 timestamp、dry_run、action、window_class、title_category、rect（主屏物理像素）、popup_type 和 reason。仅确认隐藏后写 cleaned，保护、复核失败或隐藏失败写 skipped_protected。运行 python -m pytest desktop/qianniu/test_popup_guard.py 检查配置及日志，合成窗口测试随 -BuildObserver 自动执行。
+每个受检千牛窗口写一条 decision=popup_guard 记录，含 timestamp、dry_run、popup_guard_dry_run、action、window_class、title_category、rect（主屏物理像素）、popup_type 和 reason。仅确认隐藏后写 cleaned，保护、复核失败或隐藏失败写 skipped_protected。运行 python -m pytest desktop/qianniu/test_popup_guard.py 检查配置及日志，合成窗口测试随 -BuildObserver 自动执行。
 
 ## 边界与校准
 

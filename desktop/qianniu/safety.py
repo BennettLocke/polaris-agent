@@ -57,9 +57,10 @@ class Config:
     )
 
     popup_guard_enabled: bool = False
+    popup_guard_dry_run: bool = True
 
     def __post_init__(self):
-        if type(self.popup_guard_enabled) is not bool:
+        if type(self.popup_guard_enabled) is not bool or type(self.popup_guard_dry_run) is not bool:
             raise ValueError("expected boolean popup guard switch")
         if type(self.enabled) is not bool or type(self.dry_run) is not bool:
             raise ValueError("expected boolean switches")
