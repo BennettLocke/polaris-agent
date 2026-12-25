@@ -34,6 +34,13 @@ def test_invalid_config(bad):
         Config(**bad)
 
 
+def test_exact_allowlist_for_normalized_ocr_buyer(tmp_path):
+    engine = FirstReply(Config(enabled=True, allow_buyers=["茶沁茗苑"]), Ledger(tmp_path / "db"))
+    assert engine.allowed("茶沁茗苑")
+    for buyer in ["茶沁茗", "茶沁茗苑1", "茶沁茗园", "茶 沁 茗 苑"]:
+        assert not engine.allowed(buyer)
+
+
 def test_allowlist_delay_rotation_and_final_checks(tmp_path):
     config = Config(enabled=True, dry_run=False, allow_buyers=["boss", "other"])
     engine = FirstReply(config, Ledger(tmp_path / "slots.db"), clock=lambda: 0)
