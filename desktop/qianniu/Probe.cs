@@ -195,8 +195,8 @@ internal static partial class Probe {
                 return ForegroundInput.Run(args[1],100,150,()=>System.Threading.Thread.Sleep(2000))?5:6;
             if (!SetProcessDpiAwarenessContext(new IntPtr(-4))) return 2;
 #if OBSERVER
-            if (args.Length==1 && args[0]=="--frame") {
-                Console.WriteLine(Json.Serialize(Frame()));
+            if (args.Length==1 && (args[0]=="--frame" || args[0]=="--guard-plan" || args[0]=="--guard-hide")) {
+                Console.WriteLine(Json.Serialize(Frame(args[0])));
                 return 0;
             }
 #endif

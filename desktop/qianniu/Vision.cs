@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
@@ -46,24 +48,103 @@ internal static partial class Probe {
         }
     }
 
+    static byte[] CopyBgra(Bitmap image, out int stride) {
+        var data=image.LockBits(new Rectangle(Point.Empty,image.Size),
+            ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+        stride=data.Stride;
+        var bytes=new byte[stride*image.Height];
+        try { Marshal.Copy(data.Scan0,bytes,0,bytes.Length); }
+        finally { image.UnlockBits(data); }
+        return bytes;
+    }
+
+    static string Recognize(OcrEngine engine, byte[] bytes, int width, int height) {
+        using(var software=SoftwareBitmap.CreateCopyFromBuffer(bytes.AsBuffer(),
+            BitmapPixelFormat.Bgra8,width,height,BitmapAlphaMode.Ignore)) {
+            var result=engine.RecognizeAsync(software).AsTask().GetAwaiter().GetResult();
+            return String.Join("\n",result.Lines.Select(l=>l.Text.Trim())).Trim();
+        }
+    }
+
     static string ReadRegion(Bitmap source, Rectangle region) {
+        return ReadRegion(source,region,false);
+    }
+
+    static string ReadRegion(Bitmap source, Rectangle region, bool nickname) {
         var engine=OcrEngine.TryCreateFromLanguage(new Windows.Globalization.Language("zh-Hans-CN"));
         if(engine==null) throw new InvalidOperationException("OCR language");
-        int zoom=(int)Math.Min(3,OcrEngine.MaxImageDimension/Math.Max(region.Width,region.Height));
-        if(zoom<1) throw new InvalidOperationException("ROI");
         // PrintWindow can leave alpha zero. Copy RGB before resizing.
-        using(var rgb=source.Clone(region,System.Drawing.Imaging.PixelFormat.Format24bppRgb))
-        using(var image=new Bitmap(rgb,region.Width*zoom,region.Height*zoom)) {
-            var data=image.LockBits(new Rectangle(Point.Empty,image.Size),
-                System.Drawing.Imaging.ImageLockMode.ReadOnly,
-                System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-            var bytes=new byte[data.Stride*image.Height];
-            try { Marshal.Copy(data.Scan0,bytes,0,bytes.Length); }
-            finally { image.UnlockBits(data); }
-            using(var software=SoftwareBitmap.CreateCopyFromBuffer(bytes.AsBuffer(),
-                BitmapPixelFormat.Bgra8,image.Width,image.Height,BitmapAlphaMode.Ignore)) {
-                var result=engine.RecognizeAsync(software).AsTask().GetAwaiter().GetResult();
-                return String.Join("\n",result.Lines.Select(l=>l.Text.Trim())).Trim();
+        using(var rgb=source.Clone(region,PixelFormat.Format24bppRgb)) {
+            if(!nickname) {
+                int zoom=(int)Math.Min(3,OcrEngine.MaxImageDimension/Math.Max(region.Width,region.Height));
+                if(zoom<1) throw new InvalidOperationException("ROI");
+                using(var image=new Bitmap(rgb,region.Width*zoom,region.Height*zoom)) {
+                    int stride;
+                    return Recognize(engine,CopyBgra(image,out stride),image.Width,image.Height);
+                }
+            }
+            int rw=rgb.Width,rh=rgb.Height,pad=20;
+            double scale=Math.Max(1.0,Math.Min(4.0,81.0/rh));
+            double limit=(double)(OcrEngine.MaxImageDimension-pad*2)/Math.Max(rw,rh);
+            scale=Math.Min(scale,limit);
+            if(scale<1.0) {
+                pad=0;
+                scale=Math.Min(3.0,(double)OcrEngine.MaxImageDimension/Math.Max(rw,rh));
+            }
+            if(scale<1.0) throw new InvalidOperationException("ROI");
+            int srcStride;
+            var srcBytes=CopyBgra(rgb,out srcStride);
+            int lo=255,hi=0;
+            var hist=new int[256];
+            for(int y=0;y<rh;y++) for(int x=0;x<rw;x++) {
+                int i=y*srcStride+x*4;
+                int v=(29*srcBytes[i]+150*srcBytes[i+1]+77*srcBytes[i+2])>>8;
+                if(v<lo) lo=v;
+                if(v>hi) hi=v;
+                hist[v]++;
+            }
+            int bg=hi,acc=0,tot=rw*rh;
+            for(int i=255;i>=0;i--) {
+                acc+=hist[i];
+                if(acc>=Math.Max(1,tot/10)) { bg=i; break; }
+            }
+            int range=bg-lo;
+            int sw=Math.Max(1,(int)Math.Round(rw*scale)),sh=Math.Max(1,(int)Math.Round(rh*scale));
+            int w=sw+pad*2,h=sh+pad*2;
+            using(var image=new Bitmap(w,h,PixelFormat.Format32bppArgb)) {
+                using(var g=Graphics.FromImage(image))
+                using(var attrs=new ImageAttributes()) {
+                    g.Clear(Color.FromArgb(bg,bg,bg));
+                    g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode=PixelOffsetMode.Half;
+                    attrs.SetWrapMode(WrapMode.TileFlipXY);
+                    g.DrawImage(rgb,new Rectangle(pad,pad,sw,sh),0,0,rw,rh,GraphicsUnit.Pixel,attrs);
+                }
+                int stride;
+                var bytes=CopyBgra(image,out stride);
+                var gray=new byte[w*h];
+                for(int y=0;y<h;y++) for(int x=0;x<w;x++) {
+                    int i=y*stride+x*4;
+                    int v=(29*bytes[i]+150*bytes[i+1]+77*bytes[i+2])>>8;
+                    if(range>=24) v=Math.Max(0,Math.Min(255,(v-lo)*255/range));
+                    gray[y*w+x]=(byte)v;
+                }
+                var sharp=(byte[])gray.Clone();
+                for(int y=1;y<h-1;y++) for(int x=1;x<w-1;x++) {
+                    int k=y*w+x;
+                    int blur=(gray[k-w-1]+2*gray[k-w]+gray[k-w+1]
+                        +2*gray[k-1]+4*gray[k]+2*gray[k+1]
+                        +gray[k+w-1]+2*gray[k+w]+gray[k+w+1])>>4;
+                    int v=(int)Math.Round(gray[k]+0.35*(gray[k]-blur));
+                    sharp[k]=(byte)Math.Max(0,Math.Min(255,v));
+                }
+                for(int y=0;y<h;y++) for(int x=0;x<w;x++) {
+                    int i=y*stride+x*4;
+                    byte v=sharp[y*w+x];
+                    bytes[i]=bytes[i+1]=bytes[i+2]=v;
+                    bytes[i+3]=255;
+                }
+                return Recognize(engine,bytes,w,h);
             }
         }
     }
@@ -89,17 +170,20 @@ internal static partial class Probe {
     }
 
     static string Scan(Bitmap image,double scale,bool reception,
-                       Func<Bitmap,Rectangle,string> read,List<object> rows) {
+                       Func<Bitmap,Rectangle,string> read,List<object> rows,
+                       Func<Bitmap,Rectangle,string> readBuyer=null) {
         int w=image.Width,h=image.Height;
         var risk=Risk(read(image,new Rectangle(w/5,h/6,3*w/5,2*h/3)));
         if(risk!=null || !reception) return risk;
         foreach(var p in Badges(image,scale)) {
             // Nickname beside the avatar, before the wait timer.
-            int start=p.X+(int)(10*scale);
+            int start=Math.Max(0,p.X+(int)(7*scale));
+            int top=Math.Max(0,p.Y-(int)(12*scale));
             int end=Math.Min((int)(245*scale),w);
-            if(end-start<40*scale || rows.Count>=16) throw new InvalidOperationException("ROI");
-            var box=new Rectangle(start,p.Y-(int)(9*scale),end-start,(int)(24*scale));
-            rows.Add(new {x=p.X,y=p.Y,buyer=BuyerName(read(image,box))});
+            int bottom=Math.Min(h,top+(int)(27*scale));
+            if(end-start<40*scale || bottom<=top || rows.Count>=16) throw new InvalidOperationException("ROI");
+            var box=Rectangle.FromLTRB(start,top,end,bottom);
+            rows.Add(new {x=p.X,y=p.Y,buyer=BuyerName((readBuyer ?? read)(image,box))});
         }
         return null;
     }

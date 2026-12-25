@@ -1,8 +1,10 @@
+import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from desktop.qianniu.observe import MUTEX, Observer
 from desktop.qianniu.safety import Config, FirstReply, Ledger
 
 
@@ -37,8 +39,25 @@ def test_invalid_config(bad):
 def test_exact_allowlist_for_normalized_ocr_buyer(tmp_path):
     engine = FirstReply(Config(enabled=True, allow_buyers=["茶沁茗苑"]), Ledger(tmp_path / "db"))
     assert engine.allowed("茶沁茗苑")
-    for buyer in ["茶沁茗", "茶沁茗苑1", "茶沁茗园", "茶 沁 茗 苑"]:
+    for buyer in ["尧心茗苑", "茶沁茗", "茶沁茗苑1", "茶沁茗园", "茶 沁 茗 苑"]:
         assert not engine.allowed(buyer)
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"enabled": True, "dry_run": True, "allow_buyers": ["茶沁茗苑"]}), encoding="utf-8")
+    events = []
+    observer = Observer(Ledger(tmp_path / "obs.db"), events.append)
+    frame = {
+        "layout": "separate",
+        "mutex": MUTEX,
+        "reason": None,
+        "matched": 1,
+        "rows": [
+            {"x": 111, "y": 284, "buyer": "尧心茗苑"},
+            {"x": 111, "y": 340, "buyer": "茶沁茗苑"},
+        ],
+    }
+    observer.tick(cfg, lambda: frame)
+    assert [e["decision"] for e in events] == ["not_allowed", "would_reply"]
 
 
 def test_allowlist_delay_rotation_and_final_checks(tmp_path):

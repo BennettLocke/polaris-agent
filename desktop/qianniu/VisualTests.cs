@@ -1,10 +1,43 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Text;
 using System.Linq;
 
 internal static partial class Probe {
+    static void VerifyBuyerOcr(string expected, float size, GraphicsUnit unit, TextRenderingHint hint, Color fg, Color bg) {
+        using(var b=new Bitmap(380,360))
+        using(var font=new Font("Microsoft YaHei",size,unit))
+        using(var brush=new SolidBrush(fg)) {
+            b.SetResolution(96,96);
+            using(var g=Graphics.FromImage(b)) {
+                g.Clear(bg);
+                g.TextRenderingHint=hint;
+                g.FillEllipse(Brushes.Red,105,278,12,12);
+                g.DrawString(expected,font,brush,120,274);
+                g.DrawString("30秒",font,Brushes.Gray,250,274);
+            }
+            var rows=new List<object>();
+            Verify(Scan(b,1.0,true,ReadRegion,rows,(bmp,box)=>ReadRegion(bmp,box,true))==null);
+            var row=rows.Single();
+            string actual=(string)row.GetType().GetProperty("buyer").GetValue(row,null);
+            if(actual!=expected || actual=="尧心茗苑")
+                throw new InvalidOperationException("buyer ocr mismatch: "+actual);
+        }
+    }
+
     static void OcrSmoke() {
+        // 96 DPI Qianniu chat-list nickname regression: 9pt (12px) & 14px on white and light gray.
+        VerifyBuyerOcr("茶沁茗苑",9f,GraphicsUnit.Point,TextRenderingHint.AntiAlias,Color.Black,Color.White);
+        VerifyBuyerOcr("茶沁茗苑",12f,GraphicsUnit.Pixel,TextRenderingHint.AntiAlias,
+            Color.FromArgb(51,51,51),Color.FromArgb(245,245,245));
+        VerifyBuyerOcr("茶沁茗苑",14f,GraphicsUnit.Pixel,TextRenderingHint.ClearTypeGridFit,
+            Color.FromArgb(51,51,51),Color.FromArgb(245,245,245));
+        using(var blank=new Bitmap(380,360)) {
+            blank.SetResolution(96,96);
+            using(var g=Graphics.FromImage(blank)) g.Clear(Color.FromArgb(245,245,245));
+            Verify(BuyerName(ReadRegion(blank,new Rectangle(118,272,127,27),true))=="");
+        }
         using(var b=new Bitmap(450,110))
         using(var font=new Font("Microsoft YaHei",30)) {
             using(var g=Graphics.FromImage(b)) {
@@ -19,6 +52,7 @@ internal static partial class Probe {
         if(!ok) throw new InvalidOperationException("vision test");
     }
     static void VisualTests() {
+        PopupTests();
         var win=new Window {cls="Qt5152QWindowIcon",title="",scale=1,
             rect=new Rect {left=0,top=750,right=1310,bottom=1427}};
         Verify(win.Reception(2560,1440));
@@ -56,11 +90,24 @@ internal static partial class Probe {
             var rows=new List<object>();
             Verify(Scan(b,n,true,(bmp,roi)=>"请拖动滑块",rows)=="slider" && rows.Count==0);
             Verify(Scan(b,n,true,(bmp,roi)=>{
-                if(roi.Height!=24*n) return "";
-                Verify(roi.Right==(int)(245*n) && roi.Top==point.Y-(int)(9*n));
+                if(roi.Height!=(int)(27*n)) return "";
+                Verify(roi.Right==(int)(245*n) && roi.Top==point.Y-(int)(12*n)
+                    && roi.Left==point.X+(int)(7*n));
                 return "茶 沁 茗 苑\n您好请问在吗";
             },rows)==null);
             Verify(rows.Single().Equals(new {x=point.X,y=point.Y,buyer="茶沁茗苑"}));
+        }
+        // Verify ROI boundary clamping when the window is narrower than 245*scale.
+        using(var edge=new Bitmap(240,260)) {
+            using(var g=Graphics.FromImage(edge)) {
+                g.Clear(Color.White);
+                g.FillEllipse(Brushes.Red,105,222,12,12);
+            }
+            var edgeRows=new List<object>();
+            Verify(Scan(edge,1.0,true,(bmp,roi)=>roi.Y==43?"":
+                (roi.Left>=0 && roi.Top>=0 && roi.Right==edge.Width && roi.Bottom<=edge.Height?"茶沁茗苑":""),
+                edgeRows)==null);
+            Verify(edgeRows.Single().Equals(new {x=111,y=228,buyer="茶沁茗苑"}));
         }
         bool called=false;
         Verify(ForegroundInput.Dispatch(true,()=>called=true)==@"Local\PolarisB_ForegroundInputLock"

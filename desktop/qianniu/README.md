@@ -1,4 +1,4 @@
-# 千牛首响阶段一 · 只读观察
+# 千牛首响只读观察与可选弹窗卫士
 
 独立运行，不接入常驻企微进程。没有点击、键盘、剪贴板、发送或联网实现。启用观察也不会发消息。仅在获得工位测试许可后使用，不把本地配置、日志、账本或探针报告提交到仓库。
 
@@ -33,7 +33,23 @@ Get-Content .\observation.jsonl -Encoding UTF8 -Tail 20 -Wait
 ~~~
 
 5. 由授权人员在小号产生未读后核对 would_reply、reply、delay_seconds、buyer_hash、x/y 和 lock_acquired=false。同一昵称两小时内应为 cooldown，重启后仍有效。未命中为 not_allowed，空识别为 ocr_empty，无候选为 no_unread。window_unconfirmed 表示接待窗不唯一、未还原、与企微重叠或分屏无法确认。layout 仅针对接待窗，wecom_overlap 同时提示其他千牛窗口与企微的交叠。所有坐标均相对接待窗左上角。
-6. 遇到滑块、安全验证、登录失效或连续三次运行错误，查看 halted 和 feishu 字段。告警只落盘，未推送。人工检查后才能重启。程序退出码 2 表示熔断，1 表示单次错误。单帧子进程超时 12 秒，配置拒绝 dry_run=false、未知字段或错误类型。
+6. 遇到滑块、安全验证、登录失效或连续三次运行错误，查看 halted 和 feishu 字段。告警只落盘，未推送。人工检查后才能重启。程序退出码 2 表示熔断，1 表示单次错误。单帧子进程超时 12 秒，首响观察拒绝 dry_run=false、未知字段或错误类型。
+
+## 弹窗卫士
+
+沿用 observe.cmd 和 observation.jsonl。每轮重读配置，关闭两个开关后退出。
+
+| enabled | popup_guard_enabled | dry_run | 行为 |
+| --- | --- | --- | --- |
+| false | false | true | 默认关闭，不采集 |
+| true | false | true | 仅首响观察 |
+| true 或 false | true | true | 记录 would_clean，可同时观察首响 |
+| false | true | false | 仅隐藏命中窗口，禁止首响 |
+| 其他 | | | 拒绝配置 |
+
+仅检查 AliWorkbench 和 AliRender 的可见、未最小化顶层窗。按窗口 DPI 换算逻辑尺寸。主屏右上角要求匹配 Qt5152QWindowToolSaveBits 及扁长尺寸，居中通知和右下小气泡还要求标题或 OCR 命中对应关键词。接待类、工作台、其他主窗和尺寸超限窗口受保护。安全风险优先阻止整帧动作并沿用 halted 告警。真实模式再次检查内容、归属和窗口属性，使用 SetWindowPos 隐藏且不激活，不关闭进程。OCR 可能误识别，窗口也可能重新出现，先在授权环境核对干跑结果。
+
+每个受检千牛窗口写一条 decision=popup_guard 记录，含 timestamp、dry_run、action、window_class、title_category、rect（主屏物理像素）、popup_type 和 reason。仅确认隐藏后写 cleaned，保护、复核失败或隐藏失败写 skipped_protected。运行 python -m pytest desktop/qianniu/test_popup_guard.py 检查配置及日志，合成窗口测试随 -BuildObserver 自动执行。
 
 ## 边界与校准
 
