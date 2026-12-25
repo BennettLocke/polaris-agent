@@ -24,20 +24,27 @@ def load_config(path: Path) -> Config:
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(data, dict) or data.keys() - {
         "enabled",
+        "popup_guard_enabled",
         "dry_run",
         "allow_buyers",
         "replies",
     }:
         raise ValueError("invalid configuration")
     config = Config(**data)
-    if not config.dry_run:
+    if not config.dry_run and (config.enabled or not config.popup_guard_enabled):
         raise ValueError("stage one requires dry_run=true")
     return config
 
 
-def capture(exe: Path) -> dict:
+def frame_mode(config: Config) -> str:
+    if not config.popup_guard_enabled:
+        return "--frame"
+    return "--guard-plan" if config.dry_run else "--guard-hide"
+
+
+def capture(exe: Path, config: Config) -> dict:
     result = subprocess.run(
-        [str(exe.resolve()), "--frame"], capture_output=True, timeout=12, check=True
+        [str(exe.resolve()), frame_mode(config)], capture_output=True, timeout=12, check=True
     )
     return json.loads(result.stdout.decode("utf-8-sig"))
 
@@ -54,7 +61,7 @@ class Observer:
             dict(
                 timestamp=datetime.now(UTC).isoformat(),
                 decision=decision,
-                dry_run=True,
+                dry_run=self.engine.config.dry_run,
                 layout=self.layout,
                 wecom_overlap=self.any_overlap,
                 **fields,
@@ -82,12 +89,15 @@ class Observer:
             if config.replies != engine.config.replies:
                 engine.generator = ReplyPool(config.replies)
             engine.config = config
-            if not config.enabled:
+            if not (config.enabled or config.popup_guard_enabled):
                 self.log("disabled")
                 return
             frame = grab()
             self.layout = frame["layout"]
             self.any_overlap = self.layout == "overlap" or frame.get("anyOverlap", False)
+            if config.popup_guard_enabled:
+                for event in frame["popups"]:
+                    self.log("popup_guard", **event)
             if frame["reason"]:
                 reason = frame["reason"]
                 if reason not in ("slider", "security_popup", "offline"):
@@ -96,6 +106,9 @@ class Observer:
                 return
             if frame["mutex"] != MUTEX:
                 raise ValueError("unexpected mutex")
+            if not config.enabled:
+                engine.observe("ok")
+                return
             if frame["matched"] != 1 or self.layout != "separate":
                 self.log("window_unconfirmed", matched=frame["matched"])
             elif not frame["rows"]:
@@ -152,10 +165,11 @@ def main():
 
         observer = Observer(Ledger(folder / "dry_run.sqlite"), emit)
         while True:
-            observer.tick(args.config, lambda: capture(args.exe))
+            observer.tick(args.config, lambda: capture(args.exe, observer.engine.config))
             if observer.engine.halted:
                 return 2
-            if args.once or not observer.engine.config.enabled:
+            config = observer.engine.config
+            if args.once or not (config.enabled or config.popup_guard_enabled):
                 return int(bool(observer.engine.failures))
             time.sleep(5)
 

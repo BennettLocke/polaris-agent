@@ -1,5 +1,6 @@
 {
   "enabled": false,
+  "popup_guard_enabled": false,
   "dry_run": true,
   "allow_buyers": [],
   "replies": [

@@ -56,7 +56,11 @@ class Config:
         "您好，很高兴为您服务，请问需要什么帮助？",
     )
 
+    popup_guard_enabled: bool = False
+
     def __post_init__(self):
+        if type(self.popup_guard_enabled) is not bool:
+            raise ValueError("expected boolean popup guard switch")
         if type(self.enabled) is not bool or type(self.dry_run) is not bool:
             raise ValueError("expected boolean switches")
         if type(self.cooldown_seconds) is not int or self.cooldown_seconds <= 0:

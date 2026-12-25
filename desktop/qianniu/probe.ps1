@@ -9,7 +9,7 @@ try {
     if ($Observe -or $SelfTest -or $BuildObserver) {
         $refs += @('/define:OBSERVER','/r:System.Runtime.dll','/r:System.Runtime.WindowsRuntime.dll',
             '/r:System.Runtime.InteropServices.WindowsRuntime.dll',"$PSScriptRoot\Vision.cs",
-            "$PSScriptRoot\Observer.cs","$PSScriptRoot\VisualTests.cs")
+            "$PSScriptRoot\Observer.cs","$PSScriptRoot\PopupGuard.cs","$PSScriptRoot\PopupTests.cs","$PSScriptRoot\VisualTests.cs")
         $meta = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\UnionMetadata\10.*\Windows.winmd" |
             Sort-Object FullName -Descending | Select-Object -First 1
         if (!$meta) { throw 'Windows SDK required to build observer' }

@@ -19,6 +19,7 @@ internal static partial class Probe {
         if(!ok) throw new InvalidOperationException("vision test");
     }
     static void VisualTests() {
+        PopupTests();
         var win=new Window {cls="Qt5152QWindowIcon",title="",scale=1,
             rect=new Rect {left=0,top=750,right=1310,bottom=1427}};
         Verify(win.Reception(2560,1440));
