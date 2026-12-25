@@ -9,7 +9,9 @@ from desktop.qianniu.safety import Config, FirstReply, Ledger
 def test_default_and_observe_only(tmp_path):
     path = tmp_path / "slots.db"
     assert FirstReply(Config(), Ledger(path)).plan("test") is None
-    observer = FirstReply(Config(enabled=True), Ledger(path), clock=lambda: 0)
+    observer = FirstReply(
+        Config(enabled=True, allow_buyers=["test"]), Ledger(path), clock=lambda: 0
+    )
     plan = observer.plan("test")
     observer.clock = lambda: 10
     assert plan.dry_run and not observer.reserve(plan, "test")
@@ -68,7 +70,9 @@ def test_concurrent_persistence_expiry_and_cleanup(tmp_path):
 @pytest.mark.parametrize("event", ["slider", "security_popup", "offline", "error"])
 def test_halt_latches_and_invalidates_pending_plan(tmp_path, event):
     alerts = []
-    engine = FirstReply(Config(True, False), Ledger(tmp_path / "db"), alerts.append, lambda: 0)
+    engine = FirstReply(
+        Config(True, False, ["boss"]), Ledger(tmp_path / "db"), alerts.append, lambda: 0
+    )
     plan = engine.plan("boss")
     engine.clock = lambda: 10
     if event == "error":
@@ -93,7 +97,7 @@ def test_halt_latches_and_invalidates_pending_plan(tmp_path, event):
 def test_corrupt_storage_fails_closed(tmp_path):
     path = tmp_path / "db"
     path.write_bytes(b"not a database")
-    engine = FirstReply(Config(True, False), Ledger(path), clock=lambda: 0)
+    engine = FirstReply(Config(True, False, ["boss"]), Ledger(path), clock=lambda: 0)
     plan = engine.plan("boss")
     engine.clock = lambda: 10
     for _ in range(3):

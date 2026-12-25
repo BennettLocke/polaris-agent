@@ -6,6 +6,13 @@ using System.Threading;
 internal static class ForegroundInput {
     internal const string Name = @"Local\PolarisB_ForegroundInputLock";
 
+    // Stage one supplies no operation. No mutex handle is opened in dry run.
+    internal static string Dispatch(bool dryRun, Action operation) {
+        if (dryRun) return Name;
+        if (operation==null) throw new ArgumentNullException("operation");
+        return RunInHelper(operation) ? "completed" : "blocked";
+    }
+
     internal static bool RunInHelper(Action operation) {
         return Run(Name, 400, 2500, operation);
     }
