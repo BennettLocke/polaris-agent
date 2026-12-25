@@ -235,7 +235,10 @@ def receive(db,b):
             check(0<len(text)<=1400 and text.strip()==text and all(c.isprintable() or c in "\r\n\t" for c in text))
         if db.execute("SELECT 1 FROM learning35 WHERE token=?",(token,)).fetchone():continue
         epoch=f'{session}/{window["day"]}/{row["revision"]}/{b["config"]}'
-        if direction=="out" and any(text==t for style in DUTY_TEXT.values() for t in style.values()):
+        if direction=="out" and (
+            any(text==t for style in DUTY_TEXT.values() for t in style.values())
+            or p.channel38.is_recent_bot_reply(db, g, text, at)
+        ):
             direction="gap"
         if direction=="gap":
             db.execute("INSERT INTO learning35(token,room,epoch,at,kind,sender,body,state) VALUES(?,?,?,?,?,?,?,?)",

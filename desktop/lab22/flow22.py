@@ -1,6 +1,6 @@
 """One WeCom window, separate notice and fixed after-hours jobs. No model replies."""
 
-import sys, os, threading, json, time, subprocess
+import sys, os, threading, json, time, subprocess, hashlib, re, collections
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path.cwd())]
@@ -26,15 +26,15 @@ def wire(learning=False):
             if learning:
                 if b["op"]!="observe35" or len(line)>7400:raise ValueError()
             elif (
-                b["op"] not in ("editorEvent","checkTake","checkSubmit","scan25","dutyNew","dutyStop","dutyCheck","poll", "take", "submit", "confirmed", "uncertain", "found", "missing", "multiple", "unresolved")
-                or len(line) > (7300 if b["op"]=="scan25" else 600)
+                b["op"] not in ("editorEvent","checkTake","checkSubmit","scan25","channel38","dutyNew","dutyStop","dutyCheck","poll", "take", "submit", "confirmed", "uncertain", "found", "missing", "multiple", "unresolved")
+                or len(line) > (7300 if b["op"] in ("scan25","channel38") else 600)
             ):
                 raise ValueError()
             b.update(station=STATION, worker=VERSION)
             conn.request(
                 "POST",
                 "/api/polaris-agent/purchase",
-                json.dumps(b,ensure_ascii=not learning).encode(),
+                json.dumps(b,ensure_ascii=not (learning or b["op"]=="channel38")).encode(),
                 {"X-Global-Staff":"1","Authorization": "Bearer " + key, "Content-Type": "application/json"},
             )
             res = conn.getresponse()
@@ -107,6 +107,8 @@ class Outbox:
                     data["editor36"]=True
                 if getattr(self,"reminder37",False):
                     data["reminder37"]=True
+                if getattr(self,"channel38",False):
+                    data["channel38"]=True
                 data.update(desk="unknown",current=0)
                 if getattr(self,"cards29",False):
                     data["cards29"]=True
@@ -127,7 +129,7 @@ class Outbox:
                             "blocked" if phase in ("blocked","guarded") else "waiting")
                         data.update(desk=status,current=int(pr.get("target",0)))
                 except (OSError,ValueError,AttributeError):pass
-            elif action.startswith("duty") or action=="scan25":
+            elif action.startswith("duty") or action in ("scan25","channel38"):
                 data.update(task)
             elif task:
                 data.update({k: task[k] for k in ["id", "room", "tag"]})
@@ -196,6 +198,7 @@ class Outbox:
                 enabled=getattr(self,"editor36",False)
                 self.editor36=reply.get("editor36") is True
                 self.reminder37=reply.get("reminder37") is True
+                self.channel38=reply.get("channel38") is True
                 self.ops353=reply.get("ops353") is True
                 self.ops352=reply.get("ops352") is True
                 self.ops351=reply.get("ops351") is True
@@ -444,6 +447,227 @@ class DutyWatch:
         return allowed
 
 
+class ChannelWatch:
+    """Detect confirmed global-staff @-mentions and forward to server channel38 gateway.
+
+    Never specifies policy or channel (server assigns external_admin after authoritative
+    staff check). Ignores outbound/self messages, quotes, and duplicate observations.
+    """
+    QUOTES = ("「", "」", "“", "”", '"', "引用", "转发", "回复@", ">")
+
+    def __init__(self, channel):
+        self.channel = channel
+        self.visited = {}
+        self.candidate = {}
+        self.dyn_sessions = {}
+        self.sent_order = collections.deque()
+        self.sent_tokens = set()
+
+    @classmethod
+    def matches_mention(cls, text, bot_names):
+        if not isinstance(text, str):
+            return False
+        raw = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+        if not raw or any(q in raw for q in cls.QUOTES):
+            return False
+        names = sorted([n.strip() for n in (bot_names or ["北极星"]) if isinstance(n, str) and n.strip()], key=len, reverse=True)
+        for bot in names or ["北极星"]:
+            esc = re.escape(bot)
+            if re.match(rf"^[@＠]\s*{esc}(?:[\u2005\u2006\u00a0\s,，。!！?？:：、]+|$)", raw):
+                return True
+            if re.match(rf"^[@＠]{esc}(?=\S)", raw):
+                return True
+            if re.search(rf"(?:(?<=^)|(?<=[\s,，。!！?？:：、]))[@＠]\s*{esc}(?=$|[\u2005\u2006\u00a0\s,，。!！?？:：、])", raw):
+                return True
+        return False
+
+    @staticmethod
+    def trim_text(text, max_chars=2100, max_bytes=6200):
+        s = (text or "").strip()[:max_chars]
+        while len(s.encode("utf-8")) > max_bytes and len(s) > 1:
+            s = s[:-1]
+        return s
+
+    def _remember(self, token):
+        if token in self.sent_tokens:
+            return
+        self.sent_tokens.add(token)
+        self.sent_order.append(token)
+        while len(self.sent_order) > 256:
+            old = self.sent_order.popleft()
+            self.sent_tokens.discard(old)
+
+    def _staff_names(self, s, g, app):
+        if "globalStaff" in s:
+            return s["globalStaff"]
+        if g <= 3 and hasattr(app, "history"):
+            return [*app.history.stores[g - 1].staff, *s.get("staff", {}).get(str(g), [])]
+        policy = app.finder.catalog.get(g) if getattr(app, "finder", None) else None
+        return policy[4] if policy and len(policy) > 4 else []
+
+    def _eligible_row(self, row, staff_set, bot_names):
+        from advice import staff_key
+        msg = row.message
+        if (
+            msg.direction != "INBOUND"
+            or msg.kind != "TEXT"
+            or row.source != "label"
+            or row.score < 0.88
+            or msg.status in ("OCR_PARTIAL", "SKU_UNCERTAIN")
+        ):
+            return None
+        sender = (msg.sender_name or "").strip()
+        text = (msg.text or "").strip()
+        if not sender or sender == "本机人工" or not text:
+            return None
+        who = staff_key(sender)
+        bot_keys = {staff_key(n) for n in (bot_names or ["北极星"])}
+        if not who or who in bot_keys or who not in staff_set:
+            return None
+        if not self.matches_mention(text, bot_names):
+            return None
+        return sender, self.trim_text(text)
+
+    def _emit(self, room, group, revision, token, sender, text, now_ts):
+        if token in self.sent_tokens:
+            return False
+        payload = {
+            "room": room,
+            "group": group,
+            "revision": revision,
+            "token": token,
+            "sender": sender[:80],
+            "text": text,
+            "at": int(now_ts),
+        }
+        try:
+            res = self.channel.call("channel38", payload)
+            if isinstance(res, dict) and res.get("ok"):
+                self._remember(token)
+                return True
+        except (OSError, ValueError):
+            pass
+        return False
+
+    def observe_test_room(self, app, v, out, task):
+        s = getattr(self.channel, "schedule", {}) or {}
+        now = time.monotonic()
+        if now - s.get("read", 0) >= 18 or not s.get("monitor"):
+            return False
+        ch = s.get("channel38") or {}
+        g = v["group"]
+        if not ch.get("enabled") or g not in ch.get("rooms", []) or g not in (1, 2, 3):
+            self.candidate.pop(g, None)
+            return False
+        if v["readState"] == "checking":
+            return False
+        if (
+            v.get("hold")
+            or v.get("possible")
+            or v.get("badgeCheck")
+            or out["visible"].get("noDir")
+            or v["readState"] in ("gap", "shift", "reframe")
+        ):
+            self.candidate.pop(g, None)
+            return False
+
+        from advice import staff_key
+        rows = app.readers[g].items
+        recent = bool(app.finder and app.finder.fresh_channel_badge(TARGETS[g - 1]))
+        baseline = (g not in self.visited or now - self.visited[g] > 150) and not recent
+        self.visited[g] = now
+
+        store = app.history.stores[g - 1]
+        staff_set = {staff_key(n) for n in self._staff_names(s, g, app)}
+        bot_names = ch.get("botNames") or ["北极星"]
+        current = None
+        if rows:
+            row = rows[-1]
+            parsed = self._eligible_row(row, staff_set, bot_names)
+            if parsed:
+                ctx = store.data["groups"][str(g)]
+                token = store.tag("channel38", g, ctx["total"], store.signature(g, row))
+                current = (token, parsed[0], parsed[1])
+
+        if v.get("fresh"):
+            self.candidate.pop(g, None)
+            if not baseline and current and v["readState"] == "append" and not v.get("resumeFresh"):
+                self.candidate[g] = current
+            return False
+        if recent and current and g not in self.candidate and current[0] not in self.sent_tokens:
+            self.candidate[g] = current
+            return False
+        cand = self.candidate.get(g)
+        if cand and current and cand[0] == current[0]:
+            if task is None:
+                self.candidate.pop(g, None)
+                return self._emit(g, TARGETS[g - 1], 0, cand[0], cand[1], cand[2], s.get("now") or time.time())
+        else:
+            self.candidate.pop(g, None)
+        return False
+
+    def observe_dynamic_room(self, app, v, out, task):
+        s = getattr(self.channel, "schedule", {}) or {}
+        now = time.monotonic()
+        if now - s.get("read", 0) >= 18 or not s.get("monitor"):
+            return False
+        ch = s.get("channel38") or {}
+        g = v["group"]
+        f = getattr(app, "finder", None)
+        policy = f.catalog.get(g) if f else None
+        if (
+            not ch.get("enabled")
+            or g not in ch.get("rooms", [])
+            or not policy
+            or policy[1] != "客户群"
+            or not policy[3]
+            or not out.get("proved25")
+            or out.get("uncertain25")
+        ):
+            self.dyn_sessions.pop(g, None)
+            return False
+
+        from advice import staff_key
+        rows = out.get("items25") or []
+        def row_key(row):
+            m = row.message
+            return hashlib.sha256(repr([m.direction, m.kind, m.text or "", staff_key(m.sender_name or "")]).encode()).hexdigest()[:24]
+        tail = [row_key(r) for r in rows][-10:]
+        epoch = (policy[0], policy[2], ch.get("revision", 0))
+        sess = self.dyn_sessions.get(g)
+        recent = bool(f.fresh_channel_badge(policy[0]))
+        if not sess or sess["epoch"] != epoch:
+            sess = self.dyn_sessions[g] = {
+                "epoch": epoch,
+                "previous": [] if recent else tail,
+                "candidate": None,
+                "seq": 0,
+            }
+            if not recent:
+                return False
+        if sess["candidate"] != tail:
+            sess["candidate"] = tail
+            return False
+        prev = sess["previous"]
+        if prev == tail:
+            return False
+        sess["previous"] = tail
+        if not tail:
+            return False
+        overlap = next((n for n in range(min(len(prev), len(tail)), 0, -1) if prev[-n:] == tail[:n]), 0)
+        if prev and (not overlap or overlap >= len(tail)):
+            return False
+        sess["seq"] += 1
+        row = rows[-1]
+        staff_set = {staff_key(n) for n in self._staff_names(s, g, app)}
+        bot_names = ch.get("botNames") or ["北极星"]
+        parsed = self._eligible_row(row, staff_set, bot_names)
+        if not parsed or task is not None:
+            return False
+        token = hashlib.sha256(f"ch38:{g}:{policy[0]}:{policy[2]}:{tail[-1]}:{sess['seq']}".encode()).hexdigest()[:32]
+        return self._emit(g, policy[0], policy[2], token, parsed[0], parsed[1], s.get("now") or time.time())
+
+
 def _norm_lines(text):
     return [part.strip() for part in (text or "").replace("\r\n", "\n").split("\n") if part.strip()]
 
@@ -498,6 +722,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         self.checked=None
         self.outbox = channel or notices
         self.watch=DutyWatch(self.outbox)
+        self.channel_watch=ChannelWatch(self.outbox)
         self.finder=Finder(self.outbox) if hasattr(self.outbox,"report") else None
         self.preview=NoGeneration()
         self.purchase = None
@@ -557,7 +782,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         if not task or self.outbox.current()!=task or g!=actual_room(task):
             return {"state":"revoked"}
         geo=self.guard(frame,g)
-        if not geo or ("supplier" in task and not self.supplier_allowed(task)) or ("work_reminder" in task and not self.reminder_allowed(task)):
+        if not geo or ("supplier" in task and not self.supplier_allowed(task)) or ("work_reminder" in task and not self.reminder_allowed(task)) or ("channel_reply" in task and not self.channel_allowed(task)):
             return {"state":"revoked"}
         if mode==8:
             safe_room=1 if g==4 else 4
@@ -788,12 +1013,16 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             v.pop(name, None)
         task = self.outbox.current()
         g=v["group"]
+        if g>4 and hasattr(self,"channel_watch"):
+            self.channel_watch.observe_dynamic_room(self,v,out,task)
         if g<=4:
             approved=self.watch.observe(self,v,out,task)
+            if g<=3 and hasattr(self,"channel_watch"):
+                self.channel_watch.observe_test_room(self,v,out,task)
             if self.finder and v.get("readState")!="checking":
                 self.finder.visited_group(g,"有新文字" if v.get("fresh") else "已查看")
         if task is None:
-            if self.finder and g not in self.watch.candidate and v["readState"]!="checking":
+            if self.finder and g not in self.watch.candidate and not (hasattr(self,"channel_watch") and g in self.channel_watch.candidate) and v["readState"]!="checking":
                 self.finder.choose(v)
                 if v.get("dest",0)>4:v["query"]=query_for(v["query"])
             return v
@@ -808,6 +1037,9 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         if "work_reminder" in task:
             if not self.reminder_allowed(task):return v
             if dest>4:v["query"]=query_for(task["work_reminder"]["group"])
+        if "channel_reply" in task:
+            if not self.channel_allowed(task):return v
+            if dest>4:v["query"]=query_for(task["channel_reply"]["group"])
         if self.finder and task.get("duty") and task["duty"]["room"]>4:
             x=task["duty"]
             policy=self.finder.catalog.get(x["room"])
@@ -839,9 +1071,17 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         retry=task.get("_retry") or {}
         ambiguous=int(bool(retry.get("ambiguous") or retry.get("kind") in ("ambiguous","suspected")))
         v.update(ticket=task["id"], reply=task["text"],
-                 source=8 if "work_reminder" in task else 7 if "center31" in task else 6 if "duty" in task else 5,
+                 source=9 if "channel_reply" in task else 8 if "work_reminder" in task else 7 if "center31" in task else 6 if "duty" in task else 5,
                  ambiguous=ambiguous, retry=int(retry.get("attempt",0)) if ambiguous else 0)
         return v
+
+    def channel_allowed(self,task):
+        x=task["channel_reply"]
+        if not x.get("formal"):
+            return task["room"] in (1,2,3) and x["group"]==TARGETS[task["room"]-1]
+        f=self.finder
+        return bool(f and f.sync().get("monitor") and f.catalog.get(task["room"],[])[:4]==
+                    [x["group"],"客户群",x["revision"],True])
 
     def reminder_allowed(self,task):
         x=task["work_reminder"]
@@ -880,12 +1120,14 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             return {"state":"revoked"}
         if "work_reminder" in task and not self.reminder_allowed(task):
             return {"state":"revoked"}
+        if "channel_reply" in task and not self.channel_allowed(task):
+            return {"state":"revoked"}
         if task.get("duty") and task["duty"]["room"]>4:
             x=task["duty"]
             f=self.finder
             if not f or not f.sync() or f.catalog.get(x["room"],[])[:4]!=[x["group"],"客户群",x["revision"],True]:
                 return {"state":"revoked"}
-        response = ReplyRooms.action(self, frame, g, op, require_change="supplier" in task or "work_reminder" in task)
+        response = ReplyRooms.action(self, frame, g, op, require_change="supplier" in task or "work_reminder" in task or "channel_reply" in task)
         if op=="E" and response["state"]=="busy" and hasattr(self.outbox,"editor_event"):
             self.outbox.editor_event(task,"editor_busy","E")
             self.offer=self.purchase=None

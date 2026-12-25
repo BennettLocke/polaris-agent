@@ -180,6 +180,7 @@ def work_reminder_text(task):
                 "original",
                 "center31",
                 "report33",
+                "channel_reply",
             )
         ),
         "工作提醒不可混用其他任务字段",
@@ -281,10 +282,73 @@ def work_reminder_text(task):
     return msg
 
 
+def channel_reply_text(task):
+    """Validated Polaris Brain channel reply. Server and B independently verify."""
+    x = task["channel_reply"]
+    keys = {"group", "formal", "revision", "token", "reply", "denied"}
+    check(type(x) is dict and set(x) == keys, "大脑回复结构不完整")
+    check(task.get("kind") == "大脑回复" and task.get("items") == [], "大脑回复任务类型错误")
+    check(type(task.get("ref")) is str and bool(re.fullmatch(r"[0-9]{4}", task["ref"])), "大脑回复编号无效")
+    check(
+        not any(
+            k in task
+            for k in (
+                "supplier",
+                "receipt",
+                "alert",
+                "event",
+                "duty",
+                "more",
+                "manual",
+                "trial",
+                "original",
+                "center31",
+                "report33",
+                "work_reminder",
+            )
+        ),
+        "大脑回复不可混用其他任务字段",
+    )
+    check(type(x["formal"]) is bool and type(x["denied"]) is bool, "大脑回复标记无效")
+    check(type(x["token"]) is str and bool(re.fullmatch(r"[a-f0-9]{32}", x["token"])), "大脑回复幂等键无效")
+    room = task.get("room")
+    check(type(room) is int, "大脑回复群编号无效")
+    if x["formal"]:
+        check(
+            4 < room <= MAX_ROOM
+            and group_name(x["group"])
+            and x["group"] not in TARGETS
+            and type(x["revision"]) is int
+            and x["revision"] > 0,
+            "正式群大脑回复校验失败",
+        )
+    else:
+        check(
+            1 <= room <= 3
+            and x["group"] == ROOMS[room - 1]
+            and type(x["revision"]) is int
+            and x["revision"] == 0,
+            "测试群大脑回复校验失败",
+        )
+    reply = x["reply"]
+    check(type(reply) is str and 1 <= len(reply) <= 500, "大脑回复为空或超长")
+    check("\r" not in reply and "@" not in reply and "＠" not in reply, "大脑回复含受限字符")
+    check(all(c == "\n" or c.isprintable() for c in reply), "大脑回复含不可打印字符")
+    rows = reply.split("\n")
+    check(1 <= len(rows) <= 12, "大脑回复行数超限")
+    if len(rows) == 1:
+        check(1 <= len(rows[0]) <= 28 and rows[0] == rows[0].strip(), "单行大脑回复超过28字")
+    else:
+        check(all(1 <= len(r) <= 36 and r == r.strip() for r in rows), "大脑回复单行超过36字")
+    return reply
+
+
 def render(task):
     check("report33" not in task or "center31" in task)
     if "work_reminder" in task:
         return work_reminder_text(task)
+    if "channel_reply" in task:
+        return channel_reply_text(task)
     if "center31" in task:
         x=task["center31"]
         check(type(x) is dict and set(x)=={"room","group","revision"} and type(x["room"]) is int and type(x["revision"]) is int)
