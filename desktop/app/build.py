@@ -15,7 +15,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "desktop/lab19"))
 from policy_source import policy
 
-VERSION = "0.35.3"
+VERSION = "0.36.0"
 SOURCES = [
     "lab19/flow19", "lab19/scenario19", "lab18/flow18", "lab18/scenario18",
     "sendtest/inspect02", "lab17/reader17", "lab21/knowledge21", "lab21/flow21",
@@ -23,7 +23,7 @@ SOURCES = [
     "lab22/scenario22", "lab22/scanner25", "lab22/learning35",
 ]
 COMMON = ["lab22/PurchaseApi","lab22/PurchaseFormat","app/OperationsDesk"] + [
-    "app/Gitee", "app/Packages", "app/Host", "app/Console", "app/Service", "app/Station29",
+    "app/WindowGuard", "app/DesktopControls", "app/Gitee", "app/Packages", "app/Host", "app/Console", "app/Service", "app/Station29",
 ]
 ENGINE = ["lab22/EditorGuard", "lab22/PurchasePaste", "lab22/NoticeSearch", "lab16/Lab", "lab18/Guard18",
           "sendtest/StationDesktop", "lab18/Worker", "lab19/AutoReply", "wecom/Window", "wecom/Guard"]

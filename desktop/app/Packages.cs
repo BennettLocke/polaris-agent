@@ -29,7 +29,7 @@ sealed class Package {
         using(var key=new RSACryptoServiceProvider()){
             key.PersistKeyInCsp=false;
             key.FromXmlString(Build.PublicKey);
-            if(!key.VerifyData(Encoding.UTF8.GetBytes(text),"SHA256",Convert.FromBase64String(p.signature)))
+            if(String.IsNullOrWhiteSpace(p.signature)||!key.VerifyData(Encoding.UTF8.GetBytes(text),"SHA256",Convert.FromBase64String(p.signature)))
                 throw new InvalidDataException("发布签名无效");
         }
         return p;
@@ -144,10 +144,29 @@ static class Feed {
 #else
     static readonly string Url="https://gitee.com/b945582097/polaris-client/raw/desktop-releases/"+Build.Channel+"/";
 #endif
-    static Stream Read(string dir,string file,long max){
+    internal static Uri Endpoint(string value){
+        Uri uri;
+        if(!Uri.TryCreate(value,UriKind.Absolute,out uri)||uri.Scheme!=Uri.UriSchemeHttps||
+           uri.UserInfo!=""||uri.Query!=""||uri.Fragment!=""||!uri.AbsolutePath.EndsWith("/latest.json",StringComparison.Ordinal))
+            throw new InvalidDataException("请输入有效的 HTTPS 清单地址");
+        return uri;
+    }
+    internal static Package Online(Slots slots,string endpoint,string folder){
+        Endpoint(endpoint);
+        return WithFallback(()=>Download(slots,null,endpoint),()=>Download(slots,folder),!String.IsNullOrEmpty(folder));
+    }
+    internal static Package WithFallback(Func<Package> online,Func<Package> local,bool hasFolder){
+        try{return online();}
+        catch(WebException ex){
+            if(!hasFolder||(ex.Status!=WebExceptionStatus.ConnectFailure&&ex.Status!=WebExceptionStatus.Timeout&&
+                ex.Status!=WebExceptionStatus.NameResolutionFailure))throw;
+            return local();
+        }
+    }
+    static Stream Read(string dir,string file,long max,string endpoint){
         if(dir!=null)return File.OpenRead(Path.Combine(dir,file));
         ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
-        var req=(HttpWebRequest)WebRequest.Create(Url+file);
+        var req=(HttpWebRequest)WebRequest.Create(endpoint==null?Url+file:new Uri(Endpoint(endpoint),file).AbsoluteUri);
         req.AllowAutoRedirect=false;req.Timeout=15000;req.ReadWriteTimeout=15000;
         req.CachePolicy=new System.Net.Cache.RequestCachePolicy(System.Net.Cache.RequestCacheLevel.NoCacheNoStore);
         var res=(HttpWebResponse)req.GetResponse();
@@ -161,15 +180,15 @@ static class Feed {
             output.Write(buffer,0,n);
         }
     }
-    internal static Package Download(Slots slots,string dir){
+    internal static Package Download(Slots slots,string dir,string endpoint=null){
         string json;
-        using(var s=Read(dir,"latest.json",4096))using(var m=new MemoryStream()){
+        using(var s=Read(dir,"latest.json",4096,endpoint))using(var m=new MemoryStream()){
             Copy(s,m,4096);json=Encoding.UTF8.GetString(m.ToArray());
         }
         var p=slots.Newer(json);
         string temp=slots.FileAt(Guid.NewGuid().ToString("N")+".part");
         try{
-            using(var input=Read(dir,p.sha+".exe",p.size))
+            using(var input=Read(dir,p.sha+".exe",p.size,endpoint))
             using(var output=new FileStream(temp,FileMode.CreateNew,FileAccess.Write,FileShare.None))Copy(input,output,p.size);
             slots.Stage(json,temp);
             return p;
