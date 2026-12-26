@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Monitor, History, Link2, Pause, Play, RefreshCw, ShieldCheck } from "lucide-react";
+import { PurchaseContent } from "./PurchasePage";
 import "./polaris.css";
 import "./knowledge.css";
 
@@ -93,8 +94,6 @@ function DevicePanel({device:d,history,now,save,active,info,notify}:{notify?:Not
     {!!d.error&&<p className="pl-alert">{d.error==="invalid"?"规则校验失败，已保留上个可用版本。":"请检查 B 电脑的凭据或本机存储。"}</p>}
     <p>最近心跳 {when(d.seen)}　·　规则回执 {when(d.applied_at)}</p>
     <p>模拟会话等待 {d.waiting} 条　·　待确认预览 {d.previews} 条</p>
-    {notify&&<><p>最新发布版本 {notify.latest_release_version?"v"+notify.latest_release_version:"暂无发布信息"}</p>
-      <details><summary>通知规则与群路由</summary>{notify.active_rules?.map((r,i)=><p key={i}>{r.name} · {r.value} · {r.state}</p>)}</details></>}
     <div className="pl-divider"/>
     <Versions station={d.station} info={info} disabled={active||!online} save={save}/>
     <div className="pl-divider"/>
@@ -112,20 +111,57 @@ function DevicePanel({device:d,history,now,save,active,info,notify}:{notify?:Not
   </article>;
 }
 
-const PurchasePage = lazy(()=>import("./PurchasePage"));
 const KnowledgePage = lazy(()=>import("./KnowledgePage"));
-export function PolarisPage(){
- const [kb,setKb]=useState(()=>location.hash==="#knowledge");
- const [seen,setSeen]=useState(kb);
- const [purchase,setPurchase]=useState(()=>location.hash==="#purchase");
- const [bought,setBought]=useState(purchase);
- function show(value:boolean,notice=false){
-   setPurchase(notice); if(notice)setBought(true);
-   setKb(value); if(value)setSeen(true);
-   window.history.replaceState(window.history.state,"",location.pathname+location.search+(notice?"#purchase":value?"#knowledge":""));
- }
+const sections = [
+  {id:0, hash:"#purchase", label:"消息队列"},
+  {id:5, hash:"#uv", label:"UV 定时提醒"},
+  {id:6, hash:"#devices", label:"设备与规则"},
+  {id:8, hash:"#knowledge", label:"知识库"},
+] as const;
+
+function currentSection(){
+  return sections.find(section=>section.hash===location.hash)?.id ?? 0;
+}
+
+export function PolarisPage({visible=true}:{visible?:boolean}={}){
+  const [tab,setTab]=useState<number>(currentSection);
+  const [seen,setSeen]=useState(tab===8);
+  const [busy,setBusy]=useState(false);
+  const knowledge=tab===8;
+  function show(id:number){
+    if(busy)return;
+    setTab(id);
+    if(id===8)setSeen(true);
+    const section=sections.find(s=>s.id===id)??sections[0];
+    window.history.replaceState(window.history.state,"",location.pathname+location.search+section.hash);
+  }
+  useEffect(()=>{
+    function followHash(){
+      const id=currentSection();
+      if(id===8)setSeen(true);
+      setTab(id);
+    }
+    window.addEventListener("hashchange",followHash);
+    return ()=>window.removeEventListener("hashchange",followHash);
+  },[]);
+  return <div className="pl-shell">
+    <nav className="pk-navigation" aria-label="北极星管理">
+      {sections.map(s=><button key={s.id} type="button" disabled={busy}
+        aria-pressed={tab===s.id} onClick={()=>show(s.id)}>{s.label}</button>)}
+    </nav>
+    <div hidden={knowledge}>
+      <PurchaseContent visible={visible&&!knowledge} tab={tab} view={show} setBusy={setBusy}
+        management={notify=><DeviceManagement notify={notify}/>}/>
+    </div>
+    {seen&&<div hidden={!knowledge} className="pl-knowledge">
+      <Suspense fallback={<p>正在加载知识库…</p>}><KnowledgePage visible={visible&&knowledge}/></Suspense>
+    </div>}
+  </div>;
+}
+
+function DeviceManagement({notify}:{notify?:NotifyDevice}){
+ const [open,setOpen]=useState(false);
  const [data,setData]=useState<Summary|null>(null);
- const [notify,setNotify]=useState<NotifyDevice>();
  const [info,setInfo]=useState<Catalog|null>(null);
  const [error,setError]=useState("");
  const [busy,setBusy]=useState(false);
@@ -133,6 +169,7 @@ export function PolarisPage(){
  const [refresh,setRefresh]=useState(0);
  const [stamp,setStamp]=useState<Record<string,number>>({});
  useEffect(()=>{
+    if(!open)return;
     let live=true,timer=0;
     async function read(){
       try{const s=await api<Summary>("overview");if(live){setData(s);setError("")}}
@@ -140,15 +177,11 @@ export function PolarisPage(){
       if(!live)return;
       try{const versions=await api<Catalog>("releases");if(live)setInfo(versions)}
       catch{if(live)setInfo(null)}
-      if(live&&!purchase&&!kb){
-        try{const result=await api<{device:NotifyDevice}>("purchase?view=device");if(live)setNotify(result.device)}
-        catch{if(live)setNotify(undefined)}
-      }
       if(live) timer=window.setTimeout(read,5000);
     }
     void read();
     return ()=>{live=false;window.clearTimeout(timer)};
- },[refresh,purchase,kb]);
+ },[refresh,open]);
  useEffect(()=>{if(!code)return;const t=window.setTimeout(()=>setCode(""),300000);return ()=>window.clearTimeout(t)},[code]);
  async function save(path:string,body:object){
    setBusy(true);
@@ -161,19 +194,13 @@ export function PolarisPage(){
    finally{setBusy(false)}
  }
  const devices=data?.devices.filter(d=>!d.revoked);
- return <>
- <nav className="pk-navigation" aria-label="北极星管理">
- <button type="button" aria-pressed={!kb&&!purchase} onClick={()=>show(false)}>设备与规则</button>
- <button type="button" aria-pressed={kb} onClick={()=>show(true)}>知识库</button>
- <button type="button" aria-pressed={purchase} onClick={()=>show(false,true)}>通知中心</button>
- </nav>
- {bought&&<div hidden={!purchase}><Suspense fallback={<p>正在加载通知中心…</p>}><PurchasePage visible={purchase}/></Suspense></div>}
- {seen&&<div hidden={!kb}><Suspense fallback={<p>正在加载知识库…</p>}><KnowledgePage visible={kb}/></Suspense></div>}
- <div hidden={kb||purchase}><main className="pl-main">
-   <div className="pl-line"><h2><ShieldCheck size={19}/>设备与规则</h2><div className="pl-line">
+ return <details className="pl-management" open={open} onToggle={e=>setOpen(e.currentTarget.open)}>
+   <summary><ShieldCheck size={18}/>设备管理<span>配对、版本更新、客服规则与授权</span></summary>
+   <section className="pl-main">
+   <div className="pl-line">
    <button onClick={()=>setRefresh(n=>n+1)}><RefreshCw size={15}/>刷新</button>
-   <button className="pl-primary" disabled={busy||!!error} onClick={()=>void save("codes",{})}><Link2 size={16}/>配对设备</button></div></div>
+   <button className="pl-primary" disabled={busy||!!error} onClick={()=>void save("codes",{})}><Link2 size={16}/>配对设备</button></div>
    {code&&<div className="pl-card"><b>5 分钟内在 B 电脑输入一次性配对码</b><div className="pl-line"><code>{code}</code><button onClick={()=>setCode("")}>隐藏</button></div></div>}
    {error?<div className="pl-card pl-alert" role="alert">{error}</div>:!data?<p>正在读取设备…</p>:devices?.length?devices.map(d=><DevicePanel notify={notify?.station===d.station?notify:undefined} key={d.station+"-"+(stamp[d.station]||0)} device={d} info={info} active={busy} save={save} now={data.now} history={data.history.filter(h=>h.station===d.station)}/>):<div className="pl-card">尚未连接设备，请先生成配对码。</div>}
- </main></div></>;
+ </section></details>;
 }

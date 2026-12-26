@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { Monitor, CalendarClock, Check, ChevronDown, ClipboardList, Pause, Play, RefreshCw, Search, TriangleAlert } from "lucide-react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { Monitor, Check, ChevronDown, Pause, Play, RefreshCw, Search, TriangleAlert } from "lucide-react";
 import Suppliers, { type Pilot } from "./PurchaseParallel";
 import "./purchase.css";
 
@@ -193,15 +193,29 @@ const when25=(t?:number)=>t?stamp(t):"—";
 
 export type Save=(body:object,notice:string,question?:string)=>Promise<boolean>;
 export type PanelProps={data:Data;save:Save;busy:boolean};
-const tabs=[["消息队列",0,ClipboardList],["UV 定时提醒",5,CalendarClock],["设备与规则",6,Monitor]] as const;
 const tools=["进货管理","内部通知","群聊与值班","异常处理","进货对账"];
 const roomName=(d:Data,n:number)=>d.discovery.groups.find(g=>g.room===n)?.name||d.rooms[n-1]?.name||"群名待核对";
 const label=(s:string)=>states[s]||s;
 const target=(d:Data,j:Job)=>j.target||j.data.center31?.group||j.data.supplier?.group||j.data.work_reminder?.group||j.data.channel_reply?.group||(j.data.room===4?d.center.group:roomName(d,j.data.room));
 const short=(s:number)=>stamp(s).replace(/^\d{4}[/.-]/,"");
-export default function PurchasePage({visible}:{visible:boolean}){
-  const [data,set]=useState<Data>(), [tab,view]=useState(0), [vendor,select]=useState(0);
+// Hosts that mount the standalone purchase route share the same navigation shell.
+const Standalone = lazy(async()=>({default:(await import("./PolarisPage")).PolarisPage}));
+export default function PurchasePage({visible=true}:{visible?:boolean}){
+  return <Suspense fallback={<p>正在加载…</p>}><Standalone visible={visible}/></Suspense>;
+}
+
+type ContentProps={
+  visible:boolean;
+  tab:number;
+  view:(id:number)=>void;
+  setBusy:(value:boolean)=>void;
+  management:(device?:Data["device"])=>ReactNode;
+};
+export function PurchaseContent({visible,tab,view,setBusy,management}:ContentProps){
+  const [data,set]=useState<Data>(), [vendor,select]=useState(0);
   const [busy,wait]=useState(false),[error,warn]=useState(""),[info,say]=useState("");
+  useEffect(()=>setBusy(busy),[busy,setBusy]);
+  useEffect(()=>{say("");warn("")},[tab]);
   const gen=useRef(0);
   const [fetchError,setFetchError]=useState("");
   async function refresh(){
@@ -232,7 +246,7 @@ export default function PurchasePage({visible}:{visible:boolean}){
   const monitor=data?.assurance;
   const props=data&&{data,busy,save};
   return <section className="ops31">
-    <header className="o-head"><div><h2>通知中心</h2>
+    <header className="o-head"><div>
       {data&&<div className="o-meta"><span className={"o-dot "+(online?"":"down")}/>B 工位{online?"在线":"离线"}
       <span>今日通知 <b>{data.today.total}</b></span><span>已送达 <b>{data.today.sent}</b></span>
       <span>更新于 {stamp(data.now).split(" ").pop()}</span></div>}</div>
@@ -245,13 +259,12 @@ export default function PurchasePage({visible}:{visible:boolean}){
         <button aria-label="刷新通知记录" disabled={busy} onClick={refresh}><RefreshCw size={15}/>刷新</button>
       </div>
     </header>
-    <nav aria-label="通知视图">{tabs.map(([name,i,Icon])=><button key={name} disabled={busy} aria-pressed={tab===i} onClick={()=>go(i)}><Icon size={17}/>{name}</button>)}</nav>
     {monitor?.alert&&<div className="o-alert" role="status">{monitor.alert}　从 {short(monitor.since)} 起，请检查{monitor.alert==="设备离线"?" B 的电源、网络和北极星程序。离线期间企微无法发送提醒。":"工位与异常记录。已提交的通知不会重发。"}</div>}
     {data?.paused&&<div className="o-alert">队列已暂停，恢复后才会继续核实群名和处理通知。</div>}
     {fetchError&&<div className="o-alert">{fetchError}</div>}
     {error&&<div role="alert" className="o-alert">{error}<button onClick={()=>warn("")}>知道了</button></div>}
     {info&&<div role="status" className="o-info"><Check size={16}/>{info}</div>}
-    {!props&&!error&&<p>正在加载通知…</p>}
+    {!props&&!error&&!fetchError&&<p>正在加载通知…</p>}
     {props&&<div key={tab}>
       {tab===0&&<Records {...props} go={go}/>}
       {tab===6&&<Devices data={props.data}/>}
@@ -262,6 +275,7 @@ export default function PurchasePage({visible}:{visible:boolean}){
       {tab===4&&<Cases {...props} go={go}/>}
       {tab===5&&<WorkReminder {...props} refresh={refresh}/>}
     </div>}
+    {tab===6&&management(data?.device)}
   </section>
 }
 function useResend({data,busy,save}:PanelProps,warn:(message:string)=>void,done?:()=>void){

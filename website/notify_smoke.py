@@ -1,5 +1,5 @@
 """Offline Chromium acceptance. Pass a directory with app.js + app.css bundled from
-a React entry mounting <PurchasePage visible/> in #app. No network or device I/O.
+a React entry mounting PolarisPage at /admin/polaris and PurchasePage at /admin/purchase in #app. No network or device I/O.
 """
 import os
 import sys
@@ -63,8 +63,13 @@ def check(browser, width, bundle):
 
     def respond(route):
         req=route.request
-        if req.url=="https://offline.invalid/":
+        if req.url.startswith("https://offline.invalid/admin/"):
             route.fulfill(content_type="text/html",body='<meta charset="utf-8"><body style="margin:0"><div id="app"></div></body>')
+        elif req.url.endswith(("/api/polaris/knowledge","/api/polaris/overview","/api/polaris/releases")):
+            assert req.method=="GET"
+            result=t.c.get(req.url.removeprefix("https://offline.invalid"))
+            assert result.status_code==200
+            route.fulfill(body=result.data,content_type="application/json")
         elif req.url.endswith(t.api):
             if req.method=="POST":
                 payload=req.post_data_json
@@ -79,37 +84,59 @@ def check(browser, width, bundle):
         else:
             route.abort()
 
+    def flat():
+        nav=page.locator(".pl-shell > nav")
+        assert nav.count()==1 and page.locator(".ops31 nav").count()==0
+        tabs=nav.locator("button")
+        assert tabs.all_text_contents()==["消息队列","UV 定时提醒","设备与规则","知识库"]
+        assert len(set(tabs.evaluate_all("els=>els.map(el=>el.offsetTop)")))==1
+        assert page.get_by_text("设备与规则",exact=True).count()==1
+        assert not page.get_by_text("通知中心",exact=True).count()
+        assert page.evaluate("document.documentElement.scrollWidth")<=width
+
     def shot(name):
+        flat()
         assert page.evaluate("document.documentElement.scrollWidth")<=width, (width,name)
-        if width==1280:
-            page.screenshot(path=str(Path(tempfile.gettempdir())/f"web-notify-{name}.png"),full_page=True)
+        if width==1280 or name=="flat-full":
+            suffix="-mobile" if width==375 else ""
+            page.screenshot(path=str(Path(tempfile.gettempdir())/f"web-notify-{name}{suffix}.png"),full_page=True)
 
     def click(label):
         page.get_by_role("button",name=label,exact=True).first.click()
     try:
         seed(t)
         page.route("**/*",respond)
-        page.goto("https://offline.invalid/")
-        page.add_style_tag(path=bundle/"app.css")
-        page.add_script_tag(path=bundle/"app.js")
+        for route in ("purchase","polaris"):
+            page.goto("https://offline.invalid/admin/"+route)
+            page.add_style_tag(path=bundle/"app.css")
+            page.add_script_tag(path=bundle/"app.js")
+            page.get_by_text("草稿回读校验未通过",exact=True).wait_for()
+            flat()
         page.get_by_text("草稿回读校验未通过",exact=True).wait_for()
         page.get_by_label("全选当前异常").check()
         assert page.locator(".n-job input:checked").count()==3
-        shot("queue")
+        shot("flat-full")
         click("UV 定时提醒")
         page.get_by_text("正式群 · 已核实",exact=True).wait_for()
-        shot("uv")
+        shot("flat-uv")
         click("修改群与时段")
         assert page.get_by_placeholder("填写企业微信群全名").input_value()=="UV制作群"
         assert page.evaluate("document.documentElement.scrollWidth")<=width
         click("取消修改")
         click("设备与规则")
         assert page.get_by_text("v0.37.1",exact=True).count()==2
-        shot("device")
+        shot("flat-device")
+        page.locator(".pl-management>summary").click()
+        page.get_by_label("等待分钟").wait_for()
+        flat()
+        page.locator(".pl-management>summary").click()
         with console.transaction(t.path) as q:
             q("UPDATE polaris_device SET version='0.37.2'")
         click("刷新通知记录")
-        page.get_by_text("v0.37.2",exact=True).wait_for()
+        page.locator(".n-grid").get_by_text("v0.37.2",exact=True).wait_for()
+        click("知识库")
+        page.locator(".pkb h2").wait_for()
+        flat()
         click("消息队列")
         click("异常 (3)")
         page.get_by_label("全选当前异常").check()
