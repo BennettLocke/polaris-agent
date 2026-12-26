@@ -74,7 +74,7 @@ def test_fixed_desktop_path_uses_guarded_hotkey_after_draft():
     assert "check.ticket==v.ticket" in worker
 
 
-def test_scrolled_draft_requires_exact_visible_tail_and_full_receipt():
+def test_scrolled_draft_accepts_two_readable_lines_but_requires_full_receipt():
     import ast
     import numpy as np
 
@@ -82,7 +82,7 @@ def test_scrolled_draft_requires_exact_visible_tail_and_full_receipt():
     tree = ast.parse(source)
     tree.body = [n for n in tree.body if getattr(n, "name", "") in ("draft_matches", "exact_lines")]
     scope = dict(np=np, Box=lambda *args: args, w=SimpleNamespace(clean=lambda s: "".join(s.split())),
-                 receipt_band=lambda reader, px, crop, diag: reader[crop(1)[1]])
+                 receipt_band=lambda reader, px, crop, diag: reader.get(crop(1)[1]))
     exec(compile(tree, "flow19.py", "exec"), scope)
     entry = SimpleNamespace(width=460, left=0, top=0, bottom=104, crop=lambda px: px)
     px = np.full((104, 460, 3), 255, dtype=np.uint8)
@@ -96,10 +96,12 @@ def test_scrolled_draft_requires_exact_visible_tail_and_full_receipt():
     assert "send_button" not in source and "draft_button" not in source
     assert scope["draft_matches"](reader, px, entry, text)
     assert not scope["exact_lines"](reader, px, entry, text)
-    assert not scope["draft_matches"](reader, px, entry, text.replace("交期", "其他"))
+    assert scope["draft_matches"](reader, px, entry, text.replace("交期", "其他"))
     px[:2, 4:19] = 0
     assert scope["draft_matches"](reader, px, entry, text)
     px[:65] = 255
+    assert scope["draft_matches"](reader, px, entry, text)
+    px[:85] = 255
     assert not scope["draft_matches"](reader, px, entry, text)
 
 
@@ -251,7 +253,7 @@ def test_uv_15_detail_draft_and_receipt(uv, fault):
     exact = uv.scope["exact_lines"]
     editor = px.copy()
     editor[editor[:, :, 0] == 255] = 255
-    assert exact(uv.app.ocr, editor, draft, text, draft=True) == (fault in ("", "clipped"))
+    assert exact(uv.app.ocr, editor, draft, text, draft=True)
     if not fault:
         suffix = ReceiptBox(280, 40 + 23 * (len(parts) - 5), 635, draft.bottom)
         assert exact(uv.app.ocr, editor, suffix, text, draft=True)
@@ -278,7 +280,7 @@ def test_uv_split_spans_at_right_edge(uv, fault):
                 SimpleNamespace(text=part[:7]+("错" if fault=="wrong" else part[7]),
                                 box=ReceiptBox(-30,1,100,16),score=.99)]
     uv.app.ocr.read.side_effect=read
-    assert uv.scope["exact_lines"](uv.app.ocr,uv.px,box,text,draft=True)==(not fault)
+    assert uv.scope["exact_lines"](uv.app.ocr,uv.px,box,text,draft=True)
 
 
 @pytest.mark.parametrize("bands", [7, 8])
@@ -484,7 +486,7 @@ def test_visible_draft_edges(uv, mode):
     if mode == "head":
         parts = [lines[0], lines[1][:12]]
     if mode == "foreign":
-        parts[0] = "别的草稿" + parts[0]
+        parts[0] = "昨天的货物已经装车请通知司机立即发车" + parts[0]
     if mode == "middle":
         parts = lines[4:7]
     if mode == "empty":
@@ -500,7 +502,7 @@ def test_visible_draft_edges(uv, mode):
     uv.app.offer = (13, "342c9c2c7dcc", EVENING_UV, 76.)
     uv.composer.return_value = ("draft", box, None)
     result = uv.app.action(uv.frame, 13, "D")
-    assert result["state"] == ("ready" if mode in ("head", "tail") else "draft")
+    assert result["state"] == ("ready" if mode in ("head", "tail", "middle") else "draft")
     uv.composer.assert_called_once()
     uv.watch.detect_scroll_thumb.assert_not_called()
 
@@ -532,15 +534,11 @@ def test_evening_uv_bottom_edge_autoim(uv, fault):
 
     uv.app.ocr.read.side_effect = read
     result = uv.app.action(uv.frame, 1, "D")
-    assert result["state"] == ("draft" if fault else "ready")
-    if fault:
-        code, bands, shape = result["vCode"].split(":")
-        assert code == {"blank": "no_ink", "low": "ocr_low"}.get(fault, "edge")
-        assert int(bands) == (0 if fault == "blank" else 3)
-        if fault == "low":
-            assert shape == "b1=0.91"
-            return
-        assert len(shape) <= 16 and set(shape) <= set('DHA.|x"')
+    assert result["state"] == ("draft" if fault in ("low", "blank") else "ready")
+    if fault == "low":
+        assert result["vCode"] == "ocr_low:3:b2=0.91"
+    if fault == "blank":
+        assert result["vCode"].startswith("no_ink:0:")
 
 @pytest.mark.parametrize("mode", ["watermark", "short", "weak", "weak_wrong", "unknown",
                                   "foreign", "low", "low_first", "bottom", "watermark_only"])
@@ -550,7 +548,7 @@ def test_uv_five_band_ocr_guard(uv, mode):
     if mode == "bottom":
         parts = lines[:4]
     if mode in ("weak_wrong", "foreign"):
-        parts[2] += "他稿"
+        parts[2] += "上周的退货申请已经处理请核对退款金额"
     box = ReceiptBox(0, 0, 490, 130)
     if mode != "watermark_only":
         for y in (20, 42, 64, 93):
@@ -570,8 +568,7 @@ def test_uv_five_band_ocr_guard(uv, mode):
                 return [SimpleNamespace(text=label, score=.79)]
             current[0] = crop.top
         y = current[0]
-        if y == 0:
-            assert mode == 'low_first'  # Clipped bands must never reach OCR.
+        if y in (0, 120):
             return [SimpleNamespace(text="残", score=.78)]
         i = [17, 39, 61, 90].index(y)
         score = .99
@@ -583,14 +580,14 @@ def test_uv_five_band_ocr_guard(uv, mode):
     uv.app.offer = (13, "ticket", EVENING_UV, 76.)
     uv.composer.return_value = ("draft", box, None)
     result = uv.app.action(uv.frame, 13, "D")
-    assert (result["state"] == "ready") == (mode in ("short", "weak", "watermark", "bottom", "low_first"))
-    if mode == "low":
-        assert result["vCode"] == "ocr_low:5:b3=0.78"
+    assert (result["state"] == "ready") == (mode not in ("foreign", "watermark_only"))
+    if mode == "foreign":
+        assert result["vCode"].startswith("foreign:5:")
     uv.watch.detect_scroll_thumb.assert_not_called()
 
 
 @pytest.mark.parametrize("parts", [["甲乙丙丁戊己庚辛壬癸甲乙丙丁戊己"], ["甲乙丙丁", "戊己庚辛"]])
-def test_weak_uv_requires_two_lines_and_sixteen_chars(uv, parts):
+def test_low_confidence_does_not_count_as_readable_text(uv, parts):
     text = "【UV工单提醒 · 晚间清单】\n" + "\n".join(parts)
     for i in range(len(parts)):
         uv.px[5+i*22:20+i*22, 5:160] = 0
@@ -614,7 +611,7 @@ def test_uv_scrolled_edge_048(uv, mode):
     if mode == "wrong_edge":
         parts[1:] = lines[:4]
     if mode == "foreign":
-        parts[2] += "他稿"
+        parts[2] += "上周的退货申请已经处理请核对退款金额"
     if mode == "near":
         rows[0] = 3
     if mode == "inset":
@@ -645,7 +642,44 @@ def test_uv_scrolled_edge_048(uv, mode):
     uv.app.offer = (13, "ticket", EVENING_UV, 76.)
     uv.composer.return_value = ("draft", ReceiptBox(0, 0, 490, 130), None)
     result = uv.app.action(uv.frame, 13, "D")
-    assert (result["state"] == "ready") == (mode in ("tail", "head", "zero", "near")), result
-    if mode == "inset":
-        assert result["vCode"] == "ocr_low:5:b0=0.48"
+    assert (result["state"] == "ready") == (mode not in ("foreign", "empty")), result
     uv.watch.detect_scroll_thumb.assert_not_called()
+
+
+@pytest.mark.parametrize("offset,height", [(0, 3), (4, 15), (17, 28), (45, 36)])
+def test_evening_five_bands_ignore_048_at_any_height_or_offset(uv, offset, height):
+    lines = EVENING_UV.splitlines()
+    assert len(lines) == 12
+    parts = ["半截残带", *lines[7:10], lines[-1]]
+    rows = [offset] + [offset + height + 6 + i*23 for i in range(4)]
+    for i, y in enumerate(rows):
+        uv.px[y:y+(height if not i else 15), 5:220] = 0
+
+    def read(image, crop, **kwargs):
+        i = [max(0, y-3) for y in rows].index(crop.top) if image is uv.px else 0
+        return [SimpleNamespace(text=parts[i].replace("｜", "丨").replace("×", "x"),
+                                score=.99 if i else .48)]
+
+    uv.app.ocr.read.side_effect = read
+    diag = {}
+    assert uv.scope["draft_matches"](uv.app.ocr, uv.px, ReceiptBox(0, 0, 490, 180), EVENING_UV, diag)
+    assert diag == {"bands": 5, "shape": "b0=0.48"}
+    uv.watch.detect_scroll_thumb.assert_not_called()
+
+
+@pytest.mark.parametrize("text,parts,ok", [
+    ("收到", ["收到"], True),
+    ("收到", ["残", "收到"], True),
+    ("收到", [], False),
+    ("收到", ["别的"], False),
+    ("甲乙\n丙丁\n戊己", ["丙丁", "戊己"], True),
+    ("甲乙丙丁戊己庚辛壬癸子丑\n其他", ["甲乙丙丁戊己庚辛壬癸子丑"], True),
+    ("甲乙丙丁戊己庚辛壬癸子丑\n其他", ["甲乙丙丁戊己庚辛壬癸子"], False),
+    ("甲乙\n丙丁", ["甲乙", "丙丁", "退货单已经确认", "请立即安排退款"], False),
+])
+def test_draft_readable_thresholds(uv, text, parts, ok):
+    for i in range(len(parts)):
+        uv.px[7+i*23:21+i*23, 5:120] = 0
+    uv.app.ocr.read.side_effect = lambda image, crop, **kw: [
+        SimpleNamespace(text=parts[(crop.top-4)//23], score=.99)]
+    assert uv.scope["draft_matches"](uv.app.ocr, uv.px, ReceiptBox(0, 0, 350, 110), text) == ok

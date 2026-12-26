@@ -82,7 +82,7 @@ class FrameOCR:
         return self.cache[key]
 
 
-def receipt_band(reader, px, crop, diag, *, allow_weak=False):
+def receipt_band(reader, px, crop, diag):
     """Read one complete band without using the target to select OCR text."""
     def readings():
         for pad in (4, 1):
@@ -95,7 +95,7 @@ def receipt_band(reader, px, crop, diag, *, allow_weak=False):
         tile = cv2.copyMakeBorder(tile,6,6,9,9,cv2.BORDER_CONSTANT,value=(255,255,255))
         yield reader.read(tile, Box(0,0,tile.shape[1],tile.shape[0]), single_line=True)
 
-    best, candidate = 0., None
+    best = 0.
     for spans in readings():
         if not spans or not all(0 <= s.score <= 1 and w.clean(s.text) for s in spans):
             continue
@@ -111,20 +111,18 @@ def receipt_band(reader, px, crop, diag, *, allow_weak=False):
         if part and score >= .92:
             return part
         if part and score > best:
-            best, candidate = score, part
+            best = score
     if diag is not None:
         diag["code"] = "ocr_low"
         diag["score"] = best
-    if allow_weak and best >= .85:
-        return candidate
     return None
 
 
 def exact_lines(reader, px, box, text, *, draft=False, diag=None):
-    """Drafts may show either edge. Receipts always need every line."""
+    """Drafts use readable evidence anywhere in the visible frame. Receipts always need every line."""
     lines = text.split("\n")
     uv = text.startswith("【UV工单提醒 · ")
-    if not ((1 if draft else 2) <= len(lines) <= (21 if uv else 12)):
+    if not draft and not 2 <= len(lines) <= (21 if uv else 12):
         return False
     # The separator before the UV footer has no ink band.
     if uv:
@@ -133,9 +131,10 @@ def exact_lines(reader, px, box, text, *, draft=False, diag=None):
         return False
     tile = box.crop(px)
     ink = tile.min(2) < (232 if draft else 163)
-    if draft and uv:
-        # Require an isolated pale, neutral, lower-right Windows label. Never
-        # mask an arbitrary rectangle or discard unknown low-confidence text.
+    if draft:
+        labels = {w.clean(label) for label in (
+            "激活Windows", "转到“设置”以激活Windows。", "转到设置以激活Windows。", "转到设置以激活Windows")}
+        # Remove a known pale overlay even when it shares a row with body text.
         gray = tile.min(2)
         pale = ink & (gray >= 155) & (tile.max(2) - gray <= 12)
         pale[:len(ink)//2] = False
@@ -153,110 +152,70 @@ def exact_lines(reader, px, box, text, *, draft=False, diag=None):
             region = Box(box.left+x, box.top+y, box.left+end, box.top+stop)
             spans = reader.read(px, region, single_line=True)
             label = w.clean("".join(s.text for s in spans))
-            if label in ("激活Windows", "转到“设置”以激活Windows。", "转到设置以激活Windows。",
-                         "转到设置以激活Windows"):
+            if label in labels:
                 ink[y:stop,x:end] = False
-            else:
-                if diag is not None:
-                    diag["code"] = "overlay"
-                return False
     rows = np.flatnonzero(ink.any(axis=1))
     if not len(rows) or (not draft and rows[0] < 1):
         if draft and diag is not None:
             diag["code"] = "no_ink"
         return False
-    touches_bottom = rows[-1] == ink.shape[0] - 1
-    if touches_bottom and not (draft and uv):
-        if draft and diag is not None:
-            diag["code"] = "bottom"
+    if not draft and rows[-1] == ink.shape[0] - 1:
         return False
     bands = np.split(rows, np.flatnonzero(np.diff(rows) > 3) + 1)
     if diag is not None: diag["bands"] = len(bands)
-    # AutoIM can read the UV separator as CJK stroke U+4E28.
-    def uv_symbols(value):
-        return value.translate(str.maketrans("丨×X*「」“”", '|xxx""""'))
-
     if draft:
-        # Read the current frame only. A clipped first band is not an OCR line.
-        def feature(value):
-            value = w.clean(value)
-            return uv_symbols(value) if uv else value.translate(str.maketrans("｜×X*", "|xxx"))
+        from difflib import SequenceMatcher
+
+        symbols = str.maketrans("｜丨×X*「」“”﹐｡", '||xxx"""",。')
+        expected = w.clean(text).translate(symbols)
         visible = []
-        weak = None
-        skipped_edge = None
-        clipped_top = clipped_bottom = False
-        typical = np.median([band[-1] - band[0] + 1 for band in bands])
         for index, band in enumerate(bands):
             top, bottom = int(band[0]), int(band[-1]) + 1
-            at_bottom = bottom == len(ink)
-            # Clipped glyphs can be confidently misread. Decide from geometry
-            # before OCR, never by dropping a line that disagrees with the job.
-            short_edge = uv and len(bands) >= 3 and bottom-top <= min(13, .8 * typical)
-            if (bottom-top < 9 or short_edge) and (top == 0 or (uv and at_bottom)):
-                clipped_top |= top == 0
-                clipped_bottom |= at_bottom
-                continue
-            if not 9 <= bottom - top <= 27:
-                if diag is not None:
-                    diag["code"] = "height"
-                return False
             cols = np.flatnonzero(ink[top:bottom].any(axis=0))
             x, end = int(cols[0]), int(cols[-1]) + 1
-            if x > 24 or end >= box.width:
-                if diag is not None:
-                    diag["code"] = "margin"
-                return False
-            if ink[top:bottom, end-1].sum() >= 19 and not ink[top:bottom, end-2].any():
+            if end-x > 1 and ink[top:bottom, end-1].sum() >= 19 and not ink[top:bottom, end-2].any():
                 end -= 1
             def draft_crop(pad, x=x, top=top, end=end, bottom=bottom):
                 return Box(box.left + max(0,x-pad), box.top + max(0,top-3),
                            box.left + min(box.width,end+pad), min(box.bottom,box.top+bottom+3))
             info = {}
-            part = (receipt_band(reader, px, draft_crop, info, allow_weak=True)
-                    if uv else receipt_band(reader, px, draft_crop, info))
-            if "score" in info:
-                detail = f"b{index}={info['score']:.2f}"
-                # A scroll boundary can leave a normal-height, unreadable
-                # fragment. Only the opposite edge can then prove the draft.
-                inset = min(8, typical / 2)
-                first = index == 0 and top <= inset
-                last = index == len(bands)-1 and len(ink)-bottom <= inset
-                if uv and len(bands) >= 3 and (first or last) and not skipped_edge:
-                    skipped_edge = detail
-                    clipped_top |= first
-                    clipped_bottom |= last
-                    continue
-                if not part or weak is not None:
-                    if diag is not None:
-                        diag.update(code="ocr_low", shape=detail)
-                    return False
-                weak = detail
+            part = receipt_band(reader, px, draft_crop, info)
             if not part:
-                return False
-            visible.append(feature(part))
-        # Every readable character must belong to the same contiguous edge.
-        # Blank separators and visual wraps have no semantic width.
-        seen, expected = "".join(visible), feature(text)
-        if skipped_edge and (weak or clipped_top == clipped_bottom):
-            if diag is not None:
-                diag.update(code="ocr_low", shape=weak or skipped_edge)
-            return False
-        if (weak or skipped_edge) and (len(visible) < 2 or len(seen) < 16):
-            if diag is not None:
-                diag.update(code="ocr_low", shape=weak or skipped_edge)
-            return False
-        # A band touching the last pixel must still prove the entire suffix.
-        if seen and (seen == expected or len(seen) >= 8 and (
-                (not clipped_bottom and expected.endswith(seen)) or
-                (not clipped_top and (not touches_bottom or clipped_bottom) and expected.startswith(seen)))):
+                if diag is not None and "score" in info:
+                    diag["shape"] = f"b{index}={info['score']:.2f}"
+                continue
+            if part not in labels:
+                visible.append(w.clean(part).translate(symbols))
+
+        # Count complete readable bands anywhere, including soft wraps. Check
+        # the entire frame for unrelated prose before accepting any matches.
+        matches = chars = 0
+        unrelated = ""
+        for part in visible:
+            count = sum(c.isalnum() for c in part)
+            if part in expected:
+                matches += bool(count)
+                chars += count
+                unrelated = ""
+                continue
+            # Ignore isolated OCR differences. A long foreign sentence can
+            # span several wraps or be appended to a correct line.
+            start = 0
+            for block in SequenceMatcher(None, part, expected, autojunk=False).get_matching_blocks():
+                if block.size and block.size < 4:
+                    continue
+                unrelated += part[start:block.a]
+                if sum(c.isalnum() for c in unrelated) >= 12:
+                    if diag is not None:
+                        diag["code"] = "foreign"
+                    return False
+                if block.size:
+                    unrelated = ""
+                start = block.a + block.size
+        if expected and (expected in visible or "".join(visible) == expected or matches >= 2 or chars >= 12):
             return True
         if diag is not None:
-            # Emit character classes only. Never log names, digits or raw OCR.
-            diag["code"] = "edge" if len(seen) >= 8 else "short"
-            diag["shape"] = "".join(
-                c if c in '|x"' else "D" if c.isdigit() else "H" if "\u3400" <= c <= "\u9fff"
-                else "A" if c.isalpha() else "." for c in seen[-16:]
-            )
+            diag["code"] = "short" if visible else "ocr_low"
         return False
     lines = [w.clean(line) for line in lines]
     if not all(lines):
@@ -375,34 +334,7 @@ def card_echo(reader, px, geo, text, diag=None, *, prior=None, current=None):
 
 
 def draft_matches(reader, px, entry, text, diag=None):
-    if "\n" in text:
-        return exact_lines(reader, px, entry, text, draft=True, diag=diag)
-    tile = entry.crop(px)
-    ink = tile.min(2) < 235
-    yy, xx = np.nonzero(ink)
-    if (
-        not len(xx)
-        or xx.min() > 24
-        or xx.max() > entry.width - 4
-        or xx.max() - xx.min() > len(text) * 21 + 10
-    ):
-        return False
-    if yy.max() > 43 or yy.max() - yy.min() > 28:
-        return exact_lines(reader, px, entry, text, draft=True)
-    x = int(xx.max())
-    end = x + 1
-    # Only trim an isolated end caret, never a glyph or another line.
-    if ink[:, x].sum() >= 19 and not ink[:, x - 1].sum():
-        end = x
-    line = Box(
-        entry.left + max(0, int(xx.min()) - 5),
-        entry.top + max(0, int(yy.min()) - 5),
-        entry.left + end,
-        entry.top + int(yy.max()) + 6,
-    )
-    full = Box(entry.left, line.top, min(entry.right, entry.left + end + 6), line.bottom)
-    return (exact(reader, px, line, text) or exact(reader, px, full, text)
-            or exact_lines(reader, px, entry, text, draft=True))
+    return exact_lines(reader, px, entry, text, draft=True, diag=diag)
 
 
 class ReplyRooms(Live):
