@@ -183,6 +183,7 @@ def exact_lines(reader, px, box, text, *, draft=False, diag=None):
             return uv_symbols(value) if uv else value.translate(str.maketrans("｜×X*", "|xxx"))
         visible = []
         weak = None
+        skipped_edge = None
         clipped_top = clipped_bottom = False
         typical = np.median([band[-1] - band[0] + 1 for band in bands])
         for index, band in enumerate(bands):
@@ -215,6 +216,16 @@ def exact_lines(reader, px, box, text, *, draft=False, diag=None):
                     if uv else receipt_band(reader, px, draft_crop, info))
             if "score" in info:
                 detail = f"b{index}={info['score']:.2f}"
+                # A scroll boundary can leave a normal-height, unreadable
+                # fragment. Only the opposite edge can then prove the draft.
+                inset = min(8, typical / 2)
+                first = index == 0 and top <= inset
+                last = index == len(bands)-1 and len(ink)-bottom <= inset
+                if uv and len(bands) >= 3 and (first or last) and not skipped_edge:
+                    skipped_edge = detail
+                    clipped_top |= first
+                    clipped_bottom |= last
+                    continue
                 if not part or weak is not None:
                     if diag is not None:
                         diag.update(code="ocr_low", shape=detail)
@@ -226,9 +237,13 @@ def exact_lines(reader, px, box, text, *, draft=False, diag=None):
         # Every readable character must belong to the same contiguous edge.
         # Blank separators and visual wraps have no semantic width.
         seen, expected = "".join(visible), feature(text)
-        if weak and (len(visible) < 2 or len(seen) < 16):
+        if skipped_edge and (weak or clipped_top == clipped_bottom):
             if diag is not None:
-                diag.update(code="ocr_low", shape=weak)
+                diag.update(code="ocr_low", shape=weak or skipped_edge)
+            return False
+        if (weak or skipped_edge) and (len(visible) < 2 or len(seen) < 16):
+            if diag is not None:
+                diag.update(code="ocr_low", shape=weak or skipped_edge)
             return False
         # A band touching the last pixel must still prove the entire suffix.
         if seen and (seen == expected or len(seen) >= 8 and (
