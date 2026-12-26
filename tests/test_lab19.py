@@ -503,3 +503,38 @@ def test_visible_draft_edges(uv, mode):
     assert result["state"] == ("ready" if mode in ("head", "tail") else "draft")
     uv.composer.assert_called_once()
     uv.watch.detect_scroll_thumb.assert_not_called()
+
+@pytest.mark.parametrize("fault", ["", "wrong_qty", "extra", "low", "blank", "prefix", "missing"])
+def test_evening_uv_bottom_edge_autoim(uv, fault):
+    footer = "如有已完成制作的订单，记得及时去「肆计包装」小程序更新状态，感谢配合！"
+    text = "\n".join(["【UV工单提醒 · 晚间清单】2026-12-26（试发）", "当前累计待制作共 8 单，",
+                      *[f"{i}. 示例｜礼盒×5套" for i in range(1, 8)],
+                      "8. 示例客户｜茶礼半斤（红色）×10套", "", footer])
+    uv.app.offer = (1, "ticket", text, 76.)
+    uv.composer.return_value = ("draft", uv.entry, None)
+    parts = ["8.示例客户丨茶礼半斤（红色）x10套", footer[:16], footer[16:].replace("「", "“").replace("」", "”")]
+    if fault == "wrong_qty":
+        parts[0] = parts[0].replace("10", "11")
+    if fault == "extra":
+        parts[0] += "他稿"
+    if fault == "prefix":
+        parts = text.splitlines()[:3]
+    if fault == "missing":
+        parts[-1] = parts[-1][:-1]
+    rows = [399, 443, 466]
+    if fault != "blank":
+        for y in rows:
+            uv.px[y:y+14, 14:260] = 0
+
+    def read(image, box, **kwargs):
+        i = rows.index(box.top + 3) if image is uv.px else 0
+        return [SimpleNamespace(text=parts[i], score=.91 if fault == "low" else .945)]
+
+    uv.app.ocr.read.side_effect = read
+    result = uv.app.action(uv.frame, 1, "D")
+    assert result["state"] == ("draft" if fault else "ready")
+    if fault:
+        code, bands, shape = result["vCode"].split(":")
+        assert code == {"blank": "no_ink", "low": "ocr_low"}.get(fault, "edge")
+        assert int(bands) == (0 if fault == "blank" else 3)
+        assert len(shape) <= 16 and set(shape) <= set('DHA.|x"')

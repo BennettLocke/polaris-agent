@@ -263,6 +263,10 @@ sealed partial class Observer {
         using(var b=bound.Paint(3)){
             ChatSame(b);
             var result=await Call(op,active,0,b);
+            if(op=='D' && result.state=="draft" && Regex.IsMatch(result.vCode??"",
+                @"\A(?:no_ink|bottom|height|margin|ocr_low|short|edge|mismatch):[0-9]{1,4}:[DHA.|x""]{0,16}\z"))
+                Lab.Log("delivery",new{at=Lab.Now,g=active,action="draft-check",
+                    reason="draft_ocr_mismatch",detail=result.vCode});
             await WaitForIdle(Now+10000,"inspect-input");
             CheckNow();
             Require(result.state==(op=='E'?"blank":"ready"),op+"-"+result.state);
