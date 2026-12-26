@@ -154,13 +154,9 @@ def work_reminder_text(task):
         "formal",
         "revision",
         "is_test",
-        "today_total",
-        "today_made",
-        "today_unmade",
-        "yesterday_unmade",
-        "older_unmade",
+        "unmade_total",
+        "cycle_made",
         "items",
-        "truncated_total",
     }
     check(type(x) is dict and set(x) == keys, "工作提醒结构不完整")
     check(task.get("kind") == "工作提醒" and task.get("items") == [], "工作提醒任务类型错误")
@@ -210,76 +206,46 @@ def work_reminder_text(task):
             and x["revision"] == 0,
             "测试工作群校验失败",
         )
-    for k in ("today_total", "today_made", "today_unmade", "yesterday_unmade", "older_unmade", "truncated_total"):
-        check(type(x[k]) is int and 0 <= x[k] <= 99999, "工作提醒计数无效")
-    raw_items = x["items"]
-    check(type(raw_items) is list and len(raw_items) <= 10, "工作提醒清单条数超限")
-    if slot == "evening":
-        check(len(raw_items) == 0 and x["truncated_total"] == 0, "傍晚提醒不含明细清单")
-
+    total, made = x["unmade_total"], x["cycle_made"]
+    check(all(type(n) is int and 0 <= n <= 99999 for n in (total, made)), "工作提醒计数无效")
+    items = x["items"]
+    check(type(items) is list and len(items) <= min(15, total), "工作提醒清单条数超限")
+    title = {"evening": "傍晚", "night": "晚间清单", "morning": "晨间排产"}[slot]
     suffix = "（试发）" if x["is_test"] else ""
-    rows = []
+    rows = [f"【UV工单提醒 · {title}】{date}{suffix}"]
     if slot == "evening":
-        rows.append(f"UV工单提醒·傍晚 {date}{suffix}")
-        if x["today_unmade"] > 0:
-            rows.append(f"今日共{x['today_total']}单，已完成{x['today_made']}单，待完成{x['today_unmade']}单")
-            rows.append("请安排进度，明细请看北极星网站")
-        else:
-            rows.append(f"今日共{x['today_total']}单，已全部完成，无待做工单")
-    elif slot == "night":
-        rows.append(f"UV工单提醒·晚间 {date} 待做{x['today_unmade']}单{suffix}")
-        if x["today_unmade"] == 0:
-            check(len(raw_items) == 0 and x["truncated_total"] == 0)
-            rows.append(f"今日共{x['today_total']}单，已全部完成，无待做工单")
-        else:
-            for idx, item in enumerate(raw_items, 1):
-                check(type(item) is dict and set(item) == {"customer", "goods", "qty", "tag"})
-                customer = _reminder_field(item["customer"], 12, True)
-                goods = _reminder_field(item["goods"], 16, False)
-                tag = _reminder_field(item["tag"], 12, True)
-                qty = item["qty"]
-                check(type(qty) is int and 0 <= qty <= 999999)
-                label = f"{customer} {goods}" if customer else goods
-                line_text = f"{idx}. {label} {qty}套" + (f"（{tag}）" if tag else "")
-                rows.append(line_text)
-            if x["truncated_total"] > 0:
-                check(x["truncated_total"] == x["today_unmade"] and x["today_unmade"] > len(raw_items))
-                rows.append(f"……等共 {x['truncated_total']} 单，其余请看北极星网站")
-            elif not raw_items:
-                rows.append("明细请看北极星网站")
+        check(not items, "傍晚提醒不含明细清单")
+        rows.extend([
+            f"当前累计未完成共 {total} 单（今日已完成 {made} 单）。",
+            "• 如有礼盒还未配送过去，请及时联系我们跟进；",
+            "• 如有已做好的订单，麻烦及时在「肆计包装」小程序更新完成状态，辛苦啦！",
+        ])
     else:
-        rows.append(f"UV工单提醒·遗留 {date} 昨日{x['yesterday_unmade']}单{suffix}")
-        if x["yesterday_unmade"] == 0 and x["older_unmade"] == 0:
-            check(len(raw_items) == 0 and x["truncated_total"] == 0)
-            rows.append("昨日礼盒工单已全部完成，无遗留积压")
+        if slot == "night":
+            rows.append(f"当前累计待制作共 {total} 单，以下为前 15 条未完成明细：" if total else
+                        "当前暂无待制作未完成工单，辛苦啦！")
         else:
-            if x["yesterday_unmade"] == 0:
-                check(len(raw_items) == 0 and x["truncated_total"] == 0)
-                rows.append("昨日礼盒工单已完成，无新增遗留")
-            else:
-                for idx, item in enumerate(raw_items, 1):
-                    check(type(item) is dict and set(item) == {"customer", "goods", "qty", "tag"})
-                    customer = _reminder_field(item["customer"], 12, True)
-                    goods = _reminder_field(item["goods"], 16, False)
-                    tag = _reminder_field(item["tag"], 12, True)
-                    qty = item["qty"]
-                    check(type(qty) is int and 0 <= qty <= 999999)
-                    label = f"{customer} {goods}" if customer else goods
-                    line_text = f"{idx}. {label} {qty}套" + (f"（{tag}）" if tag else "")
-                    rows.append(line_text)
-                if x["truncated_total"] > 0:
-                    check(x["truncated_total"] == x["yesterday_unmade"] and x["yesterday_unmade"] > len(raw_items))
-                    rows.append(f"……等共 {x['truncated_total']} 单，其余请看北极星网站")
-                elif not raw_items:
-                    rows.append("昨日遗留明细请看北极星网站")
-            if x["older_unmade"] > 0:
-                rows.append(f"另前日及更早积压 {x['older_unmade']} 单")
-
-    check(2 <= len(rows) <= 12, "工作提醒行数超限")
-    check(all(1 <= len(r) <= 36 for r in rows), "工作提醒单行超过36字")
-    msg = "\n".join(rows)
-    check(len(msg) <= 600, "工作提醒总长超过600字")
-    return msg
+            status = f"当前累计还有 {total} 单未制作，前 15 条待制作明细：" if total else "当前暂无待制作积压单。"
+            rows.append(f"早上好！上一轮共已完成 {made} 单，{status}")
+        for i, item in enumerate(items, 1):
+            check(type(item) is dict and set(item) == {"customer", "goods", "color", "qty"}, "提醒明细无效")
+            customer = _reminder_field(item["customer"], 12)
+            goods = _reminder_field(item["goods"], 16)
+            color = _reminder_field(item["color"], 12, True)
+            qty = item["qty"]
+            check(type(qty) is str and re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{0,5}[1-9])?", qty), "数量无效")
+            tag = f"（{color}）" if color else ""
+            rows.append(f"{i}. {customer}｜{goods}{tag}×{qty}套")
+        if total > len(items):
+            rows.append(f"其余 {total - len(items)} 单请在「肆计包装」小程序查看")
+        rows.append("")
+        if slot == "night":
+            rows.append("如有已完成制作的订单，记得及时去「肆计包装」小程序更新状态，感谢配合！")
+        else:
+            if total:
+                rows.append("• 请核对一下之前未送过去的礼盒是否已配送到位，如有送到请及时安排制作；")
+            rows.append("• 做好后麻烦及时在「肆计包装」小程序更新完成状态！")
+    return "\n".join(rows)
 
 
 def channel_reply_text(task):

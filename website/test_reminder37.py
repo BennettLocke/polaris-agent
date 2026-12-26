@@ -96,7 +96,7 @@ class Reminder37Tests(unittest.TestCase):
         if editor36:
             kw["editor36"] = True
         if reminder37:
-            kw["reminder37"] = True
+            kw["reminderCycle"] = True
         if ops33:
             kw.update(
                 desk="ready",
@@ -140,7 +140,7 @@ class Reminder37Tests(unittest.TestCase):
         self.assertFalse(cfg["enabled"])
         self.assertEqual(cfg["target_group"], "北极星测试群")
         self.assertEqual(cfg["scope"], "all")
-        self.assertEqual(cfg["max_items"], 6)
+        self.assertEqual(cfg["max_items"], 15)
         self.assertEqual(cfg["day_mode"], "daily")
         self.assertEqual(cfg["slots"]["evening"]["time"], "18:00")
         self.assertEqual(cfg["slots"]["night"]["time"], "22:30")
@@ -189,8 +189,8 @@ class Reminder37Tests(unittest.TestCase):
         now = bj("2026-12-25 00:05:00")
         calls = []
 
-        def fake_fetch(biz_date, scope, limit):
-            calls.append((biz_date, scope, limit))
+        def fake_fetch(biz_date, scope, limit, **kwargs):
+            calls.append((biz_date, scope, limit, kwargs))
             return sample_summary(date=biz_date, yesterday_unmade=2, older_unmade=3)
 
         with patch.object(p, "clock", return_value=now):
@@ -202,13 +202,13 @@ class Reminder37Tests(unittest.TestCase):
             r37.tick(self.orders_path, now + 60, fetcher=fake_fetch)
             snap = self.get()
 
-        self.assertEqual(calls, [("2026-12-25", "all", 20)])
+        self.assertEqual(calls, [("2026-12-25", "all", 20, {"slot": "morning", "morning_time": "00:00"})])
         runs = snap["workReminder"]["runs"]
         self.assertEqual(len(runs), 1)
         self.assertEqual(runs[0]["id"], "uv:2026-12-25:morning:北极星测试群")
         self.assertEqual(runs[0]["status"], "queued")
-        self.assertIn("另前日及更早积压 3 单", runs[0]["previewText"])
-        self.assertIn("UV工单提醒·遗留 2026-12-25 昨日2单", runs[0]["previewText"])
+        self.assertIn("其余 3 单请在「肆计包装」小程序查看", runs[0]["previewText"])
+        self.assertIn("【UV工单提醒 · 晨间排产】2026-12-25", runs[0]["previewText"])
 
         # Complete delivery via B
         with patch.object(p, "clock", return_value=now):
@@ -241,7 +241,7 @@ class Reminder37Tests(unittest.TestCase):
             with p.store(self.orders_path) as db:
                 p.put(db, "cool", 0)
             # Formal scheduled 18:00 tick STILL runs with its own uv: key!
-            r37.tick(self.orders_path, now, fetcher=lambda d, s, l: sample_summary(date=d, today_unmade=5))
+            r37.tick(self.orders_path, now, fetcher=lambda d, s, l, **kw: sample_summary(date=d, today_unmade=5))
 
         ids = [r["id"] for r in self.get()["workReminder"]["runs"]]
         self.assertIn("uv:2026-12-25:evening:北极星测试群", ids)
@@ -340,7 +340,7 @@ class Reminder37Tests(unittest.TestCase):
             self.poll_b(reminder37=True)
 
             # Reminder tick fetches ERP but stays pending_enqueue while purchase jobs are queued
-            r37.tick(self.orders_path, now, fetcher=lambda d, s, l: sample_summary(date=d, today_unmade=4))
+            r37.tick(self.orders_path, now, fetcher=lambda d, s, l, **kw: sample_summary(date=d, today_unmade=4))
             runs = self.get()["workReminder"]["runs"]
             self.assertEqual(runs[0]["status"], "pending_enqueue")
             self.assertEqual(runs[0]["jobId"], "")
@@ -370,8 +370,8 @@ class Reminder37Tests(unittest.TestCase):
             r37.tick(
                 self.orders_path,
                 now,
-                fetcher=lambda d, s, l: sample_summary(
-                    date=d, today_total=5, today_made=5, today_unmade=0, today_items=[]
+                fetcher=lambda d, s, l, **kw: sample_summary(
+                    date=d, today_total=5, today_made=5, today_unmade=0, today_items=[], yesterday_unmade=0, older_unmade=0
                 ),
             )
         runs = self.get()["workReminder"]["runs"]
@@ -379,7 +379,7 @@ class Reminder37Tests(unittest.TestCase):
         self.assertEqual(runs[0]["jobId"], "")
         self.assertEqual(self.get()["jobs"], [])
 
-        # Preview with 9 unmade items -> default max_items=6 folds cleanly + sanitizes dangerous chars
+        # Old ERP only supplies yesterday and today details. Never render remarks.
         dirty_items = [
             {
                 "id": i,
@@ -401,15 +401,14 @@ class Reminder37Tests(unittest.TestCase):
         self.assertEqual(prev.status_code, 200)
         text = prev.json["text"]
         lines = text.split("\n")
-        self.assertLessEqual(len(lines), 12)
-        self.assertLessEqual(len(text), 600)
-        self.assertTrue(all(len(line) <= 36 for line in lines), lines)
-        self.assertIn("……等共 9 单，其余请看北极星网站", lines[-1])
-        self.assertIn("丝印", lines[1])
+        self.assertEqual(prev.json["itemCount"], 12)
+        self.assertIn("其余 1 单请在「肆计包装」小程序查看", lines)
+        self.assertIn("（红金）×500套", lines[4])
+        self.assertNotIn("丝印", text)
         for bad in ("@", "13800138000", "http", "<script>", "\r"):
             self.assertNotIn(bad, text)
 
-        # Morning preview with max_items=10, 12 yesterday items, and older_unmade=4 still <= 12 lines!
+        # A saved legacy cap does not shorten the 15 detail rows.
         with patch.object(
             r37,
             "fetch_summary",
@@ -418,9 +417,96 @@ class Reminder37Tests(unittest.TestCase):
             mprev = self.post("reminderPreview", slot="morning", date="2026-12-25", max_items=10)
         self.assertEqual(mprev.status_code, 200)
         mlines = mprev.json["text"].split("\n")
-        self.assertLessEqual(len(mlines), 12)
-        self.assertIn("……等共 12 单，其余请看北极星网站", mlines)
-        self.assertEqual(mlines[-1], "另前日及更早积压 4 单")
+        self.assertEqual(len(mlines), 21)
+        self.assertIn("其余 8 单请在「肆计包装」小程序查看", mlines)
+        self.assertTrue(mlines[16].startswith("15. "))
+
+    def test_cycle_preview_and_manual_isolation(self):
+        slots = self.get()["workReminder"]["config"]["slots"]
+        slots["morning"]["time"] = "08:30"
+        self.assertEqual(self.save_config(slots=slots, scope="uv_only").status_code, 200)
+        for slot, total, made in (("evening", 4, 0), ("night", 3, 1), ("morning", 1, 3)):
+            data = sample_summary()
+            data["reminder"] = {
+                "slot": slot,
+                "unmade_total": total,
+                "cycle_made": made,
+                "unmade_items": [
+                    {
+                        "customer_name": "示例客户",
+                        "goods_name": "礼盒",
+                        "color": "",
+                        "quantity": "10.25",
+                    },
+                    {"customer_name": "乙", "goods_name": "茶盒", "color": "红", "quantity": "10.000"},
+                    {"customer_name": "丙", "goods_name": "礼盒", "color": "", "quantity": "5"},
+                ][:total],
+            }
+            with patch.object(r37, "fetch_summary", return_value=data) as fetch:
+                prev = self.post("reminderPreview", slot=slot, date="2026-12-25")
+                self.assertEqual(prev.json["itemCount"], total)
+                fetch.assert_called_once_with(
+                    "2026-12-25",
+                    "uv_only",
+                    20,
+                    slot=slot,
+                    morning_time="08:30",
+                    as_of="2026-12-25T" + slots[slot]["time"] + ":00",
+                )
+                self.assertFalse(self.get()["workReminder"]["runs"])
+                if slot != "evening":
+                    self.assertIn("1. 示例客户｜礼盒×10.25套", prev.json["text"])
+                if slot == "night":
+                    self.assertIn("2. 乙｜茶盒（红）×10套", prev.json["text"])
+        with patch.object(r37, "fetch_summary", return_value=data) as fetch:
+            trial = self.post("reminderTest", slot="morning", date="2026-12-25", revision=1)
+            self.assertTrue(trial.json["runId"].startswith("uv-test:"))
+            self.assertEqual(trial.json["text"].replace("（试发）", ""), prev.json["text"])
+            self.assertEqual(fetch.call_args.kwargs["morning_time"], "08:30")
+            self.assertEqual(len(self.get()["workReminder"]["runs"]), 1)
+
+
+    def test_cycle_truncation_and_zero_override_old_counts(self):
+        for total in (0, 19):
+            data = sample_summary()
+            data["reminder"] = {
+                "slot": "night",
+                "unmade_total": total,
+                "cycle_made": 3,
+                "unmade_items": sample_summary(today_unmade=total)["today_unmade_items"],
+            }
+            with patch.object(r37, "fetch_summary", return_value=data) as fetch:
+                prev = self.post("reminderPreview", slot="night", date="2026-12-25", time="21:15")
+                self.assertEqual(fetch.call_args.kwargs["as_of"], "2026-12-25T21:15:00")
+                self.assertEqual(prev.json["itemCount"], total)
+                self.assertEqual(prev.json["wouldSkipZero"], total == 0)
+                if total:
+                    self.assertIn("15. 武夷茶业15｜", prev.json["text"])
+                    self.assertNotIn("16. ", prev.json["text"])
+                    self.assertIn("其余 4 单请在「肆计包装」小程序查看", prev.json["text"])
+                else:
+                    self.assertIn("当前暂无待制作未完成工单，辛苦啦！", prev.json["text"])
+                    self.assertNotIn("明细", prev.json["text"])
+
+
+    def test_cycle_http_precedence_and_validation(self):
+        env = {"POLARIS_ERP_BASE_URL": "https://erp.example.invalid", "POLARIS_ERP_READ_TOKEN": "test"}
+
+        def fetch(r):
+            data = {"ok": True, "counts": None, "reminder": r}
+            with patch.object(r37, "urlopen", return_value=BytesIO(json.dumps(data).encode())):
+                return r37.fetch_summary("2026-12-25", env=env, slot="morning", morning_time="08:30")
+
+        r = {"slot": "morning", "unmade_total": 0, "cycle_made": 3, "unmade_items": []}
+        self.assertEqual(fetch(r)["reminder"], r)
+        for invalid in (
+            None,
+            r | {"slot": "night"},
+            r | {"cycle_made": True},
+            r | {"unmade_total": -1},
+        ):
+            with self.assertRaises(ValueError):
+                fetch(invalid)
 
     # 8. ERP failure retries twice with backoff inside 30-min window, then marks erp_failed, never sends empty msg
     def test_erp_failure_backoff_retries_twice_and_never_sends(self):
@@ -428,7 +514,7 @@ class Reminder37Tests(unittest.TestCase):
         t0 = bj("2026-12-25 22:30:00")
         attempts = []
 
-        def broken_fetch(biz_date, scope, limit):
+        def broken_fetch(biz_date, scope, limit, **kwargs):
             attempts.append((biz_date, scope))
             raise ValueError("ERP接口请求超时")
 
@@ -475,18 +561,21 @@ class Reminder37Tests(unittest.TestCase):
             return BytesIO(json.dumps(sample_summary()).encode("utf-8"))
 
         with patch.object(r37, "urlopen", side_effect=fake_urlopen):
-            out = r37.fetch_summary("2026-12-25", "all", 20, env=env)
+            out = r37.fetch_summary("2026-12-25", "all", 20, env=env, slot="night", morning_time="09:00", as_of="2026-12-25T22:30:00")
         self.assertTrue(out["ok"])
         self.assertIn("/api/workflow/orders/uv-reminder-summary?", seen["url"])
         self.assertIn("date=2026-12-25", seen["url"])
         self.assertIn("scope=all", seen["url"])
+        self.assertIn("slot=night", seen["url"])
+        self.assertIn("morning_time=09%3A00", seen["url"])
+        self.assertIn("as_of=2026-12-25T22%3A30%3A00", seen["url"])
         self.assertEqual(seen["headers"].get("X-sj-agent-token"), "tok-abc")
         self.assertLessEqual(seen["timeout"], 5)
 
         # ok != true rejected
         with patch.object(r37, "urlopen", return_value=BytesIO(b'{"ok":false}')):
             with self.assertRaises(ValueError):
-                r37.fetch_summary("2026-12-25", "all", 20, env=env)
+                r37.fetch_summary("2026-12-25", "all", 20, env=env, slot="night", morning_time="09:00", as_of="2026-12-25T22:30:00")
 
         # HTTP 500 / 401 / timeout normalized without leaking token
         for err in (
@@ -496,7 +585,7 @@ class Reminder37Tests(unittest.TestCase):
         ):
             with patch.object(r37, "urlopen", side_effect=err):
                 with self.assertRaises(ValueError) as ctx:
-                    r37.fetch_summary("2026-12-25", "all", 20, env=env)
+                    r37.fetch_summary("2026-12-25", "all", 20, env=env, slot="night", morning_time="09:00", as_of="2026-12-25T22:30:00")
                 self.assertNotIn("tok-abc", str(ctx.exception))
 
     # 10. reminder37 capability negotiation: legacy B never pulls work_reminder
@@ -505,16 +594,16 @@ class Reminder37Tests(unittest.TestCase):
         now = bj("2026-12-25 18:05:00")
         with patch.object(p, "clock", return_value=now):
             self.set_time(now)
-            # Legacy B polls WITHOUT reminder37 -> server advertises reminder37=True, but does NOT enqueue/deliver
-            legacy_reply = self.poll_b(reminder37=False).json
-            self.assertTrue(legacy_reply["reminder37"])
-            r37.tick(self.orders_path, now, fetcher=lambda d, s, l: sample_summary(date=d, today_unmade=3))
+            # The previous client can still poll, but cannot receive the new payload.
+            legacy_reply = self.b("poll", editor36=True, reminder37=True).json
+            self.assertTrue(legacy_reply["reminderCycle"])
+            r37.tick(self.orders_path, now, fetcher=lambda d, s, l, **kw: sample_summary(date=d, today_unmade=3))
             self.assertEqual(self.get()["workReminder"]["runs"][0]["status"], "pending_enqueue")
             self.assertIsNone(self.poll_b(reminder37=False).json["job"])
 
-            # Upgraded B polls WITH reminder37=True -> tick enqueues and B receives job
+            # Upgraded B polls WITH reminderCycle=True -> tick enqueues and B receives job
             self.assertTrue(self.poll_b(reminder37=True).json["ok"])
-            r37.tick(self.orders_path, now, fetcher=lambda d, s, l: sample_summary(date=d, today_unmade=3))
+            r37.tick(self.orders_path, now, fetcher=lambda d, s, l, **kw: sample_summary(date=d, today_unmade=3))
             self.assertEqual(self.get()["workReminder"]["runs"][0]["status"], "queued")
 
             # Legacy B STILL cannot poll an already-queued work_reminder job!

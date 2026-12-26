@@ -126,7 +126,7 @@ export type Data = {
   base: number;
   paused: boolean;
   now: number;
-  device: { at?: number; version?: string; reminder37?: boolean; channel38?: boolean; health33?:{v?:string;age?:number;pending?:number;restarts?:number;uptime?:number} };
+  device: { at?: number; version?: string; reminderCycle?: boolean; channel38?: boolean; health33?:{v?:string;age?:number;pending?:number;restarts?:number;uptime?:number} };
   jobs: Job[];
   today:{total:number;sent:number;waiting:number;review:number;failed:number};
 };
@@ -623,12 +623,12 @@ function Learning({data,saved,busy,save}:PanelProps&{saved:Learning35}){
 }
 
 const REMINDER_SLOT_META: { key: ReminderSlotKey; name: string; desc: string }[] = [
-  { key: "evening", name: "傍晚提醒", desc: "默认 18:00 · 轻提醒展示当日待完成总数" },
-  { key: "night", name: "晚间清单", desc: "默认 22:30 · 再提醒并附今日未完成工单清单" },
-  { key: "morning", name: "零点/次日遗留", desc: "默认 00:00 · 昨日遗留清单与更早积压总数（支持 30 分钟跨日宽限窗）" },
+  { key: "evening", name: "傍晚提醒", desc: "默认 18:00 · 累计未完成总数与本轮完成数" },
+  { key: "night", name: "晚间提醒", desc: "默认 22:30 · 最早下单的前 15 条未完成明细" },
+  { key: "morning", name: "晨间提醒", desc: "默认 00:00 · 上一轮完成数与累计待制作清单" },
 ];
 const REMINDER_SCOPES: { value: ReminderConfig["scope"]; label: string }[] = [
-  { value: "all", label: "全部礼盒工单（默认，附工艺/丝印备注）" },
+  { value: "all", label: "全部礼盒工单（默认）" },
   { value: "exclude_screen_print", label: "排除丝印单" },
   { value: "uv_only", label: "仅含 UV 工单" },
 ];
@@ -671,6 +671,7 @@ function WorkReminder({ data, busy, save, refresh }: PanelProps & { refresh: () 
 
   useEffect(() => {
     if (!saved) return;
+    setPreviewRes(null);
     setForm(saved);
     setSkipText((saved.skip || []).join("，"));
     setMode(saved.formal ? "formal" : "test");
@@ -712,7 +713,6 @@ function WorkReminder({ data, busy, save, refresh }: PanelProps & { refresh: () 
         enabled: form.enabled,
         target_group: targetName,
         scope: form.scope,
-        max_items: form.max_items,
         day_mode: form.day_mode,
         skip,
         slots: form.slots,
@@ -737,8 +737,6 @@ function WorkReminder({ data, busy, save, refresh }: PanelProps & { refresh: () 
       }>({
         op: "reminderPreview",
         slot: testSlot,
-        scope: form.scope,
-        max_items: form.max_items,
       });
       setPreviewRes(res);
     } catch (e) {
@@ -775,9 +773,9 @@ function WorkReminder({ data, busy, save, refresh }: PanelProps & { refresh: () 
           ERP 只读接口环境变量尚未就绪（接口地址：{wr.env.urlConfigured ? "已配置" : "未配置"}，鉴权 Token：{wr.env.tokenConfigured ? "已配置" : "未配置"}）。配置完成后可预览并试发。
         </div>
       )}
-      {!data.device.reminder37 && (
+      {!data.device.reminderCycle && (
         <div className="o-alert" role="status">
-          当前 B 端尚未上报 <code>reminder37</code> 能力位，工作提醒任务将保持等待，不会下发给旧版 B 端。
+          当前 B 端尚未上报 <code>reminderCycle</code> 能力位，工作提醒任务将保持等待，不会下发给旧版 B 端。
         </div>
       )}
       <article>
@@ -890,18 +888,7 @@ function WorkReminder({ data, busy, save, refresh }: PanelProps & { refresh: () 
                   <option value="workdays">仅工作日（周一至周五）</option>
                 </select>
               </label>
-              <label>
-                清单展示上限（3~10 条）
-                <input
-                  type="number"
-                  min={3}
-                  max={10}
-                  value={form.max_items}
-                  onChange={(e) =>
-                    setForm({ ...form, max_items: Math.max(3, Math.min(10, Number(e.target.value) || 6)) })
-                  }
-                />
-              </label>
+              <p>按下单时间展示最早的 15 条未完成明细，其余请在「肆计包装」小程序查看。</p>
             </div>
 
             <label>
@@ -959,12 +946,18 @@ function WorkReminder({ data, busy, save, refresh }: PanelProps & { refresh: () 
 
       <article>
         <div className="o-bar">
-          <h3>文案预览与手动试发 <small>手动试发使用独立前缀，不占用当日正式幂等键</small></h3>
+          <h3>文案预览与手动试发 <small>预览与试发使用已保存配置和上海当前时间。手动试发使用独立前缀，不占用当日正式幂等键</small></h3>
           <div className="o-actions">
             <select
               aria-label="试发时段"
               value={testSlot}
-              onChange={(e) => setTestSlot(e.target.value as ReminderSlotKey)}
+              disabled={previewBusy || busy}
+              onChange={(e) => {
+                setTestSlot(e.target.value as ReminderSlotKey);
+                setPreviewRes(null);
+                setPreviewErr("");
+                setFormalConfirmOpen(false);
+              }}
             >
               {REMINDER_SLOT_META.map((m) => (
                 <option key={m.key} value={m.key}>{m.name}</option>

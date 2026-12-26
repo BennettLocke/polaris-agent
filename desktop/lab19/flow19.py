@@ -109,7 +109,13 @@ def receipt_band(reader, px, crop, diag):
 def exact_lines(reader, px, box, text, *, draft=False, diag=None):
     """Only a scrolled draft can omit a prefix. Receipts always need every line."""
     lines = text.split("\n")
-    if not (2 <= len(lines) <= 12):
+    uv = text.startswith("【UV工单提醒 · ")
+    if not (2 <= len(lines) <= (21 if uv else 12)):
+        return False
+    # The separator before the UV footer has no ink band.
+    if uv:
+        lines = [line for line in lines if line]
+    if len(lines) < 2:
         return False
     ink = box.crop(px).min(2) < (232 if draft else 163)
     rows = np.flatnonzero(ink.any(axis=1))
@@ -117,11 +123,48 @@ def exact_lines(reader, px, box, text, *, draft=False, diag=None):
         return False
     bands = np.split(rows, np.flatnonzero(np.diff(rows) > 3) + 1)
     if diag is not None: diag["bands"] = len(bands)
-    if draft and len(bands) > len(lines):
+    if draft and not uv and len(bands) > len(lines):
         return False
     if draft and rows[0] == 0:
         # Ignore only the top fragment, never the last line.
         bands = bands[1:]
+    if uv and draft:
+        # Read from the end so soft wraps never borrow text from another logical row.
+        # A scrolled editor may show only a suffix. Require at least three complete bands.
+        expected = [w.clean(line) for line in lines]
+        matched = 0
+        for band in reversed(bands):
+            if not expected or not 9 <= band[-1] - band[0] + 1 <= 27:
+                return False
+            top, bottom = int(band[0]), int(band[-1]) + 1
+            cols = np.flatnonzero(ink[top:bottom].any(axis=0))
+            x, end = int(cols[0]), int(cols[-1]) + 1
+            if x > 24 or end >= box.width - 2:
+                return False
+            if ink[top:bottom, end-1].sum() >= 19 and not ink[top:bottom, end-2].any():
+                end -= 1
+            def draft_crop(pad, x=x, top=top, end=end, bottom=bottom):
+                return Box(box.left + max(0,x-pad), box.top + max(0,top-3),
+                           box.left + min(box.width,end+pad), min(box.bottom,box.top+bottom+3))
+            part = receipt_band(reader, px, draft_crop, diag)
+            if not part or not expected[-1].endswith(part):
+                return False
+            expected[-1] = expected[-1][:-len(part)]
+            if not expected[-1]:
+                expected.pop()
+            matched += 1
+        if not expected:
+            return True
+        if matched < 3 or len(expected) == len(lines):
+            return False
+        gaps = np.diff([b[0] for b in bands])
+        pitch = np.median(gaps)
+        # A single double gap is the blank separator above the footer.
+        regular = abs(gaps - pitch) <= 5
+        if sum(~regular) > 1 or any(abs(gaps[~regular] - 2*pitch) > 5):
+            return False
+        return bool(15 <= pitch <= 35 and bands[0][0] <= pitch + 4
+                    and ink.shape[0] - rows[-1] <= pitch and pitch * len(lines) > ink.shape[0] - 8)
     if draft and 3 <= len(bands) < len(lines):
         gaps = np.diff([b[0] for b in bands])
         pitch = np.median(gaps)
@@ -221,7 +264,7 @@ def card_echo(reader, px, geo, text, diag=None, *, prior=None, current=None):
     line_count=len(text.split("\n"))
     if diag is None:
         diag = {}
-    if not (2<=line_count<=12):
+    if not (2<=line_count<=(21 if text.startswith("【UV工单提醒 · ") else 12)):
         diag["code"] = "wrap_mismatch"
         return False
     diag["code"] = "blue_candidate_rejected"
@@ -400,6 +443,8 @@ class ReplyRooms(Live):
         state, entry, _ = composer(px, geo, reader, "",notice_draft=op=="D" and "\n" in text)
         lines = text.split("\n")
         width = max(sum(10 if ch.isdigit() else 17 for ch in line) for line in lines)
+        if text.startswith("【UV工单提醒 · "):
+            width = min(width, 350)  # Long UV lines can wrap in the editor and bubble.
         if entry is None or entry.width < width + 35 or (len(lines)>1 and entry.bottom-entry.top<100):
             return {"state": "size"}
         common = {

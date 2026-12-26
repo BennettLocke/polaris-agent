@@ -48,48 +48,46 @@ static class PurchaseFormat {
         return old!=s&&(Internal(old)||Duty(old,4));
     }
     const string ReminderChar=@"[A-Za-z0-9.\u3400-\u9fff·+\-/]";
-    const string ReminderText=ReminderChar+@"(?:"+ReminderChar+@"| (?="+ReminderChar+@")){0,28}";
-    const string ReminderTag=ReminderChar+@"(?:"+ReminderChar+@"| (?="+ReminderChar+@")){0,11}";
-    static bool ReminderItems(string[] rows,int start,int end){
-        if(end<=start)return false;
-        int limit=end;
-        if(Regex.IsMatch(rows[end-1],@"\A……等共 [0-9]{1,5} 单，其余请看北极星网站\z"))limit=end-1;
-        int count=limit-start;
-        if(count<1||count>10)return false;
+    const string ReminderName=ReminderChar+@"(?:"+ReminderChar+@"| (?="+ReminderChar+@")){0,11}";
+    const string ReminderGoods=ReminderChar+@"(?:"+ReminderChar+@"| (?="+ReminderChar+@")){0,15}";
+    static bool ReminderItems(string[] rows,int end,int total){
+        int remaining=0;
+        if(end>2){
+            Match fold=Regex.Match(rows[end-1],@"\A其余 ([1-9][0-9]{0,4}) 单请在「肆计包装」小程序查看\z");
+            if(fold.Success){remaining=int.Parse(fold.Groups[1].Value);end--;}
+        }
+        int count=end-2;
+        if(count<0||count>15||count+remaining!=total)return false;
         for(int i=0;i<count;i++){
-            string pat=@"\A"+(i+1)+@"\. "+ReminderText+@" [0-9]{1,6}套(?:（"+ReminderTag+@"）)?\z";
-            if(!Regex.IsMatch(rows[start+i],pat))return false;
+            string pat=@"\A"+(i+1)+@"\. "+ReminderName+"｜"+ReminderGoods+"(?:（"+ReminderName+
+                @"）)?×[0-9]{1,6}(?:\.[0-9]{0,5}[1-9])?套\z";
+            if(!Regex.IsMatch(rows[i+2],pat))return false;
         }
         return true;
     }
     internal static bool WorkReminder(string s,int group){
-        if(String.IsNullOrEmpty(s)||s.Length>600||group<1||group==4||group>204)return false;
+        if(String.IsNullOrEmpty(s)||s.Length>1200||group<1||group==4||group>204)return false;
         if(s.IndexOf('\r')>=0||s.IndexOf('@')>=0||Regex.IsMatch(s,@"[0-9]{7,}|https?|www",RegexOptions.IgnoreCase))return false;
         string[] rows=s.Split('\n');
-        if(rows.Length<2||rows.Length>12)return false;
-        foreach(string row in rows)if(row.Length==0||row.Length>36)return false;
-        if(Regex.IsMatch(rows[0],@"\AUV工单提醒·傍晚 20[0-9]{2}-[01][0-9]-[0-3][0-9](?:（试发）)?\z")){
-            if(rows.Length==2)return Regex.IsMatch(rows[1],@"\A今日共[0-9]{1,5}单，已全部完成，无待做工单\z");
-            return rows.Length==3&&Regex.IsMatch(rows[1],@"\A今日共[0-9]{1,5}单，已完成[0-9]{1,5}单，待完成[0-9]{1,5}单\z")&&
-                rows[2]=="请安排进度，明细请看北极星网站";
+        int n=rows.Length;
+        if(n<4||n>21)return false;
+        Match header=Regex.Match(rows[0],@"\A【UV工单提醒 · (傍晚|晚间清单|晨间排产)】20[0-9]{2}-[01][0-9]-[0-3][0-9](?:（试发）)?\z");
+        if(!header.Success)return false;
+        string title=header.Groups[1].Value;
+        if(title=="傍晚")return n==4&&Regex.IsMatch(rows[1],@"\A当前累计未完成共 [0-9]{1,5} 单（今日已完成 [0-9]{1,5} 单）。\z")&&
+            rows[2]=="• 如有礼盒还未配送过去，请及时联系我们跟进；"&&
+            rows[3]=="• 如有已做好的订单，麻烦及时在「肆计包装」小程序更新完成状态，辛苦啦！";
+        if(title=="晚间清单"){
+            if(rows[n-1]!="如有已完成制作的订单，记得及时去「肆计包装」小程序更新状态，感谢配合！"||rows[n-2]!="")return false;
+            if(n==4)return rows[1]=="当前暂无待制作未完成工单，辛苦啦！";
+            Match night=Regex.Match(rows[1],@"\A当前累计待制作共 ([1-9][0-9]{0,4}) 单，以下为前 15 条未完成明细：\z");
+            return night.Success&&ReminderItems(rows,n-2,int.Parse(night.Groups[1].Value));
         }
-        if(Regex.IsMatch(rows[0],@"\AUV工单提醒·晚间 20[0-9]{2}-[01][0-9]-[0-3][0-9] 待做[0-9]{1,5}单(?:（试发）)?\z")){
-            if(rows.Length==2&&(Regex.IsMatch(rows[1],@"\A今日共[0-9]{1,5}单，已全部完成，无待做工单\z")||rows[1]=="明细请看北极星网站"))return true;
-            return ReminderItems(rows,1,rows.Length);
-        }
-        if(Regex.IsMatch(rows[0],@"\AUV工单提醒·遗留 20[0-9]{2}-[01][0-9]-[0-3][0-9] 昨日[0-9]{1,5}单(?:（试发）)?\z")){
-            if(rows.Length==2&&rows[1]=="昨日礼盒工单已全部完成，无遗留积压")return true;
-            int bodyEnd=rows.Length;
-            bool hasOlder=Regex.IsMatch(rows[rows.Length-1],@"\A另前日及更早积压 [0-9]{1,5} 单\z");
-            if(hasOlder)bodyEnd--;
-            if(bodyEnd<=1)return false;
-            if(bodyEnd==2){
-                if(hasOlder&&rows[1]=="昨日礼盒工单已完成，无新增遗留")return true;
-                if(rows[1]=="昨日遗留明细请看北极星网站")return true;
-            }
-            return ReminderItems(rows,1,bodyEnd);
-        }
-        return false;
+        if(rows[n-1]!="• 做好后麻烦及时在「肆计包装」小程序更新完成状态！")return false;
+        if(n==4)return rows[2]==""&&Regex.IsMatch(rows[1],@"\A早上好！上一轮共已完成 [0-9]{1,5} 单，当前暂无待制作积压单。\z");
+        Match morning=Regex.Match(rows[1],@"\A早上好！上一轮共已完成 [0-9]{1,5} 单，当前累计还有 ([1-9][0-9]{0,4}) 单未制作，前 15 条待制作明细：\z");
+        return morning.Success&&rows[n-3]==""&&rows[n-2]=="• 请核对一下之前未送过去的礼盒是否已配送到位，如有送到请及时安排制作；"&&
+            ReminderItems(rows,n-3,int.Parse(morning.Groups[1].Value));
     }
     internal static bool ChannelReply(string s,int group){
         if(String.IsNullOrEmpty(s)||s.Length>500||group<1||group==4||group>204)return false;

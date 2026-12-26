@@ -105,8 +105,8 @@ class Outbox:
             if action=="poll":
                 if getattr(self,"editor36",False):
                     data["editor36"]=True
-                if getattr(self,"reminder37",False):
-                    data["reminder37"]=True
+                if getattr(self,"reminderCycle",False):
+                    data["reminderCycle"]=True
                 if getattr(self,"channel38",False):
                     data["channel38"]=True
                 data.update(desk="unknown",current=0)
@@ -197,7 +197,7 @@ class Outbox:
                 reply = self.call("poll")
                 enabled=getattr(self,"editor36",False)
                 self.editor36=reply.get("editor36") is True
-                self.reminder37=reply.get("reminder37") is True
+                self.reminderCycle=reply.get("reminderCycle") is True
                 self.channel38=reply.get("channel38") is True
                 self.ops353=reply.get("ops353") is True
                 self.ops352=reply.get("ops352") is True
