@@ -92,6 +92,8 @@ def store(path):
             for old in db.execute("""SELECT j.*, e.kind ekind FROM jobs j JOIN editor36 e ON j.id=e.job
                     WHERE j.state='queued' AND e.deadline<=?""", (clock(),)).fetchall():
                 timeout_reason = {
+                    "draft_ocr_mismatch": "草稿核验超时，核对后处理",
+                    "send_failed": "发送前检查超时，核对后处理",
                     "wecom_restore_failed": "企微窗口恢复超时，核对后处理",
                     "composer_not_visible": "未检测到输入框超时，核对后处理",
                     "editor_clear_failed": "输入框清空失败超时，核对后处理",
@@ -385,6 +387,8 @@ def statistics(db):
         FROM jobs WHERE created>=? AND created<?""",(start,start+86400)).fetchone())
 
 
+DRAFT_SKIPPED = "草稿核验未通过（连续3次）——已自动清空输入框并跳过，不影响后续任务"
+
 ERRORS = {
     "send_failed": ("发送连续失败", "客户端多次未能完成发送。", "检查企微窗口和群记录，再决定是否补发。"),
     "unconfirmed": ("未收到发送回执", "客户端无法确定是否送达。", "先核对原群记录，避免重复发送。"),
@@ -423,6 +427,9 @@ ALIASES = {
 
 
 def explain(raw, state=""):
+    if raw == DRAFT_SKIPPED:
+        return dict(code="draft_ocr_mismatch", title=raw, reason="本次未提交发送。",
+                    action="请核对目标群和原文，按需重新发送或标为完成。")
     code = ALIASES.get(raw, raw)
     title, reason, action = ERRORS.get(code, ERRORS.get(state, (
         "需要人工核对", raw if re.search("[一-龥]", raw) else "系统未能确认任务结果。",
@@ -437,7 +444,7 @@ def job_view(x):
     part = json.loads(x["data"])
     job = dict(x, data=part, tag=digest(part))
     if x["state"] in FAILURES:
-        job["problem"] = explain(x["editorKind"] or x["reason"], x["state"])
+        job["problem"] = explain(x["reason"] if x["reason"] == DRAFT_SKIPPED else x["editorKind"] or x["reason"], x["state"])
     if part.get("qianniu"):
         job["target"] = CENTER
     return job
@@ -602,6 +609,8 @@ def transition(db, row, state, reason=""):
 
 RETRY_BACKOFF = (5, 10, 15, 30)
 RETRY_REASONS = {
+    "draft_ocr_mismatch": "草稿核验未通过，等待重试",
+    "send_failed": "发送前检查未通过，等待重试",
     "editor_busy": "输入框占用，等待复查",
     "wecom_restore_failed": "企微窗口恢复失败，等待复查",
     "composer_not_visible": "未检测到输入框，等待复查",
@@ -637,7 +646,17 @@ def editor_event(db, row, b, incident, now):
     db.execute("""INSERT INTO editor36(job,station,since,attempt,due,deadline,kind)
         VALUES(?,?,?,?,?,?,?) ON CONFLICT(job) DO UPDATE SET due=excluded.due,attempt=excluded.attempt,kind=excluded.kind""",
         (row["id"], b["station"], since, b["attempt"] + 1, due, deadline, kind))
-    if kind == "ambiguous" and row["state"] == "submitted" and row["grant_at"] > 0 and deadline > now:
+    # Count this job's accepted failures only. A duplicate event returned above,
+    # and a successful editor repair is not a draft verification attempt.
+    skipped = False
+    if kind == "draft_ocr_mismatch":
+        check(b["phase"] == "E" and row["state"] == "queued")
+        recent = db.execute("""SELECT kind FROM editor_events36 WHERE job=? AND kind<>'healed'
+                               ORDER BY rowid DESC LIMIT 3""", (row["id"],)).fetchall()
+        skipped = len(recent) == 3 and all(r["kind"] == kind for r in recent)
+    if skipped:
+        transition(db, row, "review", DRAFT_SKIPPED)
+    elif kind == "ambiguous" and row["state"] == "submitted" and row["grant_at"] > 0 and deadline > now:
         db.execute("UPDATE jobs SET state='queued',updated=?,reason=? WHERE id=?",
                    (now, RETRY_REASONS["ambiguous"], row["id"]))
     elif kind not in RETRY_REASONS or deadline <= now or row["state"] != "queued":

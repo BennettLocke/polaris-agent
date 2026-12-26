@@ -184,6 +184,42 @@ class Reminder37Tests(unittest.TestCase):
         self.assertIsNone(r37.match_window("23:45", bj("2026-12-25 00:05:00"), skip=["2026-12-24"]))
 
     # 3. Idempotency across restarts/repeated ticks & midnight morning reminder format
+    def test_draft_review_and_explicit_resend(self):
+        assert self.save_config(enabled=True).status_code == 200
+        now = bj("2026-12-25 00:05:00")
+        with patch.object(p, "clock", side_effect=lambda: now):
+            self.set_time(now)
+            self.poll_b()
+            r37.tick(self.orders_path, now, fetcher=lambda *a, **kw: sample_summary(date="2026-12-25"))
+            for attempt, delay in enumerate((5, 10, 0)):
+                job = self.poll_b().json["job"]
+                assert self.b("editorEvent", job, eventId=f"{attempt+1:032x}", kind="draft_ocr_mismatch",
+                              phase="E", since=now, attempt=attempt).json["ok"]
+                now += delay
+                self.set_time(now)
+            assert self.poll_b().json["job"] is None
+            self.b(editor36=True, qianniu=True)
+            assert self.b("qianniu", eventId="a"*64, result="success").json["ok"]
+            next_job = self.b(editor36=True, qianniu=True).json["job"]
+            assert next_job["room"] == 4 and "qianniu" in next_job
+            for op in ("take", "submit", "confirmed"):
+                assert self.b(op, next_job).json["ok"]
+            now += 31
+            self.set_time(now)
+            snap = self.get()
+            assert snap["workReminder"]["runs"][0]["status"] == "review"
+            case = next(x for x in snap["center"]["cases"] if x["jobId"] == job["id"])
+            assert case["retry"] and case["problem"]["code"] == "draft_ocr_mismatch"
+            assert "北极星测试群" in case["title"] and "UV工单提醒" in case["title"]
+            key = dict(id=case["id"], revision=case["revision"])
+            preview = self.post("casePreview", **key).json
+            assert preview["parts"][0]["text"] == job["text"]
+            key["token"] = preview["token"]
+            assert self.post("caseRetry", **key).json["ok"]
+            assert self.post("caseRetry", **key).status_code == 400
+            retry = self.poll_b().json["job"]
+            assert retry["id"] != job["id"] and retry["text"] == job["text"]
+
     def test_idempotency_and_morning_midnight_delivery(self):
         self.assertEqual(self.save_config(enabled=True).status_code, 200)
         now = bj("2026-12-25 00:05:00")

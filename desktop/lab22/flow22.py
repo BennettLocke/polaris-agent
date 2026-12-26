@@ -1239,15 +1239,18 @@ class PurchaseRooms(flow21.KnowledgeRooms):
     }
 
     def report_fault(self,g,code):
-        if code == 5:
+        if code in (5, 6):
             # The polling slot may already contain another job. Only unwind our offer.
             task = self.purchase
             if not task or actual_room(task) != g or self.stage not in ("D", "checked", "granting", "V"):
                 return {"state": "idle"}
             self.editor_candidate = self.offer = self.purchase = None
             self.stage = ""
-            self.outbox.health.outcome(task, getattr(self,"send_error",None) or "send_failed")
-            ok = self.outbox.editor_event(task, "editor_busy", "E")
+            reason = getattr(self, "send_error", None) or "send_failed"
+            self.outbox.health.outcome(task, reason)
+            # Code 5 means ClearOwnDraft verified a blank editor after abort.
+            kind = reason if code == 5 else "editor_clear_failed"
+            ok = self.outbox.editor_event(task, kind, "E")
             return {"state": "reported" if ok else "deferred"}
         kind,phase=self.FAULT_CODES.get(code,("editor_busy","sample"))
         task=self.purchase if code==4 else self.outbox.current()

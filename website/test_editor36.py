@@ -24,6 +24,28 @@ class Editor(unittest.TestCase):
             q("UPDATE polaris_device SET seen=?",now)
         self.b(editor36=True)
 
+    def test_draft_failure_streak_skips_without_blocking_next_job(self):
+        job = self.queue()
+        now = p.clock()
+        with patch.object(p, "clock", side_effect=lambda: now):
+            for attempt, delay in enumerate((5, 10, 15, 30, 0)):
+                self.advance(now)
+                kind = "editor_busy" if attempt == 1 else "draft_ocr_mismatch"
+                for _ in range(2):
+                    assert self.busy(job, attempt, kind, "E").json["ok"]
+                row = next(j for j in self.get()["jobs"] if j["id"] == job["id"])
+                assert row["editorKind"] == kind
+                assert row["state"] == ("queued" if delay else "review")
+                now += delay
+            assert row["reason"] == row["problem"]["title"] == p.DRAFT_SKIPPED
+            cases = [x for x in self.get()["center"]["cases"] if x["jobId"] == job["id"]]
+            assert len(cases) == 1 and cases[0]["reason"] == p.DRAFT_SKIPPED
+            other = self.b(editor36=True).json["job"]
+            assert other["id"] != job["id"]
+            for op in ("take", "submit", "confirmed"):
+                assert self.b(op, other).json["ok"]
+            assert self.post("batchComplete", job_ids=[job["id"]]).json["completed"] == 1
+
     def test_watchdog_dedup_and_privacy(self):
         event=dict(room=4,state="busy",code="busy",duration_sec=180,failures=0,
                    summary="客户端持续停滞，请复核")

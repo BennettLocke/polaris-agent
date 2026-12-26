@@ -178,6 +178,8 @@ const deskStates:Record<string,string>={
   wecom_restore_failed:"企微窗口恢复失败，正在重试",composer_not_visible:"未检测到输入框，正在恢复",editor_clear_failed:"输入框清空失败，正在重试",
 };
 const editorFaults:Record<string,string>={
+  draft_ocr_mismatch:"草稿核验未通过",
+  send_failed:"发送前检查未通过",
   editor_busy:"输入框占用",
   wecom_restore_failed:"企微窗口恢复失败",
   composer_not_visible:"未检测到输入框",
@@ -287,6 +289,11 @@ function useResend({data,busy,save}:PanelProps,warn:(message:string)=>void,done?
       const key={id:x.id,revision:x.revision,history:x.history};
       type Card=Part&{receipt:{vendor:string;title:string;color:string;warehouse:string};items:[string,number,string][]};
       const {parts:[job],token}=await request<{parts:Card[];token:string}>({op:"casePreview",...key});
+      if(job.work_reminder){
+        const question=["确认重新发送工作提醒？","目标群："+job.work_reminder.group,"",job.text].join("\n");
+        if(await save({op:"caseRetry",...key,token},"已重新入队，请在通知记录查看发送结果",question))done?.();
+        return;
+      }
       const receipt=job.receipt,[,qty,unit]=job.items[0];
       const question=[
         job.supplier?"确认重新发送给厂家？":"确认重新发送到测试群？",
@@ -337,7 +344,7 @@ function Records({data,busy,save,go}:PanelProps&{go:(tab:number)=>void}){
   const ids=rows.filter(j=>status(j)==="异常").map(j=>j.id);
   const chosen=ids.filter(id=>selected.includes(id));
   const other=data.center.cases.filter(x=>x.state==="待处理"&&!data.jobs.some(j=>j.id===x.jobId));
-  const faultText=(j:Job)=>(j.editorKind&&editorFaults[j.editorKind])||j.reason||"输入框占用";
+  const faultText=(j:Job)=>(j.editorKind&&editorFaults[j.editorKind])||j.reason||"等待复查";
   async function complete(job_ids:string[]){
     if(await save({op:"batchComplete",job_ids},"已结单",`确认将 ${job_ids.length} 条异常标为完成？请先核对群内记录。此操作只结单，不发送消息，也不计入送达。`)) select([]);
   }
@@ -634,7 +641,10 @@ function Cases({data,busy,save,go}:PanelProps&{go:(t:number,id?:number)=>void}){
       {x.problem&&<p>{x.problem.reason} {x.problem.action}</p>}<p>{[data.vendors[x.vendor],x.title,x.color,x.qty,x.warehouse].filter(Boolean).join("　")}</p>
       <small>{short(x.created)}　{x.state}　{x.delivery?"内部提醒 · "+label(x.delivery):""}</small></div>
       {x.history&&<button disabled={busy||previewing} onClick={()=>resend(x)}>重新发送</button>}
-      {x.state==="待处理"&&<div className="o-actions">{x.jobState==="review"?<button onClick={()=>go(0)}>核对原通知</button>:<>
+      {x.state==="待处理"&&<div className="o-actions">{x.jobState==="review"?<>
+       <button onClick={()=>go(0)}>核对原通知</button>
+       {x.retry&&<button className="primary" disabled={busy||previewing} onClick={()=>resend(x)}>重新发送</button>}
+      </>:<>
        {x.retry&&<button className="primary" disabled={busy||previewing} onClick={()=>resend(x)}>重新发送</button>}
        {x.vendor>0&&!!data.vendors[x.vendor]&&<button onClick={()=>go(1,x.vendor)}>查看绑定</button>}
        {["已处理","已忽略"].map(s=><button key={s} disabled={busy} onClick={async()=>{if(await save({op:"caseAction",id:x.id,revision:x.revision,state:s},"异常已更新","标记为"+s+"？不会重新发送消息。"))set(undefined)}}>{s==="已处理"?"标记已处理":"忽略本次"}</button>)}</>}</div>}
