@@ -41,21 +41,6 @@ sealed partial class Observer {
         }finally{CloseClipboard();}
     }
     // WeWorkWindow owns a custom editor; WM_PASTE on that top-level window is ignored.
-    // Windows INPUT has a union whose largest member is MOUSEINPUT (24/32 bytes).
-    [StructLayout(LayoutKind.Sequential)] struct Stroke {
-        public uint type;
-        public Keyboard key;
-        public Stroke(ushort vk,bool up,uint time){
-            type=1;
-            key=new Keyboard{vk=vk,flags=up?2U:0U,time=time};
-        }
-    }
-    [StructLayout(LayoutKind.Sequential)] struct Keyboard {
-        public ushort vk,scan;
-        public uint flags,time;
-        public UIntPtr extra,padding;
-    }
-    [DllImport("user32.dll")]static extern uint SendInput(uint count,Stroke[] keys,int size);
     static Stroke[] PasteKeys(uint time){
         return new[]{new Stroke(17,false,time),new Stroke(86,false,time),new Stroke(86,true,time),new Stroke(17,true,time)};
     }

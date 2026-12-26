@@ -1147,6 +1147,15 @@ class PurchaseRooms(flow21.KnowledgeRooms):
     }
 
     def report_fault(self,g,code):
+        if code == 5:
+            # The polling slot may already contain another job. Only unwind our offer.
+            task = self.purchase
+            if not task or actual_room(task) != g or self.stage not in ("D", "checked", "granting", "V"):
+                return {"state": "idle"}
+            self.editor_candidate = self.offer = self.purchase = None
+            self.stage = ""
+            ok = self.outbox.editor_event(task, "editor_busy", "E")
+            return {"state": "reported" if ok else "deferred"}
         kind,phase=self.FAULT_CODES.get(code,("editor_busy","sample"))
         task=(self.purchase or self.outbox.current()) if code==4 else self.outbox.current()
         if (not task or not getattr(self.outbox,"editor36",False) or
@@ -1514,7 +1523,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             f=self.finder
             if not f or not f.sync() or f.catalog.get(x["room"],[])[:4]!=[x["group"],"客户群",x["revision"],True]:
                 return {"state":"revoked"}
-        response = ReplyRooms.action(self, frame, g, op, require_change="supplier" in task or "work_reminder" in task or "channel_reply" in task)
+        response = ReplyRooms.action(self, frame, g, op, require_change=True)
         if op=="E" and response["state"]=="busy" and hasattr(self.outbox,"editor_event"):
             self.outbox.editor_event(task,"editor_busy","E")
             self.offer=self.purchase=None
@@ -1558,18 +1567,30 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             self.outbox.received(task)
             self.stage = ""
         elif op in ("E", "D") and response["state"] == ("blank" if op == "E" else "ready"):
-            self.stage = ""
-            if not self.outbox.grant(task, "take" if op == "E" else "submit"):
+            # Keep the job queued until the worker has checked the actual draft.
+            if op == "E" and not self.outbox.grant(task, "checkTake"):
                 self.offer = None
                 return {"state": "revoked"}
-            self.stage = "D" if op == "E" else "V"
-            if op=="D" and g==4 and not task.get("duty") and hasattr(self.outbox,"folder"):
-                try:
-                    public={k:task[k] for k in ("kind","items","room","ref","alert","event") if k in task}
-                    (self.outbox.folder/"check23.json").write_text(json.dumps(public),encoding="utf8")
-                except OSError:
-                    pass
+            self.stage = "D" if op == "E" else "checked"
         return response
+
+    def authorize(self, g):
+        task = self.purchase
+        if (not task or self.stage != "checked" or actual_room(task) != g
+                or not self.offer or self.offer[1] != task["id"]
+                or time.monotonic() - self.offer[3] > 25):
+            return {"state": "expired"}
+        self.stage = "granting"
+        if not self.outbox.grant(task, "take") or not self.outbox.grant(task, "submit"):
+            return {"state": "revoked"}
+        self.stage = "V"
+        if g==4 and not task.get("duty") and hasattr(self.outbox,"folder"):
+            try:
+                public={k:task[k] for k in ("kind","items","room","ref","alert","event") if k in task}
+                (self.outbox.folder/"check23.json").write_text(json.dumps(public),encoding="utf8")
+            except OSError:
+                pass
+        return dict(state="authorized", group=g, ticket=task["id"])
 
 
 if __name__ == "__main__":

@@ -24,6 +24,15 @@ class MockQueue:
         self.count += 1
 
 
+def check_draft(rooms, frame, group):
+    response = rooms.action(frame, group, "D")
+    if response["state"] == "ready":
+        grant = rooms.authorize(group)
+        if grant["state"] != "authorized":
+            return grant
+    return response
+
+
 def run(root):
     result = old.run(root)
     q = MockQueue()
@@ -76,18 +85,18 @@ def run(root):
         assert app.action(f, 4 - g if g != 2 else 1, "E")["state"] == "expired"
         gate = app.action(f, g, "E")
         assert gate["state"] == "blank", (g, gate["state"])
-        assert app.action(base.painted(f, "请不要覆盖人工草稿"), g, "D")["state"] != "ready"
+        assert check_draft(app, base.painted(f, "请不要覆盖人工草稿"), g)["state"] != "ready"
         if g == 2:
             for bad in [task["text"].replace("1件","2件"),task["text"].replace("黄色","红色"),
                         task["text"].replace("送至百鑫","送至别处"),task["text"].replace("\n","")]:
-                assert app.action(base.painted(f, bad), g, "D")["state"] != "ready"
+                assert check_draft(app, base.painted(f, bad), g)["state"] != "ready"
         draft = base.painted(f, task["text"])
         q.block = True
-        assert app.action(draft, g, "D")["state"] == "revoked", ("draft", g)
+        assert check_draft(app, draft, g)["state"] == "revoked", ("draft", g)
         q.block = False
         sample(f, g)
         assert app.action(f, g, "E")["state"] == "blank"
-        assert app.action(draft, g, "D")["state"] == "ready"
+        assert check_draft(app, draft, g)["state"] == "ready"
         assert app.action(base.painted(f, task["text"], True), g, "V")["state"] == "received", (
             "receipt",
             g,
@@ -116,7 +125,7 @@ def run(root):
     q.job = task
     assert sample(f, 2)["reply"] == task["text"]
     assert app.action(f, 2, "E")["state"] == "blank"
-    assert app.action(base.painted(f, task["text"]), 2, "D")["state"] == "ready"
+    assert check_draft(app, base.painted(f, task["text"]), 2)["state"] == "ready"
     assert app.action(base.painted(f, task["text"], True), 2, "V")["state"] == "received"
     assert q.count == 4
     center_test(app,base,q)
@@ -132,8 +141,8 @@ def run(root):
         gate,out=duo.sample(f,2)
         if duo.commit(out).get("ticket"):break
     assert duo.action(f,2,"E")["state"]=="blank"
-    assert duo.action(base.painted(f,merged["text"].replace("黄色1件","黄色2件")),2,"D")["state"]!="ready"
-    assert duo.action(base.painted(f,merged["text"]),2,"D")["state"]=="ready"
+    assert check_draft(duo, base.painted(f,merged["text"].replace("黄色1件","黄色2件")), 2)["state"]!="ready"
+    assert check_draft(duo, base.painted(f,merged["text"]), 2)["state"]=="ready"
     assert duo.action(base.painted(f,merged["text"],True),2,"V")["state"]=="received"
     assert pair.count==1
     count=q.count-1
@@ -323,7 +332,7 @@ def discovery_replay(app,base,q,sample):
     assert v["source"]==6
     assert app.action(new,5,"E")["state"]=="blank"
     q.schedule["directory"]["5"]=[name,"客户群",2,True,["新员工"]]
-    assert app.action(new,5,"D")["state"]=="revoked"
+    assert check_draft(app, new, 5)["state"]=="revoked"
     assert not sample(new,5).get("ticket")
     q.job=None
     q.schedule.update(rows={},read=time.monotonic())
@@ -376,12 +385,12 @@ def discovery_replay(app,base,q,sample):
     assert app.action(f,5,"E")["state"]=="blank"
     draft=base.painted(f,job["text"])
     q.schedule["directory"]["5"]=[name,"客户群",4,True,[]]
-    assert app.action(draft,5,"D")["state"]=="revoked"
+    assert check_draft(app, draft, 5)["state"]=="revoked"
     assert not sample(f,5).get("ticket")
     q.schedule.update(directory={"5":[name,"进货群",3,False,[]]},read=time.monotonic())
     sample(f,5)
     assert app.action(f,5,"E")["state"]=="blank"
-    assert app.action(draft,5,"D")["state"]=="ready"
+    assert check_draft(app, draft, 5)["state"]=="ready"
     delivered=base.painted(f,job["text"],True)
     assert app.action(delivered,5,"V")["state"]=="received"
     # A second ticket with identical contents must not claim the previous bubble.
@@ -390,7 +399,7 @@ def discovery_replay(app,base,q,sample):
     q.job=again
     assert sample(delivered,5)["ticket"]==again["id"]
     assert app.action(delivered,5,"E")["state"]=="blank"
-    assert app.action(base.painted(delivered,job["text"]),5,"D")["state"]=="ready"
+    assert check_draft(app, base.painted(delivered,job["text"]), 5)["state"]=="ready"
     before=q.count
     assert app.action(delivered,5,"V")["state"]=="missing" and q.count==before
     app.offer=None
@@ -405,7 +414,7 @@ def discovery_replay(app,base,q,sample):
     v=sample(f,5)
     assert v["source"]==7 and "编号2207" in v["reply"] and v["dest"]==5
     assert app.action(f,5,"E")["state"]=="blank"
-    assert app.action(base.painted(f,message["text"]),5,"D")["state"]=="ready"
+    assert check_draft(app, base.painted(f,message["text"]), 5)["state"]=="ready"
     assert app.action(base.painted(f,message["text"],True),5,"V")["state"]=="received"
     report=dict(id="6"*32,kind="进货日报",room=4,items=[],ref="2247",center31=message["center31"],
                 report33=dict(day="2026-12-22",sent=8,waiting=1,failed=0,missing=1,mismatch=0,duplicate=0))
@@ -414,7 +423,7 @@ def discovery_replay(app,base,q,sample):
     v=sample(f,5)
     assert v["source"]==7 and "编号2247" in v["reply"] and v["dest"]==5
     assert app.action(f,5,"E")["state"]=="blank"
-    assert app.action(base.painted(f,report["text"]),5,"D")["state"]=="ready"
+    assert check_draft(app, base.painted(f,report["text"]), 5)["state"]=="ready"
     assert app.action(base.painted(f,report["text"],True),5,"V")["state"]=="received"
     q.schedule.update(directory={"5":[name,"进货群",5,False,[]]},read=time.monotonic())
     assert not sample(f,5).get("ticket")
@@ -459,7 +468,7 @@ def duty_replay(app,base,q,sample):
         result=sample(f,1)
         assert result.get("source")==6,("no reply",phase,result["readState"])
         assert app.action(f,1,"E")["state"]=="blank"
-        state=app.action(base.painted(f,task["text"]),1,"D")["state"]
+        state=check_draft(app, base.painted(f,task["text"]), 1)["state"]
         assert state=="ready",("duty draft",phase,state)
         state=app.action(base.painted(f,task["text"],True),1,"V")["state"]
         assert state=="received",("duty echo",phase,state)
@@ -518,7 +527,7 @@ def center_test(app,base,q):
     assert gate["state"]=="pending" and app.commit(out)["source"]==5
     assert app.action(f,2,"E")["state"]=="expired"
     assert app.action(f,4,"E")["state"]=="blank"
-    assert app.action(base.painted(f,task["text"]),4,"D")["state"]=="ready"
+    assert check_draft(app, base.painted(f,task["text"]), 4)["state"]=="ready"
     assert app.action(base.painted(f,task["text"],True),4,"V")["state"]=="received"
     assert q.count==5
     import flow19
@@ -571,16 +580,16 @@ def center_test(app,base,q):
     q.job=err
     assert app.commit(out)["source"]==5
     assert app.action(f,4,"E")["state"]=="blank"
-    assert app.action(base.painted(f,err["text"]),4,"D")["state"]=="ready"
+    assert check_draft(app, base.painted(f,err["text"]), 4)["state"]=="ready"
     assert app.action(base.painted(f,err["text"],True),4,"V")["state"]=="received"
-    assert q.count==6 and events==["found","take","submit"]
+    assert q.count==6 and events==["found","checkTake","take","submit"]
     alert=dict(id="a"*32,room=4,items=[],kind="值班提醒",ref="2215",duty=dict(
         room=1,anchor="f"*32,window="a"*32,style="standard",phase="notice"))
     alert["text"]=render(alert)
     q.job=alert
     assert app.commit(out)["source"]==6
     assert app.action(f,4,"E")["state"]=="blank"
-    assert app.action(base.painted(f,alert["text"]),4,"D")["state"]=="ready","duty notice draft"
+    assert check_draft(app, base.painted(f,alert["text"]), 4)["state"]=="ready","duty notice draft"
     assert app.action(base.painted(f,alert["text"],True),4,"V")["state"]=="received","duty notice receipt"
     assert q.count==7
 

@@ -320,6 +320,9 @@ def serve(link, *, factory=Live, archive="Lab18Archive", inspect_action=None):
                 return
             op, g, d = request
             try:
+                if op == ord("G") and hasattr(rooms, "authorize"):
+                    reply(rooms.authorize(g))
+                    continue
                 if op == ord("X") and hasattr(rooms, "report_fault"):
                     reply(rooms.report_fault(g, d))
                     continue
