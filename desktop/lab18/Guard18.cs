@@ -23,7 +23,8 @@ sealed class InputGuard {
     public bool RecordSyntheticInput(uint before,uint stamp,uint after,Point start,Point end,long now,
                                      string kind="sendinput",bool allowDuringForegroundHold=false){
         bool fgAllowed=allowDuringForegroundHold&&reason=="foreground"&&HumanIdle(2000,now);
-        if(first||(now<until&&!fgAllowed)||tick!=before||start!=cursor||end!=start)return false;
+        bool clearAllowed=(kind=="clear-1"||kind=="clear-2")&&HumanIdle(2000,now);
+        if(first||(now<until&&!fgAllowed&&!clearAllowed)||tick!=before||start!=cursor||end!=start)return false;
         if(after!=before&&(after!=stamp||unchecked((int)(stamp-before))<=0))return false;
         tick=after;
         syntheticInputs++;

@@ -96,9 +96,16 @@ def receipt_band(reader, px, crop, diag):
         yield reader.read(tile, Box(0,0,tile.shape[1],tile.shape[0]), single_line=True)
 
     for spans in readings():
-        if len(spans) != 1 or not spans[0].score >= .92:
+        if not spans or not all(s.score >= .92 and w.clean(s.text) for s in spans):
             continue
-        part = w.clean(spans[0].text)
+        if len(spans) > 1:
+            spans = sorted(spans, key=lambda s: s.box.left)
+            boxes = [s.box for s in spans]
+            overlap = min(b.bottom for b in boxes) - max(b.top for b in boxes)
+            if (overlap <= 0 or overlap * 2 < max(b.bottom-b.top for b in boxes)
+                    or any(a.right > b.left + 2 for a,b in zip(boxes, boxes[1:]))):
+                continue
+        part = w.clean("".join(s.text for s in spans))
         if part:
             return part
     if diag is not None:
@@ -139,7 +146,7 @@ def exact_lines(reader, px, box, text, *, draft=False, diag=None):
             top, bottom = int(band[0]), int(band[-1]) + 1
             cols = np.flatnonzero(ink[top:bottom].any(axis=0))
             x, end = int(cols[0]), int(cols[-1]) + 1
-            if x > 24 or end >= box.width - 2:
+            if x > 24 or end >= box.width:
                 return False
             if ink[top:bottom, end-1].sum() >= 19 and not ink[top:bottom, end-2].any():
                 end -= 1
@@ -188,7 +195,7 @@ def exact_lines(reader, px, box, text, *, draft=False, diag=None):
             return False
         cols = np.flatnonzero(ink[top:bottom].any(axis=0))
         x, end = int(cols[0]), int(cols[-1]) + 1
-        if x > 24 or end >= box.width - 2 or end - x > len(expected) * 21 + 10:
+        if x > 24 or end >= box.width - (0 if uv else 2) or end - x > len(expected) * 21 + 10:
             return False
         if draft and ink[top:bottom, end-1].sum() >= 19 and not ink[top:bottom, end-2].any():
             end -= 1

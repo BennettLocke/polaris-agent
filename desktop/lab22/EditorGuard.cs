@@ -444,9 +444,11 @@ sealed partial class Observer {
             Update("standby","未检测到企微输入框，已上报进入快重试","composer_not_visible");
         }
     }
+    bool bouncingEditor;
     async Task<bool> BounceToSafeRoomAndBack(Frame gate){
-        if(!Front()||PhysicalInputPressed()||!guard.HumanIdle(2000,Now))return false;
+        if(bouncingEditor||!EditorIdle())return false;
         try{
+            bouncingEditor=true;
             Frame bounce;
             using(var current=bound.Paint(3)){
                 if(current==null)return false;
@@ -464,7 +466,7 @@ sealed partial class Observer {
                 if(v!=null&&active==bounce.dest)break;
                 await Task.Delay(250);
             }
-            if(active==gate.group)return false;
+            if(active!=bounce.dest)return false;
             await SearchRoom(gate.group,gate.query);
             await Task.Delay(500);
             return Front();
@@ -472,15 +474,27 @@ sealed partial class Observer {
         catch(Exception ex){
             Lab.Log("editor_heal",new{at=Lab.Now,g=gate.group,action="bounce_err",err=ex.GetType().Name});
             return false;
-        }
+        }finally{bouncingEditor=false;}
     }
-    async Task<bool> FocusAndClearComposer(Rectangle field,bool includeDelete){
-        if(!Front()||PhysicalInputPressed()||!guard.HumanIdle(2000,Now))return false;
+    bool EditorIdle(){
+        Quiet(); // Refresh the physical input tick after OCR and asynchronous waits.
+        return Front()&&!PhysicalInputPressed()&&guard.HumanIdle(2000,Now);
+    }
+    async Task<bool> FocusAndClearComposer(Frame gate,bool includeDelete){
+        // Recheck the actual room and field before each destructive attempt.
+        Rectangle field;
+        using(var fresh=bound.Paint(3)){
+            if(fresh==null)return false;
+            var proof=await Call('H',gate.group,0,fresh);
+            if(proof.state!="editor"||proof.group!=gate.group)return false;
+            field=BoundsOf(proof.entry);
+        }
+        if(!EditorIdle())return false;
         var clickPt=new Point(field.Left+Math.Min(42,Math.Max(8,field.Width/2)),
                               field.Top+Math.Min(23,Math.Max(8,field.Height/2)));
         if(!ClickClientSafe(clickPt))return false;
         await Task.Delay(55);
-        if(!Front()||PhysicalInputPressed()||!guard.HumanIdle(2000,Now))return false;
+        if(!EditorIdle())return false;
         bool sent=await SendSyntheticChordAsync(t=>ClearAttemptKeys(t,includeDelete),
             includeDelete?"clear-2":"clear-1",false);
         if(!sent)return false;
@@ -496,16 +510,15 @@ sealed partial class Observer {
     }
     async Task<bool> HealEditor(Frame gate,Bitmap original){
         if(!WeWindow.Unlocked()||!Front()||PhysicalInputPressed()||!guard.HumanIdle(2000,Now))return false;
-        var field=BoundsOf(gate.entry);
         string tid=gate.ticket!=null&&gate.ticket.Length>=12?gate.ticket.Substring(0,12):"";
         Lab.Log("editor_heal",new{at=Lab.Now,g=gate.group,action="clear_start",id=tid});
         // Attempt 1: Ctrl+A -> BackSpace -> 120ms -> visual check
-        if(await FocusAndClearComposer(field,false)&&await CheckComposerRestored(gate.group)){
+        if(await FocusAndClearComposer(gate,false)&&await CheckComposerRestored(gate.group)){
             Lab.Log("editor_heal",new{at=Lab.Now,g=gate.group,action="healed",attempt=1,id=tid});
             return true;
         }
         // Attempt 2: Ctrl+A -> BackSpace + Delete (clear attachment card / residual newline) -> 120ms -> visual check
-        if(await FocusAndClearComposer(field,true)&&await CheckComposerRestored(gate.group)){
+        if(await FocusAndClearComposer(gate,true)&&await CheckComposerRestored(gate.group)){
             Lab.Log("editor_heal",new{at=Lab.Now,g=gate.group,action="healed",attempt=2,id=tid});
             return true;
         }
@@ -522,6 +535,8 @@ sealed partial class Observer {
         catch(Exception ex){
             Lab.Log("editor_heal",new{at=Lab.Now,g=gate.group,action="clear_err",err=ex.GetType().Name});
         }
+        // Yielding to physical input is not a failed recovery.
+        if(!EditorIdle())return;
         using(var current=bound.Paint(3)){
             if(current!=null)await Call('H',gate.group,phase,current);
         }

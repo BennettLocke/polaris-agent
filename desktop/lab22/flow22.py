@@ -4,7 +4,7 @@ import sys, os, threading, json, time, subprocess, hashlib, re, collections
 from pathlib import Path
 
 sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path.cwd())]
-from contract22 import VERSION, validate, from_queue
+from contract22 import VERSION, validate, from_queue, WATCH_STATES, watchdog_summary
 from cloud21 import Sync
 
 
@@ -27,7 +27,7 @@ def wire(learning=False):
                 if b["op"]!="observe35" or len(line)>7400:raise ValueError()
             elif (
                 b["op"] not in ("editorEvent","checkTake","checkSubmit","scan25","qianniu","channel38","dutyNew","dutyStop","dutyCheck","poll", "take", "submit", "confirmed", "uncertain", "found", "missing", "multiple", "unresolved")
-                or len(line) > (7300 if b["op"] in ("scan25","channel38") else 600)
+                or len(line) > (7300 if b["op"] in ("scan25","channel38") else 1200 if b["op"]=="poll" else 600)
             ):
                 raise ValueError()
             b.update(station=STATION, worker=VERSION)
@@ -49,8 +49,61 @@ def wire(learning=False):
         print(json.dumps(reply, ensure_ascii=True), flush=True)
 
 
+class HealthWatch:
+    """Reader produces failures, poll thread samples progress and drains alerts."""
+    def __init__(self):
+        self.block = None
+        self.failures = collections.OrderedDict()
+        self.cool = {}
+        self.pending = collections.deque(maxlen=32)
+        self.lock = threading.Lock()
+
+    def observe(self, room, state):
+        now = time.monotonic()
+        if not 1 <= room <= 204 or state not in WATCH_STATES:
+            self.block = None
+        elif not self.block or self.block[:2] != (room, state):
+            self.block = room, state, now
+        elif now - self.block[2] >= 180:
+            self.emit(room, state, state, now - self.block[2], 0)
+
+    def outcome(self, task, code=None):
+        key = (actual_room(task), task["id"])
+        now = time.monotonic()
+        count, start = self.failures.pop(key, (0, now))
+        if code is None:
+            return
+        if len(self.failures) >= 256:
+            self.failures.popitem(last=False)
+        self.failures[key] = count+1, start
+        if count+1 >= 2:
+            self.emit(key[0], "failed", code, now-start, count+1)
+
+    def emit(self, room, state, code, duration, failures):
+        now = time.monotonic()
+        key = room, state, code
+        with self.lock:
+            if now < self.cool.get(key, 0):
+                return
+            self.cool[key] = now+900
+            self.pending.append(dict(room=room, state=state, code=code,
+                                     duration_sec=int(duration), failures=failures,
+                                     summary=watchdog_summary(state, code)))
+
+    def peek(self):
+        with self.lock:
+            return self.pending[0] if self.pending else None
+
+    def ack(self, event):
+        with self.lock:
+            if self.pending and self.pending[0] is event:
+                self.pending.popleft()
+
+
 class Outbox:
     def __init__(self, folder):
+        self.health = HealthWatch()
+        self.watch_enabled = False
         self.folder = folder
         self.proc = subprocess.Popen(
             [sys.executable, "-I", "-B", "-X", "utf8", str(Path(__file__).resolve()), "--wire"],
@@ -130,7 +183,15 @@ class Outbox:
                             "ready" if phase=="listening" else "input" if phase=="defer" else
                             "blocked" if phase in ("blocked","guarded") else "waiting")
                         data.update(desk=status,current=int(pr.get("target",0)))
+                        if phase=="standby" and status=="waiting":
+                            status="standby" if issue else "ready"
+                        self.health.observe(data["current"],status)
+                    elif self.health.block:
+                        self.health.observe(*self.health.block[:2])
                 except (OSError,ValueError,AttributeError):pass
+                event = self.health.peek() if self.watch_enabled else None
+                if event:
+                    data["watchdog"] = event
             elif action.startswith("duty") or action in ("scan25","channel38","qianniu"):
                 data.update(task)
             elif task:
@@ -141,7 +202,12 @@ class Outbox:
                     data["attempt"]=task["_retry"]["attempt"]
             self.proc.stdin.write(json.dumps(data).encode() + b"\n")
             self.proc.stdin.flush()
-            return json.loads(self.proc.stdout.readline(1048577))
+            reply = json.loads(self.proc.stdout.readline(1048577))
+            if action=="poll":
+                self.watch_enabled = reply.get("watchdogAck") is True
+                if event and self.watch_enabled:
+                    self.health.ack(event)
+            return reply
 
     def _invalidate_next(self):
         lock = getattr(self, "state_lock", None)
@@ -282,6 +348,7 @@ class Outbox:
             return False
 
     def received(self, task):
+        self.health.outcome(task)
         path = self.folder / ("receipt22-" + task["id"] + ".json")
         tmp = path.with_suffix(".part")
         tmp.write_text(json.dumps({k: task[k] for k in ("room", "id", "tag")}), encoding="utf8")
@@ -1120,6 +1187,9 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         self.registry=Registry(TARGETS,(1,2,3,4))
         self.readers[4]=adaptive.Adaptive(self.ocr,self.registry)
         self.search_state={}
+        self.heals={}
+        self.editor_room=None
+        self.editor_candidate=None
         self.checked=None
         self.outbox = channel or notices
         self.watch=DutyWatch(self.outbox)
@@ -1168,19 +1238,24 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                 return {"state": "idle"}
             self.editor_candidate = self.offer = self.purchase = None
             self.stage = ""
+            self.outbox.health.outcome(task, getattr(self,"send_error",None) or "send_failed")
             ok = self.outbox.editor_event(task, "editor_busy", "E")
             return {"state": "reported" if ok else "deferred"}
         kind,phase=self.FAULT_CODES.get(code,("editor_busy","sample"))
-        task=(self.purchase or self.outbox.current()) if code==4 else self.outbox.current()
+        task=self.purchase if code==4 else self.outbox.current()
         if (not task or not getattr(self.outbox,"editor36",False) or
-                task.get("kind")=="群定位" or task.get("duty") or task.get("room")==4):
+                actual_room(task)!=g or task.get("kind")=="群定位" or task.get("duty")):
             return {"state":"idle"}
+        if code==4:
+            self.outbox.health.outcome(task,"unconfirmed")
         self.outbox.editor_event(task,kind,phase)
         self.editor_candidate=self.offer=self.purchase=None
         self.stage=""
         return {"state":"reported","kind":kind}
 
     def editor_gate(self,frame,g,mode):
+        if not hasattr(self,"heals"):
+            self.heals={}
         if mode==5:
             task=self.purchase
             if task and self.stage=="D" and actual_room(task)==g:
@@ -1189,10 +1264,17 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                 self.stage=""
             return {"state":"busy"}
         task=getattr(self,"editor_candidate",None)
-        if not task or self.outbox.current()!=task or g!=actual_room(task):
+        if task and (actual_room(task)!=g or self.outbox.current()!=task):
+            task=None
+        if not 1<=g<=204 or (mode!=2 and getattr(self,"editor_room",None)!=g and not task):
             return {"state":"revoked"}
+        if mode==6:
+            # A failed return from a bounce can itself leave a different room visible.
+            # Charge the attempt locally, but require fresh title proof for task events.
+            count,_=self.heals.get(g,(0,0))
+            self.heals[g]=(0,time.monotonic()+60) if count else (1,0)
         geo=self.guard(frame,g)
-        if not geo or ("supplier" in task and not self.supplier_allowed(task)) or ("work_reminder" in task and not self.reminder_allowed(task)) or ("channel_reply" in task and not self.channel_allowed(task)):
+        if not geo:
             return {"state":"revoked"}
         if mode==8:
             safe_room=1 if g==4 else 4
@@ -1203,48 +1285,51 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         state,entry,_=composer(frame.pixels,geo,self.ocr,"")
         if mode in (1,4,6,7):
             kind="editor_clear_failed" if mode==6 else "composer_not_visible" if mode==7 else "editor_busy"
-            self.outbox.editor_event(task,kind,"E" if mode==4 else "sample")
-            self.editor_candidate=self.offer=self.purchase=None
+            if task:
+                self.outbox.editor_event(task,kind,"E" if mode==4 else "sample")
+            self.editor_candidate=self.editor_room=None
             return {"state":"busy"}
+        if mode==2 and state=="empty":
+            self.heals.pop(g,None)
+            self.editor_room=None
+            if task:
+                self.outbox.editor_event(task,"healed","sample")
+            return {"state":"restored"}
         if state=="size" or not entry:
             return {"state":"composer_not_visible","rescue":1,"dest":g}
-        if state not in ("draft","composer","button","ready","empty"):
+        if mode!=0 or state not in ("draft","composer","button","ready"):
             return {"state":"busy"}
-        if mode==2:
-            if state!="empty" or not self.outbox.editor_event(task,"healed","sample"):
-                return {"state":"busy"}
-            return {"state":"restored"}
-        if not self.outbox.call("checkTake",task).get("ok"):
-            return {"state":"revoked"}
         query=""
         if g>4 and self.finder and g in self.finder.names:
             query=query_for(self.finder.names[g])
-        return dict(state="editor",group=g,ticket=task["id"],entry=frame.physical(entry),
+        return dict(state="editor",group=g,ticket=task["id"] if task else "",entry=frame.physical(entry),
                     title=frame.physical(geo.title),chat=frame.physical(geo.chat),query=query)
 
     def sample(self,frame,expected):
         gate,out=self.read_sample(frame,expected)
         task=self.outbox.current()
+        g=gate.get("group",0)
+        if (gate["state"]=="layout" and task and getattr(self.outbox,"editor36",False)
+                and not task.get("duty") and task.get("kind")!="群定位"):
+            return dict(gate,rescue=1,dest=actual_room(task)),None
+        if not 1<=g<=204:
+            return gate,out
+        if gate["state"]=="pending":
+            getattr(self,"heals",{}).pop(g,None)
+            if not getattr(self,"editor_room",None) or self.editor_room==g:
+                self.editor_room=None
+                self.editor_candidate=task if task and actual_room(task)==g else None
+        if gate["state"]!="busy":
+            return gate,out
+        if time.monotonic()<getattr(self,"heals",{}).get(g,(0,0))[1]:
+            return gate,out
+        self.editor_room=g
         self.editor_candidate=None
-        if (not task or not getattr(self.outbox,"editor36",False) or
-                task.get("kind")=="群定位" or task.get("duty") or task.get("room")==4):
-            return gate,out
-        g=actual_room(task)
-        if gate["state"]=="layout":
-            return dict(gate,rescue=1,dest=g),None
-        if (expected and expected!=g) or gate["state"] not in ("busy","pending"):
-            return gate,out
-        if gate["state"]=="pending" and gate.get("group")==g:
+        if task and actual_room(task)==g and getattr(self.outbox,"editor36",False):
             self.editor_candidate=task
-        elif gate["state"]=="busy":
-            # Only read_sample can establish composer occupancy. Navigation/page
-            # handlers have independent busy responses and never enter this path.
-            self.editor_candidate=task
-            probe=self.editor_gate(frame,g,0)
-            if probe["state"] in ("editor","composer_not_visible"):
-                return probe,None
-            self.outbox.editor_event(task,"editor_busy","sample")
-            self.editor_candidate=None
+        probe=self.editor_gate(frame,g,0)
+        if probe["state"] in ("editor","composer_not_visible"):
+            return probe,None
         return gate,out
 
     def read_sample(self,frame,expected):
@@ -1564,7 +1649,12 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             if not f or not f.sync() or f.catalog.get(x["room"],[])[:4]!=[x["group"],"客户群",x["revision"],True]:
                 return {"state":"revoked"}
         response = ReplyRooms.action(self, frame, g, "Y" if recovering else op, require_change=True)
+        if op=="E":
+            self.send_error=None
+        if op=="D":
+            self.send_error="draft_ocr_mismatch" if response["state"]=="draft" else None
         if op=="E" and response["state"]=="busy" and hasattr(self.outbox,"editor_event"):
+            self.outbox.health.outcome(task,"editor_busy")
             self.outbox.editor_event(task,"editor_busy","E")
             self.offer=self.purchase=None
         retry_info=task.get("_retry") or {}

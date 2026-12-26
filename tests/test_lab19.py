@@ -259,6 +259,27 @@ def test_uv_15_detail_draft_and_receipt(uv, fault):
     uv.frame.pixels = px
     assert (uv.verify()["state"] == "received") == (not fault)
 
+@pytest.mark.parametrize("fault", ["","wrong","vertical","weak","extra"])
+def test_uv_split_spans_at_right_edge(uv, fault):
+    from test_desktop_reminder37 import sample_task
+    text=sample_task(slot="evening",items=[])["text"]
+    parts=[line[i:i+16] for line in text.splitlines() for i in range(0,len(line),16)]
+    box=ReceiptBox(0,0,200,len(parts)*23+8)
+    for i,part in enumerate(parts):
+        uv.px[7+i*23:21+i*23,7:7+12*len(part)]=0
+    def read(image,crop,**kw):
+        part=parts[(crop.top-4)//23]
+        if len(part)<16:
+            return [SimpleNamespace(text=part,score=.99)]
+        return [SimpleNamespace(text=part[8:]+("错" if fault=="extra" else ""),
+                                box=ReceiptBox(101,20 if fault=="vertical" else 2,199,17),
+                                score=.91 if fault=="weak" else .99),
+                SimpleNamespace(text=part[:7]+("错" if fault=="wrong" else part[7]),
+                                box=ReceiptBox(-30,1,100,16),score=.99)]
+    uv.app.ocr.read.side_effect=read
+    assert uv.scope["exact_lines"](uv.app.ocr,uv.px,box,text,draft=True)==(not fault)
+
+
 @pytest.mark.parametrize("bands", [7, 8])
 def test_uv_wrapped_receipt(uv, bands):
     if bands == 7:

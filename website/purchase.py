@@ -17,7 +17,7 @@ import feishu_alert as alerts
 
 if not Path(__file__).with_name("contract22.py").is_file():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "desktop/lab22"))
-from contract22 import ROOMS, VERSION, SAMPLES, ACTIONS, check, render, line, matches_stored
+from contract22 import ROOMS, VERSION, SAMPLES, ACTIONS, check, render, line, matches_stored, watchdog_summary
 
 
 import parallel22 as parallel
@@ -575,6 +575,17 @@ def qianniu_event(db, b):
     return dict(ok=True, eventId=event["eventId"], jobId=key)
 
 
+def receive_watchdog(db, event, now):
+    check(type(event) is dict and set(event)=={"room","state","code","duration_sec","failures","summary"})
+    check(all(type(event[k]) is int and 0<=event[k]<10**9 for k in ("room","duration_sec","failures")))
+    check(1<=event["room"]<=204 and event["summary"]==watchdog_summary(event["state"],event["code"]))
+    check(event["failures"]>=2 if event["state"]=="failed" else
+          event["duration_sec"]>=180 and event["failures"]==0)
+    history=cfg(db,"watchdog",[])
+    if not any(now-r["at"]<900 and all(r[k]==event[k] for k in ("room","state","code")) for r in history):
+        put(db,"watchdog",[dict(event,at=now)]+history[:99])
+
+
 def device(db, b, lookup):
     op = b["op"]
     current = clock()
@@ -582,6 +593,8 @@ def device(db, b, lookup):
     if op in ("dutyNew","dutyCheck","dutyStop"):
         return duty.signal(db,b)
     if op == "poll":
+        if "watchdog" in b:
+            receive_watchdog(db,b["watchdog"],current)
         if "desk" in b:
             check(b["desk"] in duty.HEALTH and type(b.get("current")) is int and 0<=b["current"]<=204)
             put(db,"desk24",dict(status=b["desk"],room=b["current"],at=current))
@@ -846,7 +859,7 @@ def register(app, file, transaction, require):
                 else {"op","worker","station","scan","events"} if b["op"]=="scan25"
                 else {"op","worker","station","room","group","revision","token","sender","text","at"} if b["op"]=="channel38"
                 else ({"op","worker","station","room","anchor","window"}|({"revision"} if type(b.get("room")) is int and b["room"]>4 else set())) if b["op"].startswith("duty")
-                else ({"op","worker","station","desk","current"} | ({"editor36"} if b.get("editor36") is True else set()) | ({"cards29"} if b.get("cards29") is True else set()) | ({"supplier30"} if b.get("supplier30") is True and b.get("cards29") is True else set()) | ({"ops31"} if b.get("ops31") is True and b.get("supplier30") is True else set()) | ({"ops33","health33"} if b.get("ops33") is True and b.get("ops31") is True else set()) | {k for k in ("reminder37", "reminderCycle") if b.get(k) is True} | ({"qianniu"} if b.get("qianniu") is True else set()) | ({"channel38"} if b.get("channel38") is True else set())) if b["op"]=="poll" and "desk" in b
+                else ({"op","worker","station","desk","current"} | ({"watchdog"} if "watchdog" in b else set()) | ({"editor36"} if b.get("editor36") is True else set()) | ({"cards29"} if b.get("cards29") is True else set()) | ({"supplier30"} if b.get("supplier30") is True and b.get("cards29") is True else set()) | ({"ops31"} if b.get("ops31") is True and b.get("supplier30") is True else set()) | ({"ops33","health33"} if b.get("ops33") is True and b.get("ops31") is True else set()) | {k for k in ("reminder37", "reminderCycle") if b.get(k) is True} | ({"qianniu"} if b.get("qianniu") is True else set()) | ({"channel38"} if b.get("channel38") is True else set())) if b["op"]=="poll" and "desk" in b
                 else ({"op", "worker", "station"} | ({"editor36"} if b.get("editor36") is True else set()) | {k for k in ("reminder37", "reminderCycle") if b.get(k) is True} | ({"qianniu"} if b.get("qianniu") is True else set()) | ({"channel38"} if b.get("channel38") is True else set())) if b["op"] == "poll"
                 else {"op", "worker", "station", "room", "id", "tag"}
             )
@@ -876,6 +889,7 @@ def register(app, file, transaction, require):
                 result=device(db,b,lookup)
                 if b["op"]=="poll":
                     result.update(qianniu=True,editor36=True,reminderCycle=True,channel38=True,duty=duty.state(db,True,request.headers.get("X-Global-Staff")=="1"),cards29=True,supplier30=True,ops31=True,ops33=True,ops351=True,ops352=True,ops353=True)
+                    result["watchdogAck"]=True
                     result["duty"]["learning35"]=insights.policy(db,result["duty"]["now"])
                     result["duty"]["channel38"]=channel38.policy(db)
                 return app.response_class(enc(result),mimetype="application/json")

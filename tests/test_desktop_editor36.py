@@ -85,6 +85,112 @@ def test_retry_history_exact_lines_and_ignores_unrelated_outbound():
     assert risk([inbound], [("14:01", 80)], now - 120, now, expected, True) == "history_gap"
 
 
+@pytest.mark.parametrize("room", range(1,7))
+@pytest.mark.parametrize("mode", ["idle","same","other"])
+@pytest.mark.parametrize("dirty", ["draft","button","composer","ready"])
+def test_dirty_editor_matrix(room, mode, dirty):
+    clock = Mock(return_value=10)
+    composer = Mock(return_value=(dirty, "entry", None))
+    unit = load_unit("PurchaseRooms","actual_room",extra_scope=dict(
+        composer=composer, time=NS(monotonic=clock)))
+    app = object.__new__(unit.PurchaseRooms)
+    app.finder = app.ocr = app.purchase = None
+    app.guard = Mock(return_value=NS(title="title",chat="chat"))
+    frame = NS(pixels=None, physical=lambda b:b)
+    target = room if mode=="same" else room%6+1
+    task = None if mode=="idle" else dict(room=4,center31={"room":target},id="ticket")
+    app.outbox = Mock(editor36=True)
+    app.outbox.current.return_value = task
+    app.read_sample = Mock(return_value=(dict(state="busy",group=room),None))
+    for i in range(2):
+        gate,_ = app.sample(frame,target)
+        assert gate["state"]=="editor" and gate["group"]==room
+        assert gate["ticket"]==("ticket" if mode=="same" else "")
+        assert app.editor_gate(frame,room,6)["state"]=="busy"
+    clock.return_value=69.99
+    assert app.sample(frame,0)[0]["state"]=="busy"
+    app.read_sample.return_value=(dict(state="busy",group=room%6+1),None)
+    assert app.sample(frame,0)[0]["state"]=="editor"
+    clock.return_value=70
+    app.read_sample.return_value=(dict(state="busy",group=room),None)
+    assert app.sample(frame,0)[0]["state"]=="editor"
+    composer.return_value=("empty","entry",None)
+    assert app.editor_gate(frame,room,2)=={"state":"restored"}
+    assert room not in app.heals
+    if mode=="same":
+        assert [c.args[1] for c in app.outbox.editor_event.call_args_list]==[
+            "editor_clear_failed","editor_clear_failed","healed"]
+    else:
+        app.outbox.editor_event.assert_not_called()
+        assert app.report_fault(room,3)=={"state":"idle"}
+
+
+@pytest.mark.parametrize("state", ["busy","waiting","standby"])
+def test_watchdog(state):
+    import collections
+    from desktop.lab22.contract22 import WATCH_STATES, watchdog_summary
+    clock = Mock(return_value=0)
+    unit = load_unit("HealthWatch","actual_room",extra_scope=dict(
+        collections=collections,time=NS(monotonic=clock),WATCH_STATES=WATCH_STATES,
+        watchdog_summary=watchdog_summary))
+    watch=unit.HealthWatch()
+    watch.observe(4,state)
+    clock.return_value=179
+    watch.observe(4,state)
+    assert not watch.peek()
+    clock.return_value=180
+    watch.observe(4,state)
+    first=watch.peek()
+    assert first==dict(room=4,state=state,code=state,duration_sec=180,failures=0,
+                       summary="客户端持续停滞，请复核")
+    watch.ack(first)
+    clock.return_value=1079
+    watch.observe(4,state)
+    assert not watch.peek()
+    clock.return_value=1080
+    watch.observe(4,state)
+    assert watch.peek()["duration_sec"]==1080
+    watch.ack(watch.peek())
+    task=dict(room=4,center31={"room":6},id="secret")
+    watch.outcome(task,"draft_ocr_mismatch")
+    watch.outcome(task)
+    watch.outcome(task,"draft_ocr_mismatch")
+    assert not watch.peek()
+    watch.outcome(task,"draft_ocr_mismatch")
+    watch.outcome(task,"draft_ocr_mismatch")
+    assert len(watch.pending)==1 and watch.peek()["failures"]==2
+    assert watch.peek()["room"]==6 and "secret" not in str(watch.peek())
+    for room in range(1,50):
+        watch.emit(room,"waiting","waiting",180,0)
+    assert len(watch.pending)==32
+    watch.ack(first)
+    assert len(watch.pending)==32
+
+
+def test_watchdog_poll_negotiation_and_reconnect(tmp_path):
+    import collections
+    import io
+    import json
+    from desktop.lab22.contract22 import WATCH_STATES, watchdog_summary
+    unit=load_unit("HealthWatch","Outbox","actual_room",extra_scope=dict(
+        collections=collections,json=json,WATCH_STATES=WATCH_STATES,watchdog_summary=watchdog_summary))
+    out=object.__new__(unit.Outbox)
+    out.folder=tmp_path
+    out.health=unit.HealthWatch()
+    out.watch_enabled=False
+    out.lock=threading.Lock()
+    out.proc=NS(stdin=io.BytesIO(),stdout=io.BytesIO(
+        b'{"watchdogAck":true}\n{}\n{"watchdogAck":true}\n{"watchdogAck":true}\n'))
+    (tmp_path/"progress.json").write_text(json.dumps(dict(phase="standby",issue="busy",target=4)))
+    out.health.emit(4,"busy","busy",180,0)
+    for _ in range(4):
+        out.call("poll")
+    packets=[json.loads(line) for line in out.proc.stdin.getvalue().splitlines()]
+    assert ["watchdog" in p for p in packets]==[False,True,False,True]
+    assert packets[1]["watchdog"]==packets[3]["watchdog"]
+    assert out.health.block[:2]==(4,"busy") and out.health.peek() is None
+
+
 def test_switch_and_navigation_do_not_clear():
     rooms = load_unit("PurchaseRooms").PurchaseRooms
     app = object.__new__(rooms)
@@ -389,6 +495,13 @@ class TestDriver {
         Check(g.Sample(11, p, false, true, 9000), "released-at-5000ms");
         Check(!g.HumanIdle(2000, 5999), "human-idle-false-under-2s");
         Check(g.HumanIdle(2000, 6000), "human-idle-true-at-2s");
+        Check(!WindowRestorePlan.NeedsSizeOrMove(new Rectangle(-30,80,1080,760),new Rectangle(0,0,1920,1040)), "negative-left");
+        var edit = new InputGuard();
+        edit.Sample(10,p,false,true,0);
+        edit.Sample(11,p,false,true,4000);
+        Check(!edit.RecordSyntheticInput(11,5999,5999,p,p,5999,"clear-1"), "yield-before-2s");
+        Check(edit.RecordSyntheticInput(11,6000,6000,p,p,6000,"clear-1"), "clear-at-2s");
+        Check(!edit.SendIdle(6000), "no-early-send");
         // Verify Ctrl+A / BackSpace / Delete / Ctrl+V never self-lock (and no ESC is sent during restore).
         Check(g.RecordSyntheticInput(11, 9100, 9100, p, p, 9100, "ctrl-a"), "syn-ctrl-a");
         Check(g.RecordSyntheticInput(9100, 9120, 9120, p, p, 9120, "backspace"), "syn-bs");

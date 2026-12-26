@@ -217,8 +217,8 @@ def work_reminder_text(task):
         check(not items, "傍晚提醒不含明细清单")
         rows.extend([
             f"当前累计未完成共 {total} 单（今日已完成 {made} 单）。",
-            "• 如有礼盒还未配送过去，请及时联系我们跟进；",
-            "• 如有已做好的订单，麻烦及时在「肆计包装」小程序更新完成状态，辛苦啦！",
+            "1. 如有礼盒还未配送过去，请及时联系我们跟进；",
+            "2. 如有已做好的订单，麻烦及时在「肆计包装」小程序更新完成状态，辛苦啦！",
         ])
     else:
         if slot == "night":
@@ -243,8 +243,8 @@ def work_reminder_text(task):
             rows.append("如有已完成制作的订单，记得及时去「肆计包装」小程序更新状态，感谢配合！")
         else:
             if total:
-                rows.append("• 请核对一下之前未送过去的礼盒是否已配送到位，如有送到请及时安排制作；")
-            rows.append("• 做好后麻烦及时在「肆计包装」小程序更新完成状态！")
+                rows.append("请核对一下之前未送过去的礼盒是否已配送到位，如有送到请及时安排制作；")
+            rows.append("做好后麻烦及时在「肆计包装」小程序更新完成状态！")
     return "\n".join(rows)
 
 
@@ -307,6 +307,20 @@ def channel_reply_text(task):
     else:
         check(all(1 <= len(r) <= 36 and r == r.strip() for r in rows), "大脑回复单行超过36字")
     return reply
+
+
+WATCH_STATES = frozenset("""
+    locked background missing minimized restoring multiple scale busy title layout scroll
+    wecom_restore_failed composer_not_visible editor_clear_failed blocked waiting standby
+""".split())
+
+
+def watchdog_summary(state, code):
+    if state == "failed":
+        check(code in ("draft_ocr_mismatch", "send_failed", "unconfirmed", "editor_busy"))
+        return "发送连续失败，请复核"
+    check(state in WATCH_STATES and state == code)
+    return "客户端持续停滞，请复核"
 
 
 QIANNIU_TEXT = {

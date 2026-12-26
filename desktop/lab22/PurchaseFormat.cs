@@ -78,18 +78,18 @@ static class PurchaseFormat {
         if(!header.Success)return false;
         string title=header.Groups[1].Value;
         if(title=="傍晚")return n==4&&Regex.IsMatch(rows[1],@"\A当前累计未完成共 [0-9]{1,5} 单（今日已完成 [0-9]{1,5} 单）。\z")&&
-            rows[2]=="• 如有礼盒还未配送过去，请及时联系我们跟进；"&&
-            rows[3]=="• 如有已做好的订单，麻烦及时在「肆计包装」小程序更新完成状态，辛苦啦！";
+            rows[2]=="1. 如有礼盒还未配送过去，请及时联系我们跟进；"&&
+            rows[3]=="2. 如有已做好的订单，麻烦及时在「肆计包装」小程序更新完成状态，辛苦啦！";
         if(title=="晚间清单"){
             if(rows[n-1]!="如有已完成制作的订单，记得及时去「肆计包装」小程序更新状态，感谢配合！"||rows[n-2]!="")return false;
             if(n==4)return rows[1]=="当前暂无待制作未完成工单，辛苦啦！";
             Match night=Regex.Match(rows[1],@"\A当前累计待制作共 ([1-9][0-9]{0,4}) 单，以下为前 15 条未完成明细：\z");
             return night.Success&&ReminderItems(rows,n-2,int.Parse(night.Groups[1].Value));
         }
-        if(rows[n-1]!="• 做好后麻烦及时在「肆计包装」小程序更新完成状态！")return false;
+        if(rows[n-1]!="做好后麻烦及时在「肆计包装」小程序更新完成状态！")return false;
         if(n==4)return rows[2]==""&&Regex.IsMatch(rows[1],@"\A早上好！上一轮共已完成 [0-9]{1,5} 单，当前暂无待制作积压单。\z");
         Match morning=Regex.Match(rows[1],@"\A早上好！上一轮共已完成 [0-9]{1,5} 单，当前累计还有 ([1-9][0-9]{0,4}) 单未制作，前 15 条待制作明细：\z");
-        return morning.Success&&rows[n-3]==""&&rows[n-2]=="• 请核对一下之前未送过去的礼盒是否已配送到位，如有送到请及时安排制作；"&&
+        return morning.Success&&rows[n-3]==""&&rows[n-2]=="请核对一下之前未送过去的礼盒是否已配送到位，如有送到请及时安排制作；"&&
             ReminderItems(rows,n-3,int.Parse(morning.Groups[1].Value));
     }
     internal static bool ChannelReply(string s,int group){
