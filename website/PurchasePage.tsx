@@ -520,6 +520,25 @@ function Cases({data,busy,save,go}:PanelProps&{go:(t:number,id?:number)=>void}){
   const [page,set]=useState<{rows:Fault[],offset:number}>(),[all,toggle]=useState(false),[err,warn]=useState("");
   const offset=page?.offset||0,items=page?.rows||data.center.cases;
   const rows=items.filter(x=>all||x.state==="待处理");
+  const [previewing,preview]=useState(false);
+  async function resend(x:Fault){
+    if(busy||previewing)return;
+    preview(true);warn("");
+    try{
+      const key={id:x.id,revision:x.revision};
+      type Card=Part&{receipt:{vendor:string;title:string;color:string;warehouse:string};items:[string,number,string][]};
+      const {parts:[job],token}=await request<{parts:Card[];token:string}>({op:"casePreview",...key});
+      const receipt=job.receipt,[,qty,unit]=job.items[0];
+      const question=[
+        job.supplier?"确认重新发送给厂家？":"确认重新发送到测试群？",
+        "目标群："+(job.supplier?.group||roomName(data,job.room)),
+        "厂家："+receipt.vendor,"商品："+receipt.title,"颜色："+receipt.color,
+        "数量："+qty+unit,"仓库："+receipt.warehouse,"","发送内容",job.text
+      ].join("\n");
+      if(await save({op:"caseRetry",...key,token},"已重新入队，请在通知记录查看发送结果",question))set(undefined);
+    }catch(e){warn((e as Error).message)}
+    finally{preview(false)}
+  }
   async function load(offset:number){
     if(!offset){set(undefined);return}
     try{warn("");const list=await request<{rows:Fault[]}>({op:"caseList",offset});set({...list,offset})}catch(e){warn((e as Error).message)}
@@ -531,6 +550,7 @@ function Cases({data,busy,save,go}:PanelProps&{go:(t:number,id?:number)=>void}){
       <p>{[data.vendors[x.vendor],x.title,x.color,x.qty,x.warehouse].filter(Boolean).join("　")}</p>
       <small>{short(x.created)}　{x.state}　{x.delivery?"内部提醒 · "+label(x.delivery):""}</small></div>
       {x.state==="待处理"&&<div className="o-actions">{x.jobState==="review"?<button onClick={()=>go(0)}>核对原通知</button>:<>
+       {x.retry&&<button className="primary" disabled={busy||previewing} onClick={()=>resend(x)}>重新发送</button>}
        {x.vendor>0&&!!data.vendors[x.vendor]&&<button onClick={()=>go(1,x.vendor)}>查看绑定</button>}
        {["已处理","已忽略"].map(s=><button key={s} disabled={busy} onClick={async()=>{if(await save({op:"caseAction",id:x.id,revision:x.revision,state:s},"异常已更新","标记为"+s+"？不会重新发送消息。"))set(undefined)}}>{s==="已处理"?"标记已处理":"忽略本次"}</button>)}</>}</div>}
     </div>)}

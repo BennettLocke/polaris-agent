@@ -87,6 +87,7 @@ def store(path):
             alerts.init(db)
             reminder.init(db)
             channel38.init(db)
+            center.recover_route_cases(db)
             for old in db.execute("""SELECT j.*, e.kind ekind FROM jobs j JOIN editor36 e ON j.id=e.job
                     WHERE j.state='queued' AND e.deadline<=?""", (clock(),)).fetchall():
                 timeout_reason = {
@@ -118,6 +119,7 @@ def cfg(db, key, default=None):
 
 
 def put(db, key, value):
+    if key=="directory25":parallel.align_routes(db,value)
     if key=="routes22":assurance.remember(db,value,clock())
     db.execute("INSERT OR REPLACE INTO config VALUES(?,?)", (key, enc(value)))
 
@@ -412,7 +414,7 @@ def check_binding(db, task):
     if task.get("supplier"):
         dest = parallel.destination(db, task["vendor"])
         check(dest["room"] == task["room"] and dest["name"] == task["supplier"]["group"])
-        check(parallel.profiles(db)[str(task["vendor"])]["revision"] == task["supplier"]["revision"])
+        check(0 < task["supplier"]["revision"] <= dest["revision"], "厂家群待核实")
     if task.get("work_reminder"):
         dest = reminder.resolve_destination(db, reminder.settings(db))
         wr = task["work_reminder"]
@@ -692,11 +694,17 @@ def device(db, b, lookup):
             if retry
             else None
         )
+        # The desktop matches the offered revision against its live directory.
+        # Keep the stored job and its opaque acknowledgement tag immutable.
+        offered={k:v for k,v in task.items() if k in keys}
+        if "supplier" in task:
+            dest=parallel.destination(db,task["vendor"])
+            offered["supplier"]=dict(task["supplier"],revision=dest["revision"])
         return dict(
             editorRetry=editor_retry,
             ok=True,
             hasPending=True,
-            job=dict({k: v for k, v in task.items() if k in keys}, tag=digest(task)),
+            job=dict(offered, tag=digest(task)),
         )
     if op == "take":
         check(task["kind"]!="群定位")

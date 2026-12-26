@@ -186,7 +186,7 @@ def verify(db, row, task):
     if "supplier" in task:
         dest=p.parallel.destination(db,task["vendor"])
         check(task.get("origin")=="自动" and dest["room"]==task["room"] and
-              task["supplier"]==dict(group=dest["name"],revision=dest.get("revision")))
+              task["supplier"]["group"]==dest["name"] and 0 < task["supplier"]["revision"]<=dest.get("revision"))
         return
     if task["room"]!=4:
         check("event" not in task and p.match(p.rooms(db),task["vendor"])["room"]==task["room"])
@@ -263,19 +263,37 @@ def admin(db,b,actor,vs):
     return {"ok":True}
 
 
+def recover_route_cases(db):
+    # Backfill only explicit automatic route holds. Never enqueue or send an
+    # alert on upgrade, and never reopen a case an operator already closed.
+    if p.cfg(db,"routeCasesRecovered"):
+        return
+    for run in db.execute("""SELECT item,created,reason,detail FROM parallel_run
+            WHERE mode='自动' AND job IS NULL AND reason='厂家群待核实'
+            AND NOT EXISTS (SELECT 1 FROM joined29 WHERE item=parallel_run.item)"""):
+        code="item-"+str(run["item"])
+        if db.execute("""INSERT OR IGNORE INTO fault232(code,created,updated,reason,detail)
+                VALUES(?,?,?,?,?)""",(code,run["created"],run["created"],run["reason"],run["detail"])).rowcount:
+            p.log(db,code,"recover-route-case")
+    p.put(db,"routeCasesRecovered",True)
+
+
 def cases(db,offset=0):
     items=[]
-    for r in db.execute("""SELECT f.*,j.state js,j.grant_at,j.data body,a.state delivery
+    for r in db.execute("""SELECT f.*,j.state js,j.grant_at,j.data body,a.state delivery,r.reason held
         FROM fault232 f LEFT JOIN jobs j ON j.id=f.job LEFT JOIN jobs a ON a.id=f.alert
+        LEFT JOIN parallel_run r ON r.item=json_extract(f.detail,'$.id') AND f.code='item-'||r.item
         ORDER BY (f.state='待处理') DESC,f.updated DESC,f.rowid DESC LIMIT 100 OFFSET ?""",(offset,)):
         d=json.loads(r["detail"])
-        retry=bool(d.get("id") and (not r["job"] or
+        retry=bool(d.get("id") and not d.get("demo") and r["state"]=="待处理"
+            and r["code"].startswith(("item-","task-")) and (not r["job"] or
             (not r["grant_at"] and r["js"] in ("unsent","lookup_failed","expired","cancelled"))))
         items.append(dict(id=r["code"],revision=r["revision"],created=r["created"],updated=r["updated"],
-            reason=r["reason"],state=r["state"],ref=d.get("ref") or d.get("doc",""),
+            reason=r["held"] if r["reason"]=="商品资料异常" and r["held"]=="厂家群待核实" else r["reason"],
+            state=r["state"],ref=d.get("ref") or d.get("doc",""),
             title=d.get("title",""),color=d.get("color",""),qty=str(d.get("qty",""))+d.get("unit",""),
             warehouse=d.get("warehouse",""),vendor=d.get("vendor",0),delivery=r["delivery"] or "",
-            retry=retry and r["state"]=="待处理",jobState=r["js"] or "",demo=bool(d.get("demo"))))
+            retry=retry,jobState=r["js"] or "",demo=bool(d.get("demo"))))
     return items
 
 
@@ -303,6 +321,11 @@ def alert_data(reason,d,demo):
         amount=qty+d.get("unit","")
     product=safe(title+d.get("color","")+amount,23,"详见异常记录")
     detail="送至"+safe(d["warehouse"].removesuffix("仓库"),16,"待核仓库") if d.get("warehouse") else "请查看异常记录"
+    # Keep the deployed worker's fixed alert categories. Show the actual
+    # validation failure in the detail line and retain it verbatim in fault232.
+    if reason not in FAULTS:
+        detail=safe(reason,22,"请查看异常记录")
+        reason="群配置变化" if "群" in reason else "商品资料异常"
     if reason=="设备恢复":
         product="通知服务已恢复"
         detail="积压"+str(min(d.get("count",0),99999))+"条，详见网站"
@@ -494,7 +517,7 @@ def handle(path,tr,b,actor):
             close_case(db,r,b["state"],actor)
             return dict(ok=True)
         data=json.loads(r["detail"])
-        check(data.get("id") and not data.get("demo"),"请先在进货对照中确认原记录")
+        check(r["code"].startswith(("item-","task-")) and data.get("id") and not data.get("demo"),"请先在进货对照中确认原记录")
         check(not old or old["reason"] != "已人工发送", "已人工发送")
         check(not old or (old["grant_at"]==0 and old["state"] in ("expired","lookup_failed","unsent","cancelled")),"有提交记录或结果待核对，不允许重新触发")
         item=data["id"]
@@ -504,16 +527,41 @@ def handle(path,tr,b,actor):
         row=rows[0]
         run=db.execute("SELECT * FROM parallel_run WHERE item=?",(item,)).fetchone()
         check(not run or run["job"]==r["job"],"原明细已经处理，请勿重复发送")
-        check(m.profiles(db).get(str(row["vendor"]),{}).get("mode") in ("all","sales"),"请先补充厂家及群绑定")
-        job=m.make(db,row,vs,p.cfg(db,"seq",2200)+1,"回放")
+        check(not r["job"] or old,"原任务不存在，请人工核对")
+        check(not db.execute("SELECT 1 FROM joined29 WHERE item=?",(item,)).fetchone(),
+              "该明细已合并发送，请核对原任务")
+        # Also detect orphaned tasks, including secondary lines in merged cards.
+        conflict=db.execute("""SELECT 1 FROM jobs j
+            WHERE (grant_at>0 OR state NOT IN ('expired','lookup_failed','unsent','cancelled')
+                   OR reason='已人工发送')
+            AND (json_extract(data,'$.receipt_id')=? OR EXISTS
+                 (SELECT 1 FROM json_each(j.data,'$.receipt_ids') WHERE value=?)) LIMIT 1""",
+            (item,item)).fetchone()
+        check(not conflict,"该明细已发送、在途或结果待核对，不能重复发送")
+        check(row["vendor"] and row["vendor"] in vs,"未找到有效厂家，请先补充厂家")
+        route=m.profiles(db).get(str(row["vendor"]))
+        check(route,"该厂家尚未配置进货群")
+        check(not route.get("pending"),"厂家群待核实")
+        check(route["mode"]=="all" or (route["mode"]=="sales" and row["origin"]=="开单补货"),
+              "厂家群未启用或该进货不在发送范围")
+        formal=bool(route.get("formal"))
+        mode="自动" if formal else "回放"
+        job=m.make(db,row,vs,p.cfg(db,"seq",2200)+1,mode,approved=formal)
         token=p.digest([job,r["code"],r["revision"]])
         if op=="casePreview":return dict(token=token,parts=[job])
-        check(op=="caseRetry" and token==b["token"] and not session(db) and not p.cfg(db,"paused",False),"请先恢复队列并重新预览")
+        check(op=="caseRetry" and token==b.get("token"),"进货明细、群配置或编号已变化，请重新预览")
+        check(not session(db) and not p.cfg(db,"paused",False),"请先结束联调并恢复队列后重新预览")
         batch=p.secrets.token_hex(8)
         close_case(db,r,"已重新提交",actor)
-        if run:
-            key=append(db,job,batch,row["doc"],actor,p.clock()+1800)
-            db.execute("UPDATE parallel_run SET job=?,detail=?,mode='回放',created=?,reason='' WHERE item=?",
-                       (key,p.enc(row),p.clock(),item))
-        else:m.insert(db,row,job,"回放",actor,batch)
-        return dict(ok=True)
+        now=p.clock()
+        key=append(db,job,batch,row["doc"],actor,now+1800)
+        db.execute("""INSERT INTO parallel_run(item,job,detail,mode,created,reason) VALUES(?,?,?,?,?,'')
+            ON CONFLICT(item) DO UPDATE SET job=excluded.job,detail=excluded.detail,mode=excluded.mode,
+            created=excluded.created,reason=''""",(item,key,p.enc(row),mode,now))
+        db.execute("UPDATE fault232 SET job=? WHERE code=?",(key,r["code"]))
+        db.execute("INSERT INTO resend VALUES(?,?,?,?,?,?,?,?)",
+                   (key,item,r["job"],r["code"],row["ts"],p.enc(m.profiles(db)[str(row["vendor"])]),actor,now))
+        p.log(db,key,"resend-"+r["code"],actor)
+        if formal:
+            emit(db,db.execute("SELECT * FROM jobs WHERE id=?",(key,)).fetchone(),"posted")
+        return dict(ok=True,job=key)

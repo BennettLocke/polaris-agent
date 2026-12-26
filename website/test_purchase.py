@@ -1053,6 +1053,125 @@ class Purchases(unittest.TestCase):
         data=dict(self.rScan,events=[["研发星光群","群聊",False,"",token]])
         self.assertTrue(self.b("scan25",**data).json["ok"])
 
+    def test_supplier_revision_alignment_and_inflight_card(self):
+        self.confirm30(self.bind30())
+        self.rows=self.rows[:1]
+        self.run_scan()
+        job=self.b(desk="ready",current=2,cards29=True,supplier30=True,editor36=True).json["job"]
+        self.assertEqual(job["supplier"]["revision"],2)
+        self.move24(1)
+        with p.store(self.path+".orders") as db:
+            directory=p.discovery.catalog(db)
+            directory["5"].update(revision=3)
+            p.put(db,"directory25",directory)
+            self.assertEqual(p.parallel.profiles(db)["5"]["revision"],3)
+            self.assertEqual(p.assurance.history(db,p.assurance.midnight(p.clock()))[0][1]["5"]["revision"],3)
+        refreshed=self.b(desk="ready",current=2,cards29=True,supplier30=True,editor36=True).json
+        self.assertEqual(refreshed["job"]["supplier"]["revision"],refreshed["duty"]["directory"]["5"][2])
+        self.assertEqual(refreshed["job"]["tag"],job["tag"])
+        for op in ("checkTake","take","submit","confirmed"):
+            self.assertTrue(self.b(op,job).json["ok"])
+        self.assertEqual(self.audit33()["sent"],1)
+        self.rows.append(dict(self.rows[0],id=13,ts=p.clock()))
+        self.run_scan()
+        with p.store(self.path+".orders") as db:
+            self.assertEqual(db.execute("""SELECT json_extract(data,'$.supplier.revision') FROM jobs
+                WHERE id=(SELECT job FROM parallel_run WHERE item=13)""").fetchone()[0],3)
+
+    def test_supplier_changed_target_and_late_resend(self):
+        self.confirm30(self.bind30())
+        self.rows=[dict(self.rows[0],id=1000747)]
+        with p.store(self.path+".orders") as db:
+            directory=p.discovery.catalog(db)
+            for change in (dict(room=6),dict(proof="列表"),dict(revision=1),dict(name="其他厂家群")):
+                bad=dict(directory)
+                bad["5"]=dict(directory["5"],**change)
+                p.put(db,"directory25",bad)
+                with self.assertRaisesRegex(ValueError,"厂家群待核实"):
+                    p.parallel.destination(db,5)
+        self.run_scan()
+        case=self.get()["center"]["cases"][0]
+        self.assertEqual(case["reason"],"厂家群待核实")
+        self.assertIn("厂家群待核实",self.poll30()["job"]["text"])
+        key=dict(id="item-1000747",revision=case["revision"])
+        self.assertEqual(self.post("casePreview",**key).json["error"],"厂家群待核实")
+        self.move24(3601)
+        with p.store(self.path+".orders") as db:
+            self.assertIsNone(db.execute("SELECT job FROM parallel_run WHERE item=1000747").fetchone()[0])
+            directory["5"]["revision"]=3
+            # Simulate a pre-upgrade database with an already stale route.
+            db.execute("UPDATE config SET v=? WHERE k='directory25'",(p.enc(directory),))
+        self.rows[0]["vendor"]=0
+        self.assertIn("厂家",self.post("casePreview",**key).json["error"])
+        self.rows[0]["vendor"]=5
+        preview=self.post("casePreview",**key).json
+        self.assertEqual(preview["parts"][0]["supplier"],dict(group="研发星光群",revision=3))
+        self.rows[0]["color"]="蓝色"
+        self.assertEqual(self.post("caseRetry",token=preview["token"],**key).status_code,400)
+        token=self.post("casePreview",**key).json["token"]
+        result=self.post("caseRetry",token=token,**key).json
+        self.assertTrue(result["ok"])
+        self.assertEqual(self.post("caseRetry",token=token,**key).status_code,400)
+        with p.store(self.path+".orders") as db:
+            run=db.execute("SELECT * FROM parallel_run WHERE item=1000747").fetchone()
+            self.assertEqual((run["job"],run["reason"]),(result["job"],""))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM jobs WHERE state='queued'").fetchone()[0],1)
+            fault=db.execute("SELECT * FROM fault232 WHERE code=?",(key["id"],)).fetchone()
+            self.assertEqual((fault["state"],fault["job"]),("已重新提交",result["job"]))
+        job=self.poll30()["job"]
+        self.assertEqual(job["id"],result["job"])
+        for op in ("take","submit","confirmed"):
+            self.assertTrue(self.b(op,job).json["ok"])
+        self.assertEqual(self.audit33()["sent"],1)
+
+    def test_recover_route_hold_without_alert_and_resend_next_day(self):
+        self.confirm30(self.bind30())
+        self.rows=self.rows[:1]
+        row=self.rows[0]
+        day=p.assurance.midnight(p.clock())
+        with p.store(self.path+".orders") as db:
+            p.parallel.insert(db,row,None,"自动",0,"old","厂家群待核实")
+            p.put(db,"routeCasesRecovered",False)
+        self.move24(86400)
+        snapshot=self.get()
+        self.assertEqual(snapshot["jobs"],[])
+        case=snapshot["center"]["cases"][0]
+        self.assertTrue(case["retry"])
+        self.assertEqual(case["reason"],"厂家群待核实")
+        key=dict(id=case["id"],revision=case["revision"])
+        with p.store(self.path+".orders") as db:
+            routes=p.parallel.profiles(db)
+            p.put(db,"routes22",{})
+        self.assertIn("尚未配置进货群",self.post("casePreview",**key).json["error"])
+        with p.store(self.path+".orders") as db:
+            routes["5"].update(since=p.clock(),floor=row["id"])
+            p.put(db,"routes22",routes)
+        self.assertEqual(self.post("simulate",ids=[row["id"]]).status_code,400)
+        preview=self.post("casePreview",**key).json
+        self.assertTrue(self.post("caseRetry",token=preview["token"],**key).json["ok"])
+        job=self.poll30()["job"]
+        for op in ("take","submit","confirmed"):
+            self.assertTrue(self.b(op,job).json["ok"])
+        with p.store(self.path+".orders") as db:
+            self.assertEqual(p.assurance.reconcile(db,day,self.rows,p.clock())["sent"],1)
+            next_day=p.assurance.reconcile(db,day+86400,[],p.clock())
+            self.assertEqual(sum(next_day[k] for k in p.assurance.COUNTERS),0)
+
+    def test_resend_refuses_orphaned_and_merged_jobs(self):
+        self.confirm30(self.bind30())
+        self.rows[1].update(origin=self.rows[0]["origin"],color="黄色")
+        self.run_scan()
+        for state in ("queued","submitted","confirmed"):
+            with p.store(self.path+".orders") as db:
+                db.execute("UPDATE jobs SET state=?",(state,))
+                db.execute("UPDATE parallel_run SET job=NULL")
+                for row in self.rows:
+                    p.center.register(db,"item-"+str(row["id"]),"厂家群待核实",row,alert=False)
+            for row in self.rows:
+                result=self.post("casePreview",id="item-"+str(row["id"]),revision=1)
+                self.assertEqual(result.status_code,400)
+                self.assertRegex(result.json["error"],"合并|重复")
+
     def test_real_group_fresh_proof_and_new_receipts_only(self):
         token=self.bind30()
         self.b("scan25",**self.rScan)

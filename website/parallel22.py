@@ -149,6 +149,9 @@ def init(db):
        item INTEGER PRIMARY KEY, created INTEGER NOT NULL, mode TEXT NOT NULL,
        detail TEXT NOT NULL, job TEXT UNIQUE, reason TEXT NOT NULL, mark TEXT NOT NULL DEFAULT '未核对',
        marked INTEGER, reviewer INTEGER)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS resend(
+        job TEXT PRIMARY KEY, item INTEGER, previous TEXT, code TEXT, receipt_at INTEGER,
+        policy TEXT, actor INTEGER, created INTEGER)""")
     # Keep the existing UNIQUE job invariant. Secondary lines point at the same job here.
     db.execute("CREATE TABLE IF NOT EXISTS joined29(item INTEGER PRIMARY KEY, job TEXT NOT NULL)")
     db.execute("CREATE INDEX IF NOT EXISTS run_time ON parallel_run(created)")
@@ -268,18 +271,41 @@ def activate(db, proofs, transaction):
         p.log(db,key,"verified30",0)
 
 
+def same_target(profile, x):
+    return (profile.get("formal") and not profile.get("pending") and x
+            and x["room"]==profile.get("room") and x["name"]==profile["group"]
+            and p.discovery.verified(x) and x["mode"]=="进货群" and not x["duty"]
+            and 0 < profile.get("revision",0) <= x["revision"])
+
+
+def align_routes(db, directory):
+    routes=profiles(db)
+    changed=False
+    for key,rule in routes.items():
+        x=directory.get(str(rule.get("room")))
+        if same_target(rule,x) and rule["revision"]!=x["revision"]:
+            rule["revision"]=x["revision"]
+            changed=True
+            p.log(db,key,"supplier-directory-sync")
+    if changed:
+        # Directory metadata only. Keep the binding window and config generation.
+        p.put(db,"routes22",routes)
+
+
 def destination(db, v):
     profile=profiles(db).get(str(v))
     check(profile,"该厂家尚未配置进货群")
     if not profile.get("formal"):return p.match(p.rooms(db),v)
-    x=p.discovery.catalog(db).get(str(profile.get("room")))
-    check(profile["mode"]=="all" and not profile.get("pending") and x and p.discovery.verified(x)
-          and x["mode"]=="进货群" and not x["duty"] and x["revision"]==profile["revision"]
-          and x["name"]==profile["group"],"厂家群待核实")
+    directory=p.discovery.catalog(db)
+    x=directory.get(str(profile.get("room")))
+    check(profile["mode"]=="all" and same_target(profile,x),"厂家群待核实")
+    if x["revision"]!=profile["revision"]:
+        align_routes(db,directory)
     return dict(x,priority=1)
 
 
 def info(db):
+    align_routes(db,p.discovery.catalog(db))
     return dict(
         routes=profiles(db),
         default=p.cfg(db, "default22", BASE),
@@ -420,13 +446,15 @@ def setting(db, b, vs, user, upper):
     return dict(ok=True, base=base + 1, text=test["text"])
 
 
-def make(db, row, vs, seq, mode):
+def make(db, row, vs, seq, mode, *, approved=False):
     v = row["vendor"]
     profile = profiles(db).get(str(v))
     check(profile, "该厂家尚未配置试发群")
     if profile.get("formal"):
-        check(mode=="自动" and row["id"]>profile["floor"] and row["ts"]>=profile["since"],"正式群仅允许核实后新进货，禁止回放")
+        check(mode=="自动" and (approved or (row["id"]>profile["floor"] and row["ts"]>=profile["since"])),"正式群仅允许核实后新进货，禁止回放")
     dest = destination(db, v)
+    if profile.get("formal"):
+        profile["revision"]=dest["revision"]
     check(dest["name"] == profile["group"], "厂家群已改变，请重新核对")
     check(seq <= 9999, "测试编号已用尽")
     job = part(row, profile, p.cfg(db, "default22", BASE), vs, seq)
@@ -442,17 +470,26 @@ def make(db, row, vs, seq, mode):
 
 
 def verify(db, job, transaction):
+    # Queued cards retain their original revision. Binding and config are
+    # checked separately, and all other fields must still match exactly.
+    expected={k:v for k,v in job.items() if k!="id"}
+    if "supplier" in job:
+        dest=destination(db,job["vendor"])
+        check(0 < job["supplier"]["revision"] <= dest["revision"],"厂家群待核实")
+        expected["supplier"]=dict(job["supplier"],revision=dest["revision"])
     if job.get("batch29"):
         keys=job.get("receipt_ids",[job["receipt_id"]])
         rows={r["id"]:r for r in read(transaction,ids=keys)}
         check(set(rows)==set(keys) and len(rows)==len(keys),"合并进货有明细已撤销")
         current=merge(db,[rows[i] for i in keys],p.suppliers(transaction),int(job["ref"]))
-        check(current=={k:v for k,v in job.items() if k!="id"},"合并进货明细已改变")
+        check(current==expected,"合并进货明细已改变")
         return
     rows = read(transaction, ids=[job["receipt_id"]])
     check(len(rows) == 1, "进货已撤销或明细不存在")
-    current = make(db, rows[0], p.suppliers(transaction), int(job["ref"]), job["origin"])
-    check(current == {k: v for k, v in job.items() if k != "id"}, "入库原始数据发生变化")
+    approved=db.execute("SELECT 1 FROM resend WHERE job=? AND item=?",
+                        (job["id"],job["receipt_id"])).fetchone()
+    current = make(db, rows[0], p.suppliers(transaction), int(job["ref"]), job["origin"],approved=bool(approved))
+    check(current == expected, "入库原始数据发生变化")
 
 
 def insert(db, row, job, mode, user, batch, reason=""):
@@ -558,7 +595,7 @@ def observe(db, rows, vs):
         except ValueError as e:
             reason = str(e)
         if not job and mode=="自动" and not row.get("issue") and row["vendor"] in vs and p.clock()-row["ts"]<1800:
-            p.center.register(db,"item-"+str(row["id"]),"商品资料异常",row)
+            p.center.register(db,code,reason or "商品资料异常",row)
         if not job or not capable:
             insert(db,row,job,mode,0,p.secrets.token_hex(8),reason)
             continue
