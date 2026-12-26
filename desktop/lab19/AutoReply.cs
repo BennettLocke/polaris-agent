@@ -98,7 +98,8 @@ sealed class DeliveryAttempt {
         switch(code){
             case "wrap_mismatch": case "ocr_low": case "ocr_mismatch":
             case "editor_non_empty": case "no_new_bubble": case "not_at_bottom":
-            case "red_alert":return code;
+            case "baseline_invalid": case "mask_change_low": case "old_bubble":
+            case "blue_candidate_rejected": case "red_alert":return code;
         }
         switch(state){
             case "expired": case "title": case "size": case "revoked":return state;
@@ -401,7 +402,7 @@ sealed partial class Observer {
                         Require(b!=null,"screen");
                         code="title";
                         if(!title.SequenceEqual(Pixels(b,head)))throw new InvalidOperationException("title");
-                        code="no_new_bubble";
+                        code="chat_unchanged";
                         if(body.SequenceEqual(Pixels(b,chat)))continue;
                         code="reader_error";
                         var check=await Call('V',active,0,b);
