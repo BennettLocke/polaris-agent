@@ -161,7 +161,10 @@ def check(browser, width, admin):
     p.screenshot(path=here / f"qa-{width}-{admin}.png", full_page=True)
     if admin:
         p.set_default_timeout(3500)
-        assert p.locator(".pl-card").count() > 0 and not errs
+        p.locator(".pk-navigation").get_by_text("设备与规则",exact=True).click()
+        p.locator(".pl-management>summary").click()
+        p.locator(".pl-card").first.wait_for()
+        assert not errs
         assert p.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
         p.get_by_text("在线更新", exact=True).click()
         p.get_by_text("回退到 v0.4.0", exact=True).click()
@@ -181,7 +184,7 @@ def check(browser, width, admin):
         p.get_by_text("ABCD123456789ABC").wait_for()
         p.get_by_label("等待分钟").fill("8")
         d.update(minutes=6, revision=4)
-        p.get_by_text("刷新", exact=True).click()
+        p.locator(".pl-main").get_by_text("刷新", exact=True).click()
         p.get_by_text("载入最新版").wait_for()
         assert p.get_by_label("等待分钟").input_value() == "8"
         assert not p.get_by_text("发布规则", exact=True).is_enabled()
@@ -236,16 +239,16 @@ def check(browser, width, admin):
         p.locator(".pk-list button").first.wait_for()
         assert p.locator(".pk-list button").count() == 9
         p.locator(".pk-navigation").get_by_text("设备与规则", exact=True).click()
-        p.locator(".pl-card").first.wait_for()
-        p.get_by_text("通知中心", exact=True).click()
+        p.locator(".pl-management>summary").wait_for()
+        p.get_by_text("消息队列", exact=True).click()
         def press(name):
             p.get_by_role("button",name=name,exact=True).click(timeout=5000)
         def fits(name):
             assert p.evaluate("document.documentElement.scrollWidth")<=width+1,name
         def saved(text):
             p.locator(".ops31 [role=status]",has_text=text).wait_for(timeout=6000)
-        p.get_by_text("今日通知",exact=True).wait_for(timeout=5500)
-        assert p.locator(".ops31 nav button").count()==3
+        p.locator(".o-meta").get_by_text("今日通知",exact=False).wait_for(timeout=5500)
+        assert p.locator(".ops31 nav").count()==0 and p.locator(".pk-navigation button").count()==4
         for name in ["群管理","进货对照","手动测试","测试日报","群权限","新建通知"]:
             assert not p.locator(".ops31").get_by_text(name, exact=True).count()
         p.get_by_label("更多管理").select_option("5")
