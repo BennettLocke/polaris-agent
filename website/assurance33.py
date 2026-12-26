@@ -130,7 +130,9 @@ def matches(row,detail,t,rule):
         actual=(t["items"][i],receipt["title"],receipt["color"],receipt["warehouse"],receipt["pack"])
         if rule.get("formal"):
             dest=t.get("supplier",{}).get("group")
-            if t["room"]!=rule["room"] or t["supplier"]["revision"]!=rule["revision"]:
+            # Directory revisions can change between ERP confirmation and enqueue.
+            # Compare the verified room and group, not the metadata generation.
+            if t["room"]!=rule["room"] or t["supplier"]["revision"]<=0:
                 return False
         else:
             dest=ROOMS[t["room"]-1] if 1<=t["room"]<=3 and "supplier" not in t else None
@@ -146,13 +148,23 @@ def reconcile(db,day,rows,now):
     lines={x["id"]:x for x in rows if day<=x["ts"]<end}
     runs={}
     evidence=defaultdict(list)
+    # A manually approved replacement belongs to the original ERP day,
+    # even when queued days later. Retain the policy approved at preview.
+    replacements={r["job"]:r for r in db.execute(
+        "SELECT * FROM resend WHERE receipt_at>=? AND receipt_at<?",(day,end))}
+    replaced={r["previous"] for r in replacements.values() if r["previous"]}
     for r in db.execute("""SELECT item,detail,job FROM parallel_run
-        WHERE mode='自动' AND created>=? AND created<?""",(day,end+1800)):
+        WHERE mode='自动' AND ((created>=? AND created<?) OR job IN
+        (SELECT job FROM resend WHERE receipt_at>=? AND receipt_at<?))""",(day,end+1800,day,end)):
         detail=json.loads(r["detail"])
         if day<=detail["ts"]<end:
             runs[r["item"]]=detail
-    for j in db.execute("""SELECT id,data,state,reason FROM jobs WHERE created>=? AND created<?
-        AND json_extract(data,'$.origin')='自动'""",(day,end+1800)):
+    for j in db.execute("""SELECT j.id,j.data,j.state,j.reason FROM jobs j
+        LEFT JOIN resend r ON r.job=j.id
+        WHERE ((j.created>=? AND j.created<? AND r.job IS NULL) OR (r.receipt_at>=? AND r.receipt_at<?))
+        AND json_extract(j.data,'$.origin')='自动'""",(day,end+1800,day,end)):
+        if j["id"] in replaced and j["state"] in ("expired","lookup_failed","unsent","cancelled") and j["reason"]!="已人工发送":
+            continue
         t=json.loads(j["data"])
         if t.get("kind")=="进货":
             for item in item_keys(t):
@@ -179,6 +191,8 @@ def reconcile(db,day,rows,now):
                 status="waiting"
         else:
             j,t=jobs[0]
+            if j["id"] in replacements:
+                rule=json.loads(replacements[j["id"]]["policy"])
             notices.add(j["id"])
             if row is None and now-d["ts"]<GRACE:
                 # Concurrent commit between the ERP snapshot and SQLite read.
