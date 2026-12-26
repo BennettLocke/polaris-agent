@@ -334,8 +334,10 @@ def serve(link, *, factory=Live, archive="Lab18Archive", inspect_action=None):
                 elif op in b"SFQ" and hasattr(rooms, "search"):
                     panel = adaptive.receive(pipe) if op==ord("Q") else None
                     reply(rooms.search(frame, g, d, chr(op), panel))
+                elif op == ord("J") and hasattr(rooms, "receipt_route") and not frame.scan:
+                    reply(rooms.receipt_route(frame, g))
                 elif inspect_action is not None and op in b"EDV" and not frame.scan:
-                    reply(inspect_action(rooms,frame,g,chr(op)))
+                    reply(inspect_action(rooms,frame,g,"Y" if op == ord("V") and d == 1 else chr(op)))
                 elif op == ord("L") and not frame.scan:
                     reply(rooms.label(frame, g, d))
                 elif op == ord("B") and g in rooms.readers:

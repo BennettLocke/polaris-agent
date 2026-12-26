@@ -11,6 +11,7 @@ sealed class InputGuard {
     public string reason="initial";
     public int holds,smallMoves,syntheticInputs;
     public long Remaining(long now){return Math.Max(0,until-now);}
+    public bool SendIdle(long now){return now>=until&&HumanIdle(3000,now);}
     public bool HumanIdle(long minIdleMs,long now){return !first&&now-lastHumanAt>=minIdleMs;}
     public bool ReleaseForegroundHold(long now,long minHumanIdleMs=2000){
         if(first||reason!="foreground"||!HumanIdle(minHumanIdleMs,now))return false;
@@ -87,7 +88,33 @@ sealed class InputGuard {
         if(s.Sample(50,p,false,true,35000)||s.reason!="input-tick")return 25;
         if(!s.HumanIdle(2000,37000)||s.HumanIdle(2000,36999))return 26;
         if(!TestSyntheticInput())return 27;
+        if(s.SendIdle(37999)||!s.SendIdle(40000))return 28;
+        var proof=new SendRecovery(0);
+        if(proof.RetryDraft(1000,true))return 31;
+        proof.Interrupted=true;
+        if(proof.RetryDraft(5000,true)||proof.RetryDraft(6000,true)||
+           !proof.RetryDraft(7000,true)||proof.RetryDraft(9000,true))return 32;
         return 0;
+    }
+}
+
+// One reservation, one original hotkey and at most one proven retained-draft retry.
+// Never restart the budget on new input. A missing OCR result is not negative proof.
+sealed class SendRecovery {
+    public readonly long deadline;
+    long firstProof=-1;
+    public bool Interrupted,Retried;
+    public bool CanRetry {get{return Interrupted&&!Retried&&!blocked;}}
+    bool blocked;
+    public SendRecovery(long now){deadline=now+22000;}
+    public void BlockRetry(){blocked=true;}
+    public bool RetryDraft(long now,bool unchanged){
+        if(!unchanged)BlockRetry();
+        if(!CanRetry||now>=deadline-5000)return false;
+        if(firstProof<0)firstProof=now;
+        if(now-firstProof<1500)return false;
+        Retried=true;
+        return true;
     }
 }
 

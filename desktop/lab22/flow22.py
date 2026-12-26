@@ -1514,7 +1514,33 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         return bool(f and f.sync().get("monitor") and f.catalog.get(task["room"],[])[:4]==
                     [target["group"],"进货群",target["revision"],False])
 
+    def receipt_route(self, frame, g):
+        # Identify a known intervening conversation without sampling a new job or
+        # replacing the original offer / pre-send mask. Never leave a user's draft.
+        task = self.purchase
+        if not (task and self.stage == "V" and self.offer and self.offer[1] == task["id"]
+                and actual_room(task) == g and self.finder and self.finder.sync()):
+            return {"state": "revoked"}
+        geo, mask = adaptive.locate(frame.pixels)
+        if not geo or mask != 15 or frame.dpi != 96:
+            return {"state": "layout"}
+        spans = self.ocr.read(frame.pixels, geo.title)
+        if len(spans) != 1 or spans[0].score < .97:
+            return {"state": "title"}
+        matches = [i for i, name in self.finder.names.items() if name == spans[0].text]
+        if len(matches) != 1 or matches[0] == g or not self.guard(frame, matches[0]):
+            return {"state": "title"}
+        state, entry, _ = composer(frame.pixels, geo, self.ocr, "")
+        if state != "empty" or not entry:
+            return {"state": "busy"}
+        return dict(state="route", ticket=task["id"], group=matches[0], dest=g,
+                    title=frame.physical(geo.title), chat=frame.physical(geo.chat),
+                    entry=frame.physical(entry))
+
     def action(self, frame, g, op):
+        recovering = op == "Y"
+        if recovering:
+            op = "V"
         task = self.purchase
         if (
             not task
@@ -1537,7 +1563,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             f=self.finder
             if not f or not f.sync() or f.catalog.get(x["room"],[])[:4]!=[x["group"],"客户群",x["revision"],True]:
                 return {"state":"revoked"}
-        response = ReplyRooms.action(self, frame, g, op, require_change=True)
+        response = ReplyRooms.action(self, frame, g, "Y" if recovering else op, require_change=True)
         if op=="E" and response["state"]=="busy" and hasattr(self.outbox,"editor_event"):
             self.outbox.editor_event(task,"editor_busy","E")
             self.offer=self.purchase=None

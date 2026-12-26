@@ -309,6 +309,36 @@ def test_uv_local_guards_and_clock(uv):
     assert uv.verify()["state"] == "expired"
 
 
+@pytest.mark.parametrize("fault", ["", "wrong_ticket", "changed", "scroll", "ocr", "empty"])
+def test_send_input_recovery_requires_positive_draft_proof(uv, fault):
+    uv.composer.return_value = ("empty" if fault == "empty" else "draft", uv.entry, None)
+    uv.scope["draft_matches"] = lambda *args: fault != "ocr"
+    baseline = uv.app.before_notice
+    if fault == "wrong_ticket":
+        uv.app.before_notice = ("other", baseline[1])
+    if fault == "changed":
+        uv.paint()
+    if fault == "scroll":
+        uv.watch.detect_scroll_thumb.return_value = SimpleNamespace(bottom=250)
+    result = uv.app.action(uv.frame, 1, "Y")
+    assert (result["state"] == "retained") == (fault == "")
+    assert uv.app.before_notice[1] is baseline[1]
+    assert not uv.app.receipts
+    if not fault:
+        assert result["ticket"] == "ticket" and result["group"] == 1
+        assert uv.verify()["state"] == "busy"
+        uv.composer.return_value = ("empty", uv.entry, None)
+        uv.paint()
+        assert uv.verify()["state"] == "received"
+
+
+def test_recovery_readback_accepts_new_bubble_only_once(uv):
+    uv.paint()
+    result = uv.app.action(uv.frame, 1, "Y")
+    assert result["state"] == "received" and result["ticket"] == "ticket"
+    assert uv.app.action(uv.frame, 1, "Y")["state"] == "expired"
+
+
 def test_uv_low_confidence_and_frame_cache(uv):
     uv.paint(.91)
     assert uv.verify()["vCode"] == "ocr_low"

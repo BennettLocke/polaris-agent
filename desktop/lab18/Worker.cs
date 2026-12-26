@@ -478,7 +478,7 @@ sealed partial class Observer : StationDesktop {
 #endif
 #if LAB19
 #if UNIFIED
-                    if(!String.IsNullOrEmpty(v.ticket)&&Quiet()){
+                    if(!String.IsNullOrEmpty(v.ticket)&&Quiet()&&guard.SendIdle(Now)){
                         // Finish the current transaction, including receipt, before a normal upgrade.
                         Safe();
                         delivering=true;
@@ -489,7 +489,7 @@ sealed partial class Observer : StationDesktop {
                         }
                     }
 #else
-                    if(!String.IsNullOrEmpty(v.ticket)&&Quiet()&&await AutoReply(v))continue;
+                    if(!String.IsNullOrEmpty(v.ticket)&&Quiet()&&guard.SendIdle(Now)&&await AutoReply(v))continue;
 #endif
 #endif
 #if LAB22

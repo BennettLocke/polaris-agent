@@ -67,8 +67,11 @@ sealed partial class Observer {
         await Task.Delay(400);
         Require(Front()&&editor==FocusedControl()&&sequence==GetClipboardSequenceNumber()
             &&GetAsyncKeyState(86)>=0&&GetAsyncKeyState(17)>=0,"paste-focus");
-        Require(guard.RecordSyntheticInput(before,when,Lab.Tick(),position,Cursor.Position,Now,"paste"),"paste-input");
-        CheckNow();
+        // The chord completed. Release the clipboard before waiting; never paste again.
+        // AutoReply waits for quiet and checks the resulting draft via D before the grant.
+        if(!guard.RecordSyntheticInput(before,when,Lab.Tick(),position,Cursor.Position,Now,"paste"))
+            Quiet();
+        else CheckNow();
     }
     // Paste a single verified block. Never type CR/LF or simulate the Enter key.
     async Task PasteNotice(IntPtr editor,string text,int source){
