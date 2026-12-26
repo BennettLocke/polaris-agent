@@ -69,16 +69,28 @@ def exact(reader, px, box, text):
 
 
 def exact_lines(reader, px, box, text, *, draft=False, diag=None):
-    """Reject extra lines, missing fields, clipped ink, or any uncertain value."""
+    """Only a scrolled draft can omit a prefix. Receipts always need every line."""
     lines = text.split("\n")
     if not (2 <= len(lines) <= 12):
         return False
     ink = box.crop(px).min(2) < (232 if draft else 163)
     rows = np.flatnonzero(ink.any(axis=1))
-    if not len(rows) or rows[0] < 1 or rows[-1] >= ink.shape[0] - 1:
+    if not len(rows) or (not draft and rows[0] < 1) or rows[-1] >= ink.shape[0] - 1:
         return False
     bands = np.split(rows, np.flatnonzero(np.diff(rows) > 3) + 1)
     if diag is not None: diag["bands"] = len(bands)
+    if len(bands) > len(lines):
+        return False
+    if draft and rows[0] == 0:
+        # Ignore only the top fragment, never the last line.
+        bands = bands[1:]
+    if draft and 3 <= len(bands) < len(lines):
+        gaps = np.diff([b[0] for b in bands])
+        pitch = np.median(gaps)
+        if not (15 <= pitch <= 35 and max(abs(gaps - pitch)) <= 5 and bands[0][0] <= pitch + 4
+                and ink.shape[0] - rows[-1] <= pitch and pitch * len(lines) > ink.shape[0] - 8):
+            return False
+        lines = lines[-len(bands):]
     if len(bands) != len(lines):
         return False
     for expected, band in zip(lines, bands):
@@ -148,9 +160,9 @@ def card_echo(reader, px, geo, text, diag=None):
     return failed<6 and exact_lines(reader,px,box,text,diag=diag)
 
 
-def draft_button(reader, px, geo, entry, text):
+def draft_matches(reader, px, entry, text):
     if "\n" in text:
-        return send_button(reader, px, geo) if exact_lines(reader, px, entry, text, draft=True) else None
+        return exact_lines(reader, px, entry, text, draft=True)
     tile = entry.crop(px)
     ink = tile.min(2) < 235
     yy, xx = np.nonzero(ink)
@@ -162,7 +174,7 @@ def draft_button(reader, px, geo, entry, text):
         or xx.max() > entry.width - 4
         or xx.max() - xx.min() > len(text) * 21 + 10
     ):
-        return None
+        return False
     x = int(xx.max())
     end = x + 1
     # Only trim an isolated end caret, never a glyph or another line.
@@ -176,21 +188,8 @@ def draft_button(reader, px, geo, entry, text):
     )
     full = Box(entry.left, line.top, min(entry.right, entry.left + end + 6), line.bottom)
     if not (exact(reader, px, line, text) or exact(reader, px, full, text)):
-        return None
-    return send_button(reader, px, geo)
-
-
-def send_button(reader, px, geo):
-    right = geo.chat.right + 1
-    action = Box(right - 113, len(px) - 57, right - 17, len(px) - 17)
-    words = reader.read(px, action)
-    if (
-        len(words) != 1
-        or words[0].score < 0.83
-        or w.clean(words[0].text) not in ("发送", "发送(S)")
-    ):
-        return None
-    return words[0].box
+        return False
+    return True
 
 
 class ReplyRooms(Live):
@@ -284,7 +283,7 @@ class ReplyRooms(Live):
         v["reply"] = text
         return v
 
-    def action(self, frame, g, op, *, require_change=False):
+    def action(self, frame, g, op, *, require_change=True):
         offer = self.offer
         if not offer or offer[0] != g or time.monotonic() - offer[3] > 25:
             return {"state": "expired"}
@@ -308,14 +307,14 @@ class ReplyRooms(Live):
             return dict(
                 common, state="blank", guard=common["entry"], x=entry.left + 42, y=entry.top + 23
             )
+        if op == "D" and state == "empty":
+            return {"state": "empty"}
         if op == "D" and state == "draft":
-            button = draft_button(self.ocr, px, geo, entry, text)
-            if not button:
+            if not draft_matches(self.ocr, px, entry, text):
                 return {"state": "draft"}
             if require_change:
                 self.before_notice = (offer[1], outgoing_mask(px, geo.chat))
-            x, y = button.center
-            return dict(common, state="ready", x=int(x), y=int(y), guard=frame.physical(button))
+            return dict(common, state="ready", guard=common["entry"])
         if op == "V" and state == "empty":
             # Two distinct ERP orders can now have identical visible bodies. An
             # unchanged old outgoing bubble alone cannot acknowledge this order.

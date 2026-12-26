@@ -114,11 +114,9 @@ def test_only_purchase_worker_pastes_a_validated_multiline_block():
     worker = (root / "lab19/AutoReply.cs").read_text("utf8")
     assert paste.startswith("#if LAB22\n") and paste.count("0x0302") == 1
     assert all(k not in paste for k in ("VK_RETURN", "SendKeys", "keybd_event"))
-    assert paste.count("SendInput(") == 2 and "SendInput(4,chord," in paste
-    # Revoked drafts are never selected or cleared, even if they resemble our card.
-    assert "EditChord" not in paste and "CleanNotice" not in worker
-    assert "保留草稿待人工核对" in worker
-    assert "!submitted&&typed" in worker and 'e.Message=="D-revoked"' in worker
+    assert paste.count("SendInput(") == 1 and "SendInput(4,chord," in paste
+    assert "if(!submitted&&typed)" in worker and "()=>ClearOwnDraft(editor,draft)" in worker
+    assert "SameEntry(snapshot,Pixels(b,entry)" in worker
     assert "new[]{17,86,86,17}" in paste and "new uint[]{0,0,2,2}" in paste
     assert 'type=="WeWorkWindow" && editor==bound.Handle' in paste
     assert "before==Lab.Tick() && Front()" in paste

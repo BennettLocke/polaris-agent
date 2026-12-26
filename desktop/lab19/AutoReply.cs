@@ -1,12 +1,13 @@
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using System.Drawing;
 using System.Windows.Forms;
 
-// A reservation is permanent even when the client cannot tell us what happened.
+// Only a proven pre-submit abort can release our own reservation.
 // No text or account data goes in this journal.
 sealed class SendLedger {
     readonly string folder;
@@ -39,12 +40,17 @@ sealed class SendLedger {
         }
         return true;
     }
+    public void ReleaseUnsent(int g,string key,int attempt){
+        if(Valid(g,key)&&attempt>=0&&attempt<=3)File.Delete(Name(g,key,attempt));
+    }
     public static bool Test(){
         string dir=Path.Combine(Path.GetTempPath(),"polaris-ledger-"+Guid.NewGuid().ToString("N"));
         var a=new SendLedger(dir);
         string k=new string('b',32);
         try{
             if(a.Take(205,k)||a.Take(1,"invalid")||!a.Take(1,k)||new SendLedger(dir).Take(1,k))return false;
+            a.ReleaseUnsent(1,k,0);
+            if(!a.Take(1,k))return false;
             a.Cool();
             if(a.Take(2,k)||!a.Cooling())return false;
             File.SetLastWriteTimeUtc(a.throttle,DateTime.UtcNow.AddSeconds(-31));
@@ -55,11 +61,151 @@ sealed class SendLedger {
     }
 }
 
+// This instance owns only its own marker. A previous unresolved delivery is never erased.
+sealed class DeliveryAttempt {
+    readonly string path;
+    bool ownsMarker;
+    public bool Submitted {get;private set;}
+    public DeliveryAttempt(string pending){path=pending;}
+    public void Arm(){
+        if(path==null)return;
+        using(var marker=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.Read)){
+            ownsMarker=true;marker.WriteByte(1);marker.Flush(true);
+        }
+    }
+    public void Record(uint inserted,int length){
+        // SendInput inserts in order. A lone Ctrl-down did not issue Return.
+        Submitted=inserted>=(length==2?1:2);
+    }
+    void RemoveMarker(){if(ownsMarker){File.Delete(path);ownsMarker=false;}}
+    public void Confirm(){if(!Submitted)throw new InvalidOperationException("not_submitted");RemoveMarker();}
+    public async Task<bool> Abort(Action release,Func<Task<bool>> clear){
+        if(Submitted)return false;
+        RemoveMarker();
+        release();
+        return await clear();
+    }
+    public static string Reason(string cause){
+        return cause=="D-draft"?"draft_ocr_mismatch":
+            cause=="D-empty"?"draft_missing":cause=="D-size"?"editor_too_small":
+            cause=="focus"||cause=="paste-focus"?"editor_focus_lost":cause;
+    }
+    public static bool Test(){
+        string file=Path.Combine(Path.GetTempPath(),"polaris-"+Guid.NewGuid().ToString("N")+".pending");
+        try{
+            int released=0,cleared=0;
+            Action release=()=>released++;
+            Func<Task<bool>> clear=()=>Task.FromResult(++cleared>0);
+            foreach(int length in new[]{2,4}){
+                for(uint n=0;n<=length;n++){
+                    var a=new DeliveryAttempt(file);
+                    a.Arm();a.Record(n,length);
+                    bool submitted=length==2?n>0:n>1;
+                    released=cleared=0;
+                    if(a.Abort(release,clear).Result==submitted||File.Exists(file)!=submitted||
+                        released!=(submitted?0:1)||cleared!=released)return false;
+                    if(submitted){
+                        new DeliveryAttempt(file).Abort(release,clear).Wait();
+                        if(!File.Exists(file))return false;
+                        a.Confirm();
+                    }
+                }
+            }
+            return Reason("D-draft")=="draft_ocr_mismatch"&&Reason("focus")=="editor_focus_lost";
+        }finally{File.Delete(file);}
+    }
+}
+
 sealed partial class Observer {
     readonly SendLedger ledger=new SendLedger(Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),@"Polaris\Lab19Outbox"));
-    void Audit(Frame v,string action,string cause=""){
-        Lab.Log("delivery",new{at=Lab.Now,g=v.group,action,cause,stock=v.stock,source=v.source,judge=v.judge,
+    // Windows INPUT has a union whose largest member is MOUSEINPUT (24/32 bytes).
+    [StructLayout(LayoutKind.Sequential)] struct Stroke {
+        public uint type;
+        public Keyboard key;
+        public Stroke(ushort vk,bool up,uint time){
+            type=1;
+            key=new Keyboard{vk=vk,flags=up?2U:0U,time=time};
+        }
+    }
+    [StructLayout(LayoutKind.Sequential)] struct Keyboard {
+        public ushort vk,scan;
+        public uint flags,time;
+        public UIntPtr extra,padding;
+    }
+    [DllImport("user32.dll")]static extern uint SendInput(uint count,Stroke[] keys,int size);
+    // Match the Windows WeCom send preference. Unknown settings fail closed.
+    static Stroke[] SendChord(string mode,uint time){
+        var down=new Stroke(13,false,time);
+        var up=new Stroke(13,true,time);
+        if(String.IsNullOrEmpty(mode)||mode=="enter")return new[]{down,up};
+        if(mode=="ctrl_enter")return new[]{new Stroke(17,false,time),down,up,new Stroke(17,true,time)};
+        throw new InvalidOperationException("send_hotkey_invalid");
+    }
+    static bool CheckHotkeys(){
+        try{SendChord("unknown",47);return false;}catch(InvalidOperationException){}
+        return ImeIdle(0)&&ImeIdle(-1)&&!ImeIdle(2)&&!ImeIdle(-2)&&DeliveryAttempt.Test()&&Marshal.SizeOf(typeof(Stroke))==(IntPtr.Size==8?40:28)
+            &&SendChord(null,47).Select(k=>(int)k.key.vk).SequenceEqual(new[]{13,13})
+            &&SendChord("enter",47).Select(k=>k.key.flags).SequenceEqual(new uint[]{0,2})
+            &&SendChord("ctrl_enter",47).Select(k=>(int)k.key.vk).SequenceEqual(new[]{17,13,13,17})
+            &&SendChord("ctrl_enter",47).Select(k=>k.key.flags).SequenceEqual(new uint[]{0,0,2,2});
+    }
+    [DllImport("imm32.dll")] static extern IntPtr ImmGetContext(IntPtr window);
+    [DllImport("imm32.dll")] static extern bool ImmReleaseContext(IntPtr window,IntPtr context);
+    [DllImport("imm32.dll")] static extern int ImmGetCompositionStringW(IntPtr context,uint index,IntPtr buffer,uint size);
+    [DllImport("imm32.dll")] static extern IntPtr ImmGetDefaultIMEWnd(IntPtr window);
+    // Cross-process custom editors may not expose the composition context.
+    // WM_IME_CONTROL: IMC_GETOPENSTATUS=5, IMC_SETOPENSTATUS=6.
+    static bool ImeCommand(IntPtr ime,int command,int value,out IntPtr result){
+        return SendMessageTimeout(ime,0x0283,new IntPtr(command),new IntPtr(value),0x22,250,out result)!=IntPtr.Zero;
+    }
+    static void PauseIme(IntPtr editor,ref IntPtr restore){
+        var ime=ImmGetDefaultIMEWnd(editor);
+        if(ime==IntPtr.Zero)return;
+        IntPtr open;
+        Require(ImeCommand(ime,5,0,out open),"ime_status");
+        if(open==IntPtr.Zero)return;
+        restore=ime;
+        Require(ImeCommand(ime,6,0,out open)&&ImeCommand(ime,5,0,out open)&&open==IntPtr.Zero,"ime_busy");
+    }
+    static bool ImeIdle(int bytes){return bytes==0||bytes==-1;} // empty or IMM_ERROR_NODATA
+    void EditorReady(IntPtr editor){
+        CheckNow();
+        try{Require(editor!=IntPtr.Zero&&editor==FocusedControl(),"focus");}
+        catch(InvalidOperationException){throw new InvalidOperationException("editor_focus_lost");}
+        Require(GetAsyncKeyState(13)>=0&&!HasOpenMenu(),"editor_busy");
+        // Never commit or cancel an in-progress composition, or use Escape on WeWorkWindow.
+        var context=ImmGetContext(editor);
+        if(context!=IntPtr.Zero){
+            try{
+                int bytes=ImmGetCompositionStringW(context,8,IntPtr.Zero,0);
+                Require(ImeIdle(bytes),"ime_composing");
+            }finally{ImmReleaseContext(editor,context);}
+        }
+    }
+    async Task<bool> ClearOwnDraft(IntPtr editor,byte[] snapshot){
+        if(snapshot==null)return false;
+        EditorReady(editor);
+        using(var b=bound.Paint(3)){
+            if(b==null||!title.SequenceEqual(Pixels(b,head))||
+                !SameEntry(snapshot,Pixels(b,entry),entry.Width))return false;
+            if(SameEntry(blank,snapshot,entry.Width))return true;
+        }
+        uint before=Lab.Tick(),when=unchecked((uint)Environment.TickCount);
+        var pos=Cursor.Position;
+        if(when==0||when==before)return false;
+        var keys=new[]{new Stroke(17,false,when),new Stroke(65,false,when),new Stroke(65,true,when),
+            new Stroke(17,true,when),new Stroke(8,false,when),new Stroke(8,true,when)};
+        EditorReady(editor);
+        if(before!=Lab.Tick()||SendInput(6,keys,Marshal.SizeOf(typeof(Stroke)))!=6)return false;
+        await Task.Delay(160);
+        if(!guard.RecordSyntheticInput(before,when,Lab.Tick(),pos,Cursor.Position,Now,"draft-clear"))return false;
+        EditorReady(editor);
+        using(var b=bound.Paint(3))return Same(b,false);
+    }
+    void Audit(Frame v,string action,string cause="",bool submitted=false,bool cleared=false){
+        string reason=DeliveryAttempt.Reason(cause);
+        Lab.Log("delivery",new{at=Lab.Now,g=v.group,action,cause,reason,submitted,cleared,stock=v.stock,source=v.source,judge=v.judge,
 #if LAB21
             v.kbId,v.kbRev,
 #endif
@@ -96,15 +242,12 @@ sealed partial class Observer {
             Require(result.state==(op=='E'?"blank":"ready"),op+"-"+result.state);
             Require(result.group==active&&result.ticket==v.ticket&&BoundsOf(result.title)==head&&
                 BoundsOf(result.entry)==entry,"identity");
-            var zone=BoundsOf(result.guard);
-            Require(op=='E'?zone==entry:zone.Top>=entry.Bottom-9&&zone.Left>=entry.Right-115
-                &&zone.Width<=110&&zone.Height<=42,"button");
+            Require(BoundsOf(result.guard)==entry,"entry");
             byte[] captured=Pixels(b,entry);
             if(op=='E')Require(SameEntry(blank,captured,entry.Width),"draft");
             using(var latest=bound.Paint(3)){
                 ChatSame(latest);
                 Require(SameEntry(captured,Pixels(latest,entry),entry.Width),"edited");
-                if(op=='D')Require(Pixels(b,zone).SequenceEqual(Pixels(latest,zone)),"button");
             }
             return result;
         }
@@ -138,34 +281,44 @@ sealed partial class Observer {
            v.reply==null||!Regex.IsMatch(v.reply,@"\A[\u3400-\u9fff，。！？、～]{6,40}\z")
            ||ledger.Used(active,v.ticket)||ledger.Cooling())return false;
 #endif
-        bool typed=false,submitted=false;
-#if LAB22
-        bool revoked=false,reportAmbiguous=false;
+        Exception failure;
+        bool typed=false;
+        IntPtr editor=IntPtr.Zero,restoreIme=IntPtr.Zero;
+        byte[] draft=null;
+#if !LAB22
+        int attempt=0;
+#endif
+#if UNIFIED
+        var delivery=new DeliveryAttempt(Service28.Pending);
+#else
+        var delivery=new DeliveryAttempt(null);
 #endif
         try{
 #if LAB22
             if(!Front())await RecoverForegroundDedicated();
             if(HasOpenMenu()){DismissOpenMenuSafe();await Task.Delay(60);}
-            // Retry only the preflight, never a message or a send click.
+            // Paste preflight does not consume a reservation.
             if(v.reply.Contains("\n")&&!NoticeInputReady()){
                 Update("guarded","剪贴板被占用，等待释放后自动继续。任务尚未领取。","clip-busy");
                 await Task.Delay(1800);
                 return true;
             }
 #endif
+            string mode=Environment.GetEnvironmentVariable("POLARIS_WECOM_SEND_HOTKEY");
+            SendChord(mode,1);
             var empty=await Inspect(v,'E');
             Press(new Point(empty.x,empty.y),entry,IntPtr.Zero);
             await Task.Delay(260);
             CheckObserver();CheckNow();
-            var editor=FocusedControl();
+            editor=FocusedControl();
+            EditorReady(editor);
+            PauseIme(editor,ref restoreIme);
+            EditorReady(editor);
             using(var b=bound.Paint(3))Require(Same(b),"changed");
 #if LAB22
             if(!CurrentSource(v)||!ledger.Take(active,v.ticket,attempt))return false;
 #else
             if(!CurrentSource(v)||!ledger.Take(active,v.ticket))return false;
-#endif
-#if UNIFIED
-            File.WriteAllText(Service28.Pending,"reserved");
 #endif
             typed=true;Audit(v,"reserved");
 #if LAB22
@@ -179,15 +332,41 @@ sealed partial class Observer {
                     0x22,400,out result)!=IntPtr.Zero,"focus");
             }
             await Task.Delay(395);
-            var ready=await Inspect(v,'D');
-            CheckObserver();CheckNow();
-            Require(editor==FocusedControl(),"focus");
+            EditorReady(editor);
+            using(var b=bound.Paint(3)){
+                Require(b!=null&&title.SequenceEqual(Pixels(b,head)),"title");
+                draft=Pixels(b,entry);
+            }
+            await Inspect(v,'D');
+            CheckObserver();EditorReady(editor);
             Require(CurrentSource(v),"revoked");
+#if LAB22
+            var grant=await Call('G',active,0,null);
+            Require(grant.state=="authorized"&&grant.group==active&&grant.ticket==v.ticket,"grant-revoked");
+#endif
+            using(var b=bound.Paint(3)){
+                ChatSame(b);
+                Require(SameEntry(draft,Pixels(b,entry),entry.Width),"edited");
+            }
             ledger.Cool();
-            Audit(v,"submit");
-            submitted=true;
-            Press(new Point(ready.x,ready.y),BoundsOf(ready.guard),editor);
-            preview="";Update("verifying","已点击发送，正在核对本群右侧气泡");
+            delivery.Arm();
+            uint before=Lab.Tick(),when=unchecked((uint)Environment.TickCount);
+            var pos=Cursor.Position;
+            var keys=SendChord(mode,when);
+            CheckObserver();EditorReady(editor);
+            Require(when!=0&&when!=before&&before==Lab.Tick()&&Front(),"input");
+            uint sent=SendInput((uint)keys.Length,keys,Marshal.SizeOf(typeof(Stroke)));
+            delivery.Record(sent,keys.Length);
+            if(sent>0&&sent<keys.Length){
+                // Release only keys whose down event was actually inserted.
+                var ups=keys.Skip((int)sent).Where(k=>k.key.flags==2&&(k.key.vk==17||delivery.Submitted)).ToArray();
+                if(ups.Length>0)SendInput((uint)ups.Length,ups,Marshal.SizeOf(typeof(Stroke)));
+            }
+            Require(sent==keys.Length,"send_keys_partial");
+            Audit(v,"submit","",true);
+            await Task.Delay(80);
+            Require(guard.RecordSyntheticInput(before,when,Lab.Tick(),pos,Cursor.Position,Now,"send"),"send-input");
+            preview="";Update("verifying","已触发发送，正在核对本群右侧气泡");
 #if LAB22
             for(int i=0;i<4;i++){
 #else
@@ -201,34 +380,40 @@ sealed partial class Observer {
                     if(body.SequenceEqual(Pixels(b,chat)))continue;
                     var check=await Call('V',active,0,b);
                     if(check.state=="received"&&check.group==active&&check.ticket==v.ticket){
-                        ledger.Cool();Audit(v,"confirmed");
-#if UNIFIED
-                        File.Delete(Service28.Pending);
-#endif
+                        ledger.Cool();Audit(v,"confirmed","",true);
+                        delivery.Confirm();
                         Update("sent","已自动发送，本群右侧气泡已核对");return true;
                     }
                     Require(check.state=="busy"||check.state=="missing","V-"+check.state);
                 }
             }
             throw new InvalidOperationException("no-receipt");
-        }catch(OperationCanceledException){throw;}
-        catch(InvalidOperationException e){
-            preview="";
-            Audit(v,submitted?"uncertain":typed?"draft-stop":"defer",e.Message.Length<=32?e.Message:"guard");
-#if LAB22
-            if(submitted&&(v.source==5||v.source==8||v.source==9)){
-                reportAmbiguous=true;
+        }catch(Exception error){failure=error;}
+        finally{
+            if(restoreIme!=IntPtr.Zero&&ImmGetDefaultIMEWnd(editor)==restoreIme){
+                IntPtr ignored;
+                ImeCommand(restoreIme,6,1,out ignored);
             }
-            if(!submitted&&typed&&(e.Message=="D-revoked"||e.Message=="D-size"||e.Message=="D-draft")&&(v.source==5||v.source==7||v.source==8||v.source==9)&&v.reply.Contains("\n")){
-                revoked=true;
-            }
-#endif
-            Update("guarded",submitted?"结果待核对，将自动回读气泡":typed?"草稿已保留，不再发送":"画面变化，暂缓发送");
         }
+        preview="";
+        bool submitted=delivery.Submitted,cleared=false;
+        if(!submitted&&typed){
+            try{
+                cleared=await delivery.Abort(()=>ledger.ReleaseUnsent(active,v.ticket,attempt),
+                    ()=>ClearOwnDraft(editor,draft));
+            }catch(InvalidOperationException){}
+        }
+        string cause=failure is InvalidOperationException&&failure.Message.Length<=32?failure.Message:failure.GetType().Name;
+        Audit(v,submitted?"uncertain":typed?"draft-stop":"defer",cause,submitted,cleared);
+        if(failure is OperationCanceledException)throw failure;
 #if LAB22
-        if(reportAmbiguous){try{await ReportFault(4);}catch{}}
-        if(revoked)Update("guarded","授权已撤销，保留草稿待人工核对");
+        if(!submitted&&typed)await ReportFault(5);
+        if(submitted&&(v.source==5||v.source==8||v.source==9))await ReportFault(4);
 #endif
+        Update("guarded",submitted?"未确认发送，请核对通知记录":typed?
+            (cleared?"草稿已清空，等待重试":"草稿未清空，等待输入框复查"):"画面变化，暂缓发送");
+        if(submitted)throw new OperationCanceledException();
+        if(!(failure is InvalidOperationException))throw failure;
         await Task.Delay(1400);
         return true;
     }

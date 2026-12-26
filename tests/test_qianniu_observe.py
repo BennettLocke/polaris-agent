@@ -3,7 +3,7 @@ import subprocess
 
 import pytest
 
-from desktop.qianniu.observe import MUTEX, Observer, load_config
+from desktop.qianniu.observe import MUTEX, Observer, frame_mode, load_config
 from desktop.qianniu.safety import Config, GatewayContract, Ledger
 
 
@@ -145,3 +145,15 @@ def test_generator_contract(station):
         "sender_name": "n",
         "content": "text",
     }
+
+def test_guard_only_hides_without_first_reply(station, monkeypatch):
+    path, observer, events, configure, _ = station
+    configure(enabled=False, allow_buyers=[], dry_run=True,
+              popup_guard_enabled=True, popup_guard_dry_run=False)
+    assert frame_mode(load_config(path)) == "--guard-hide"
+    monkeypatch.setattr(observer, "candidate", lambda *_: pytest.fail("buyer interaction"))
+    for _ in range(2):
+        observer.tick(path, lambda: frame(popups=[{"popup_type": "corner_toast", "hidden": True}]))
+    assert [e["decision"] for e in events] == ["popup_guard"] * 2
+    assert all(e["hidden"] and not e["dry_run"] for e in events)
+    assert not observer.engine.ledger.path.exists()

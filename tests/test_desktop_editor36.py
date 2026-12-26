@@ -259,7 +259,7 @@ def test_action_skips_history_for_normal_retry_and_auto_confirms_ambiguous():
     app.stage = "E"
     res = app.action(frame, 2, "E")
     assert res["state"] == "blank"
-    app.outbox.grant.assert_called_once_with(normal_retry, "take")
+    app.outbox.grant.assert_called_once_with(normal_retry, "checkTake")
     fake_flow19.w.read_chat.assert_not_called()
 
     # 2) Ambiguous retry where matching bubble (no red alert) exists -> auto-confirm, NO duplicate send!
@@ -299,7 +299,7 @@ def test_action_skips_history_for_normal_retry_and_auto_confirms_ambiguous():
             )
             res2 = app.action(frame, 2, "E")
             assert res2["state"] == "blank"
-            app.outbox.grant.assert_called_once_with(ambig_task, "take")
+            app.outbox.grant.assert_called_once_with(ambig_task, "checkTake")
     finally:
         if prev is None:
             sys.modules.pop("flow19", None)
@@ -438,3 +438,38 @@ class TestDriver {
     )
     res = subprocess.run([str(exe)], cwd=tmp_path, check=True, capture_output=True, text=True)
     assert "CSHARP_OK" in res.stdout
+
+
+def test_draft_stop_retries_original_queued_ticket_before_any_grant():
+    reply = Mock(side_effect=[{"state": "blank"}, {"state": "draft"}])
+    unit = load_unit("PurchaseRooms", extra_scope={"ReplyRooms": NS(action=reply), "validate": lambda j: j})
+    app = object.__new__(unit.PurchaseRooms)
+    task = dict(id="f"*32, room=2, text="one\\ntwo", _retry={"attempt": 2})
+    app.purchase = task
+    app.offer = (2, task["id"], task["text"], time.monotonic())
+    app.stage = "E"
+    app.outbox = Mock(editor36=True)
+    assert app.action(None, 2, "E")["state"] == "blank"
+    assert app.action(None, 2, "D")["state"] == "draft"
+    assert app.authorize(2)["state"] == "expired"
+    app.outbox.grant.assert_called_once_with(task, "checkTake")
+    assert app.report_fault(2, 5)["state"] == "reported"
+    app.outbox.editor_event.assert_called_once_with(task, "editor_busy", "E")
+    app.outbox.current.assert_not_called()
+    assert app.report_fault(2, 5)["state"] == "idle"
+    assert app.purchase is app.offer is None
+
+
+def test_authorize_once_after_draft_check():
+    unit = load_unit("PurchaseRooms")
+    app = object.__new__(unit.PurchaseRooms)
+    task = dict(id="b"*32, room=2, text="ok")
+    app.purchase = task
+    app.offer = (2, task["id"], "ok", time.monotonic())
+    app.stage = "checked"
+    app.outbox = Mock()
+    assert app.authorize(3)["state"] == "expired"
+    assert app.authorize(2) == dict(state="authorized", group=2, ticket=task["id"])
+    assert app.authorize(2)["state"] == "expired"
+    assert [c.args[1] for c in app.outbox.grant.call_args_list] == ["take", "submit"]
+    assert app.stage == "V"

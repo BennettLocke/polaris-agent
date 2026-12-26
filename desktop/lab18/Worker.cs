@@ -134,7 +134,7 @@ sealed partial class Observer : StationDesktop {
         var task=Task.Run(()=>{
             var output=new BinaryWriter(p.StandardInput.BaseStream);
             output.Write((byte)op);
-            if(op=='X'){
+            if(op=='X'||op=='G'){
                 output.Write((byte)g);output.Write((byte)dest);
             }else if(raw!=null){
                 output.Write((byte)g);output.Write((byte)dest);
@@ -480,7 +480,7 @@ sealed partial class Observer : StationDesktop {
             if(!Valid())return 10;
 #endif
 #if LAB19
-            if(!SendLedger.Test())return 29;
+            if(!SendLedger.Test()||!CheckHotkeys())return 29;
 #if LAB22
             if(!CheckPasteKeys()||!InputGuard.TestSyntheticInput()||!WindowRestorePlan.Test()||!EditorHealPolicy.Test())return 30;
 #endif
