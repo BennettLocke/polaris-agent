@@ -1583,6 +1583,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         self.stage = "granting"
         if not self.outbox.grant(task, "take") or not self.outbox.grant(task, "submit"):
             return {"state": "revoked"}
+        self.verification = ((self.offer[1], self.offer[3]), time.monotonic())
         self.stage = "V"
         if g==4 and not task.get("duty") and hasattr(self.outbox,"folder"):
             try:

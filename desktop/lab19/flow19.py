@@ -68,6 +68,44 @@ def exact(reader, px, box, text):
     return False
 
 
+class FrameOCR:
+    """Cache only original-frame crops. Resized tiles have their own coordinates."""
+    def __init__(self, reader, pixels):
+        self.reader, self.pixels, self.cache = reader, pixels, {}
+
+    def read(self, px, box, *, single_line=False):
+        if px is not self.pixels:
+            return self.reader.read(px, box, single_line=single_line)
+        key = (box.left, box.top, box.right, box.bottom, single_line)
+        if key not in self.cache:
+            self.cache[key] = self.reader.read(px, box, single_line=single_line)
+        return self.cache[key]
+
+
+def receipt_band(reader, px, crop, diag):
+    """Read one complete band without using the target to select OCR text."""
+    def readings():
+        for pad in (4, 1):
+            for single in (True, False):
+                yield reader.read(px, crop(pad), single_line=single)
+        import cv2
+        tile = crop(3).crop(px).copy()
+        tile[tile.min(axis=2)>169] = 255
+        tile = cv2.resize(tile, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+        tile = cv2.copyMakeBorder(tile,6,6,9,9,cv2.BORDER_CONSTANT,value=(255,255,255))
+        yield reader.read(tile, Box(0,0,tile.shape[1],tile.shape[0]), single_line=True)
+
+    for spans in readings():
+        if len(spans) != 1 or not spans[0].score >= .92:
+            continue
+        part = w.clean(spans[0].text)
+        if part:
+            return part
+    if diag is not None:
+        diag["code"] = "ocr_low"
+    return None
+
+
 def exact_lines(reader, px, box, text, *, draft=False, diag=None):
     """Only a scrolled draft can omit a prefix. Receipts always need every line."""
     lines = text.split("\n")
@@ -79,7 +117,7 @@ def exact_lines(reader, px, box, text, *, draft=False, diag=None):
         return False
     bands = np.split(rows, np.flatnonzero(np.diff(rows) > 3) + 1)
     if diag is not None: diag["bands"] = len(bands)
-    if len(bands) > len(lines):
+    if draft and len(bands) > len(lines):
         return False
     if draft and rows[0] == 0:
         # Ignore only the top fragment, never the last line.
@@ -91,9 +129,17 @@ def exact_lines(reader, px, box, text, *, draft=False, diag=None):
                 and ink.shape[0] - rows[-1] <= pitch and pitch * len(lines) > ink.shape[0] - 8):
             return False
         lines = lines[-len(bands):]
-    if len(bands) != len(lines):
+    if len(bands) < len(lines) or (draft and len(bands) != len(lines)):
         return False
-    for expected, band in zip(lines, bands):
+    if not draft:
+        lines = [w.clean(line) for line in lines]
+        if not all(lines):
+            return False
+    line, merged = 0, ""
+    for band in bands:
+        if line >= len(lines):
+            return False
+        expected = lines[line]
         top, bottom = int(band[0]), int(band[-1]) + 1
         if not 9 <= bottom - top <= 27:
             return False
@@ -106,25 +152,25 @@ def exact_lines(reader, px, box, text, *, draft=False, diag=None):
         def crop(pad):
             return Box(box.left + max(0,x-pad), box.top + max(0,top-3),
                        box.left + min(box.width,end+pad), min(box.bottom,box.top+bottom+3))
-        if not (exact(reader, px, crop(4), expected) or exact(reader, px, crop(1), expected)):
-            if draft:
+        if draft:
+            if not (exact(reader, px, crop(4), expected) or exact(reader, px, crop(1), expected)):
                 return False
-            # Text in a blue bubble can break into multiple OCR tokens. Check
-            # the complete isolated line at higher resolution on a white matte.
-            import cv2
-            tile = crop(3).crop(px).copy()
-            tile[tile.min(axis=2)>169]=255
-            tile=cv2.resize(tile,None,fx=2,fy=2,interpolation=cv2.INTER_CUBIC)
-            tile=cv2.copyMakeBorder(tile,6,6,9,9,cv2.BORDER_CONSTANT,value=(255,255,255))
-            area=Box(0,0,tile.shape[1],tile.shape[0])
-            candidates=reader.read(tile,area,single_line=True)
-            if len(candidates)!=1 or candidates[0].score<.92 or norm(candidates[0].text)!=norm(expected):
-                if diag is not None:
-                    diag["failedLine"]=lines.index(expected)+1
-                    diag["tokens"]=[(len(z.text),round(float(z.score),3),norm(z.text)==norm(expected)) for z in candidates]
+        else:
+            part = receipt_band(reader, px, crop, diag)
+            if not part:
                 return False
-        if diag is not None: diag["matched"] = diag.get("matched",0)+1
-    return True
+            # Nonempty bands and fixed logical lengths leave only one possible
+            # partition. Never carry surplus characters to the next line.
+            merged += part
+            if len(merged) < len(expected) and len(bands) > len(lines):
+                continue
+            if merged != expected:
+                return False
+        line += 1
+        merged = ""
+        if diag is not None:
+            diag["matched"] = line
+    return line == len(lines) and not merged
 
 
 def outgoing_mask(px, chat):
@@ -133,31 +179,55 @@ def outgoing_mask(px, chat):
     return (b>=243)&(b-r>=32)&(g>=206)&(g-r>=13)
 
 
-def card_echo(reader, px, geo, text, diag=None):
+def card_echo(reader, px, geo, text, diag=None, *, prior=None, current=None):
     """Last outgoing notice only. The generic timeline can discard isolated cards."""
     import cv2
     chat=geo.chat
     line_count=len(text.split("\n"))
+    if diag is None:
+        diag = {}
     if not (2<=line_count<=12):
+        diag["code"] = "wrap_mismatch"
         return False
-    b,g,r=chat.crop(px).astype(np.int16).transpose(2,0,1)
-    mask=((b>=243)&(b-r>=32)&(g>=206)&(g-r>=13)).astype(np.uint8)
-    stats=cv2.connectedComponentsWithStats(mask)[2][1:]
+    diag["code"] = "no_new_bubble"
+    mask = outgoing_mask(px, chat) if current is None else current
+    stats=cv2.connectedComponentsWithStats(mask.astype(np.uint8))[2][1:]
     bubbles=[(int(y+h),int(x),int(y),int(x+w),int(area)) for x,y,w,h,area in stats
              if w>=32 and h>=20 and 8<=chat.width-x-w<=25 and area>=500]
-    if diag is not None:diag["cards"]=len(bubbles)
+    diag["cards"]=len(bubbles)
     if not bubbles:return False
     end,x,y,right,area=max(bubbles)
-    if diag is not None:diag["bounds"]=[x,y,right-x,end-y,chat.height-end]
+    diag["bounds"]=[x,y,right-x,end-y,chat.height-end]
     min_h=84 if line_count==4 else max(40,line_count*18)
-    max_h=135 if line_count==4 else line_count*38+30
-    if not (min_h<=end-y<=max_h and 96<=right-x<=680 and x>54 and y>=2 and end<=chat.height-2
+    if not (min_h<=end-y and 96<=right-x<=680 and x>54 and y>=2 and end<=chat.height-2
             and area>.45*(end-y)*(right-x)):return False
     box=Box(chat.left+x,chat.top+y,chat.left+right,chat.top+end)
-    red=(r[:,x-53:x]-b[:,x-53:x]>55)&(r[:,x-53:x]>188)
-    failed=int(red[y:end].sum())
-    if diag is not None:diag["adjacentRed"]=failed
-    return failed<6 and exact_lines(reader,px,box,text,diag=diag)
+    # A change elsewhere in the chat cannot turn an old card into a receipt.
+    if prior is not None:
+        candidate = mask[y:end,x:right]
+        if np.count_nonzero(candidate & ~prior[y:end,x:right]) < 100:
+            return False
+        # A new inbound message can scroll an existing receipt upward. Count
+        # identical silhouettes so that moving one cannot create a new copy.
+        def copies(image, components):
+            return sum(np.array_equal(candidate, image[top:top+h,left:left+w])
+                       for left,top,w,h,size in components
+                       if size == area and w == right-x and h == end-y)
+        old_stats = cv2.connectedComponentsWithStats(prior.astype(np.uint8))[2][1:]
+        if copies(prior, old_stats) >= copies(mask, stats):
+            return False
+    icon = chat.crop(px)[y:end,x-53:x].astype(np.int16)
+    failed = int(((icon[:,:,2]-icon[:,:,0]>55)&(icon[:,:,2]>188)).sum())
+    diag["adjacentRed"] = failed
+    if failed >= 6:
+        diag["code"] = "red_alert"
+        return False
+    diag["code"] = "wrap_mismatch"
+    if not exact_lines(reader, px, box, text, diag=diag):
+        return False
+    # Keep the original height envelope, measured in visible rows.
+    bands = diag["bands"]
+    return end-y <= (135 if bands == 4 else bands*38+30)
 
 
 def draft_matches(reader, px, entry, text):
@@ -285,14 +355,25 @@ class ReplyRooms(Live):
 
     def action(self, frame, g, op, *, require_change=True):
         offer = self.offer
-        if not offer or offer[0] != g or time.monotonic() - offer[3] > 25:
+        if not offer or offer[0] != g:
+            return {"state": "expired"}
+        now = time.monotonic()
+        start = offer[3]
+        if op == "V":
+            # Lab19 has no submit RPC. Bind its first V to this specific offer.
+            owner, start = getattr(self, "verification", (None, None))
+            if owner != (offer[1], offer[3]):
+                self.verification = ((offer[1], offer[3]), now)
+                start = now
+        if now - start > 25:
             return {"state": "expired"}
         geo = self.guard(frame, g)
         if not geo:
             return {"state": "title"}
         px = frame.pixels
         text = offer[2]
-        state, entry, _ = composer(px, geo, self.ocr, "",notice_draft=op=="D" and "\n" in text)
+        reader = FrameOCR(self.ocr, px) if op == "V" else self.ocr
+        state, entry, _ = composer(px, geo, reader, "",notice_draft=op=="D" and "\n" in text)
         lines = text.split("\n")
         width = max(sum(10 if ch.isdigit() else 17 for ch in line) for line in lines)
         if entry is None or entry.width < width + 35 or (len(lines)>1 and entry.bottom-entry.top<100):
@@ -315,40 +396,43 @@ class ReplyRooms(Live):
             if require_change:
                 self.before_notice = (offer[1], outgoing_mask(px, geo.chat))
             return dict(common, state="ready", guard=common["entry"])
-        if op == "V" and state == "empty":
-            # Two distinct ERP orders can now have identical visible bodies. An
-            # unchanged old outgoing bubble alone cannot acknowledge this order.
-            if require_change:
-                ticket, prior = getattr(self, "before_notice", (None, None))
-                current = outgoing_mask(px, geo.chat)
-                if (ticket != offer[1] or prior is None or prior.shape != current.shape
-                        or np.count_nonzero(prior != current) < 100):
-                    return {"state": "missing"}
-            rows, away, _, _ = w.read_chat(px, self.ocr, geo.chat)
-            if not away and "\n" in text and card_echo(self.ocr,px,geo,text):
-                self.receipts[g]=(text,time.monotonic())
-                self.incoming.pop(g,None)
-                self.offer=None
-                return dict(common,state="received")
-            if not away and rows:
+        if op == "V":
+            if state != "empty":
+                return dict(state="busy", vCode="editor_non_empty")
+            thumb = w.detect_scroll_thumb(px, geo.chat, 1.)
+            if thumb and geo.chat.bottom - thumb.bottom > 22:
+                return dict(state="missing", vCode="not_at_bottom")
+            ticket, prior = getattr(self, "before_notice", (None, None))
+            current = outgoing_mask(px, geo.chat)
+            if require_change and (ticket != offer[1] or prior is None or prior.shape != current.shape
+                                   or np.count_nonzero(prior != current) < 100):
+                return dict(state="missing", vCode="no_new_bubble")
+            if "\n" in text:
+                diag = {}
+                if not card_echo(reader, px, geo, text, diag, prior=prior if require_change else None,
+                                 current=current):
+                    code = diag["code"]
+                    return dict(state="failed" if code == "red_alert" else "missing", vCode=code)
+            else:
+                rows, away, _, _ = w.read_chat(px, reader, geo.chat)
+                if away or not rows:
+                    return dict(state="missing", vCode="not_at_bottom" if away else "no_new_bubble")
                 m = rows[-1].message
-                if (
-                    m.direction == "OUTBOUND"
-                    and m.kind == "TEXT"
-                    and (exact_lines(self.ocr, px, m.box, text) if "\n" in text else
-                         (norm(m.text or "") == norm(text) or exact(self.ocr, px, m.box, text)))
-                ):
-                    left = m.box.left
-                    icon = px[
-                        m.box.top : m.box.bottom, max(geo.chat.left, left - 52) : left
-                    ].astype(np.int16)
-                    if ((icon[:, :, 2] - icon[:, :, 0] > 55) & (icon[:, :, 2] > 188)).sum() >= 6:
-                        return {"state": "failed"}
-                    self.receipts[g] = (text, time.monotonic())
-                    self.incoming.pop(g, None)
-                    self.offer = None
-                    return dict(common, state="received")
-            return {"state": "missing"}
+                if m.direction != "OUTBOUND" or m.kind != "TEXT":
+                    return dict(state="missing", vCode="no_new_bubble")
+                region = (slice(m.box.top-geo.chat.top, m.box.bottom-geo.chat.top),
+                          slice(m.box.left-geo.chat.left, m.box.right-geo.chat.left))
+                if require_change and np.count_nonzero(current[region] & ~prior[region]) < 100:
+                    return dict(state="missing", vCode="no_new_bubble")
+                icon = px[m.box.top:m.box.bottom,max(geo.chat.left,m.box.left-52):m.box.left].astype(np.int16)
+                if ((icon[:,:,2]-icon[:,:,0]>55)&(icon[:,:,2]>188)).sum() >= 6:
+                    return dict(state="failed", vCode="red_alert")
+                if norm(m.text or "") != norm(text) and not exact(reader, px, m.box, text):
+                    return dict(state="missing", vCode="ocr_mismatch")
+            self.receipts[g] = (text, time.monotonic())
+            self.incoming.pop(g, None)
+            self.offer = None
+            return dict(common, state="received")
         return {"state": "busy"}
 
 
