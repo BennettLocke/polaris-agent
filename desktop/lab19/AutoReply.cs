@@ -273,6 +273,7 @@ sealed partial class Observer {
     }
     bool CurrentSource(Frame v){
 #if LAB22
+        if(v.source==10)return PurchaseFormat.Qianniu(v.reply,v.group);
         if(v.source==9)return PurchaseFormat.ChannelReply(v.reply,v.group);
         if(v.source==8)return PurchaseFormat.WorkReminder(v.reply,v.group);
         if(v.source==7)return PurchaseFormat.CenterCard(v.reply,v.group);

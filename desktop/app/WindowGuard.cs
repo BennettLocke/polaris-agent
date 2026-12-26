@@ -134,7 +134,8 @@ sealed class WindowGuard {
         }
         return result.Where(t=>t!=null).ToArray();
     }
-    internal void Tile(){
+    internal void Tile(){HostLease.Try(TileOwned);}
+    void TileOwned(){
         var notes=new List<string>();
         var targets=Arrange(Scan(true),Screen.PrimaryScreen.WorkingArea,Place,notes);
         if(targets.Length>0)Store(targets);
@@ -170,7 +171,7 @@ sealed class WindowGuard {
     internal void Tick(long now){
         if(!Active)return;
         if(paused&&Waiting(now,Input()))return;
-        Restore(saved,Scan(),b=>Screen.FromRectangle(b).Bounds,saved[0].tiled?(Action<Window,Rectangle>)Reposition:Move);
+        HostLease.Try(()=>Restore(saved,Scan(),b=>Screen.FromRectangle(b).Bounds,saved[0].tiled?(Action<Window,Rectangle>)Reposition:Move));
     }
     static void Reposition(Window w,Rectangle dest){
         var actual=Place(w,dest);

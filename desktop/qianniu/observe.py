@@ -28,6 +28,7 @@ def load_config(path: Path) -> Config:
         "dry_run",
         "popup_guard_dry_run",
         "allow_buyers",
+        "transfer_target",
         "replies",
     }:
         raise ValueError("invalid configuration")

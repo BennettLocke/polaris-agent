@@ -1,6 +1,7 @@
 """Local planning only. No desktop or network access."""
 
 import hashlib
+import json
 import random
 import sqlite3
 import time
@@ -49,6 +50,7 @@ class Config:
     enabled: bool = False
     dry_run: bool = True
     allow_buyers: tuple[str, ...] = ()
+    transfer_target: str = ""
     cooldown_seconds: int = 7200
     replies: tuple[str, ...] = (
         "您好，收到您的消息了，请稍等。",
@@ -64,6 +66,8 @@ class Config:
             raise ValueError("expected boolean popup guard switch")
         if type(self.enabled) is not bool or type(self.dry_run) is not bool:
             raise ValueError("expected boolean switches")
+        if not isinstance(self.transfer_target, str):
+            raise ValueError("invalid transfer target")
         if type(self.cooldown_seconds) is not int or self.cooldown_seconds <= 0:
             raise ValueError("invalid cooldown")
         for items in (self.allow_buyers, self.replies):
@@ -81,6 +85,24 @@ class Ledger:
     def __init__(self, path: Path, clock: Callable[[], float] = time.time):
         self.path = path
         self.clock = clock
+
+    def reserve_round(self, shop, buyer, round_id, seconds: int = 7200):
+        key = hashlib.sha256(json.dumps([shop, buyer, round_id]).encode()).hexdigest()
+        slot = hashlib.sha256(buyer.encode()).hexdigest()
+        with closing(sqlite3.connect(self.path, timeout=1)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS slots (id TEXT PRIMARY KEY, expiry REAL)")
+            db.execute("""CREATE TABLE IF NOT EXISTS receptions (
+                id TEXT PRIMARY KEY, started REAL, result TEXT, delivered INTEGER DEFAULT 0)""")
+            now = self.clock()
+            db.execute("DELETE FROM slots WHERE expiry <= ?", (now,))
+            if db.execute("SELECT 1 FROM slots WHERE id=? AND expiry>?", (slot, now)).fetchone():
+                return None
+            if not db.execute("INSERT OR IGNORE INTO receptions(id,started) VALUES (?,?)",
+                              (key, now)).rowcount:
+                return None
+            db.execute("INSERT OR REPLACE INTO slots VALUES (?,?)", (slot, now + seconds))
+            return key
 
     def reserve(self, buyer: str, seconds: int) -> bool:
         # A failed attempt consumes its slot. Never retry an ambiguous delivery.

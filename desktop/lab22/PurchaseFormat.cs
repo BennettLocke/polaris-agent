@@ -39,6 +39,9 @@ static class PurchaseFormat {
             "早上好，设计师即将上班，稍后联系您。"
         },s)>=0;
     }
+    internal static bool Qianniu(string s,int group){
+        return group==4&&(s=="淘宝有客户咨询 已经转入您的千牛"||s=="淘宝有客户咨询，转接失败或未确认，请手动接管");
+    }
     internal static bool Internal(string s){return s!=null&&(Regex.IsMatch(s,Center)||Regex.IsMatch(s,Alert));}
     internal static bool CenterCard(string s,int g){
         if(g<4||g>204||String.IsNullOrEmpty(s)||s.Length>100)return false;

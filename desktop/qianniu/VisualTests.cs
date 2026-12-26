@@ -126,6 +126,98 @@ internal static partial class Probe {
         bool called=false;
         Verify(ForegroundInput.Dispatch(true,()=>called=true)==@"Local\PolarisB_ForegroundInputLock"
             && !called);
+
+        // Stage 1: v0.36.1 tiled negative left tolerance (-64 * DPI/96), WorkingArea.Right,
+        // visible intersection clipping, UIA chatNick parser, freshness, color/icon checks, HostLease.
+        var tiled=new Window {process="AliWorkbench",cls="Qt5152QWindowIcon",
+            title="肆计包装:北极星-接待中心",scale=1,
+            rect=new Rect {left=-30,top=672,right=1280,bottom=1400}};
+        Verify(tiled.Reception(2560,1440));
+        Verify(Layout(new List<Rect>{tiled.rect},new List<Rect>{new Rect{left=1280,top=0,right=2560,bottom=1400}})=="separate");
+        Verify(Layout(new List<Rect>{tiled.rect},new List<Rect>{new Rect{left=1279,top=0,right=2560,bottom=1400}})=="overlap");
+        foreach(double s in new[]{1.0,1.25,1.5,2.0}) {
+            int sw=(int)(2560*s),sh=(int)(1440*s);
+            int lim=(int)(64*s);
+            var okWin=new Window {process="AliWorkbench",cls="Qt5152QWindowIcon",
+                title="肆计包装:北极星-接待中心",scale=s,
+                rect=new Rect {left=-lim,top=(int)(672*s),right=(int)(1246*s),bottom=(int)(1400*s)}};
+            Verify(okWin.Reception(sw,sh));
+            okWin.rect.left=-lim-1;
+            Verify(!okWin.Reception(sw,sh));
+        }
+        var workArea=new Rectangle(0,0,2560,1400);
+        Verify(Visible(tiled.rect,workArea)==new Rectangle(0,672,1280,728));
+        using(var clipBmp=new Bitmap(1310,728)) {
+            using(var g=Graphics.FromImage(clipBmp)) g.Clear(Color.Black);
+            Clip(clipBmp,tiled.rect,workArea);
+            Verify(clipBmp.GetPixel(0,100).ToArgb()==Color.White.ToArgb());
+            Verify(clipBmp.GetPixel(29,100).ToArgb()==Color.White.ToArgb());
+            Verify(clipBmp.GetPixel(30,100).ToArgb()==Color.Black.ToArgb());
+            Verify(clipBmp.GetPixel(1309,727).ToArgb()==Color.Black.ToArgb());
+        }
+        Verify(ChatNick("https://im.taobao.com/?a=1&chatNick=cntaobao%E8%8C%B6%E6%B2%81%E8%8C%97%E8%8B%91&b=2")=="茶沁茗苑");
+        Verify(ChatNick("https://im.taobao.com/?chatNick=cntaobaoTestBuyer")=="TestBuyer");
+        Verify(ChatNick("https://im.taobao.com/?chatNick=otherprefix")=="");
+        Verify(ChatNick("https://im.taobao.com/?chatNick=cntaobaoA&chatNick=cntaobaoB")=="");
+        Verify(ChatNick("not-a-url")=="");
+        var nowTime=DateTime.Today.AddHours(14).AddMinutes(30).AddSeconds(45);
+        Verify(Fresh("14:30",nowTime));
+        Verify(Fresh("14:30:00",nowTime));
+        Verify(Fresh("14:29:00",nowTime));
+        Verify(!Fresh("14:28:00",nowTime));
+        Verify(!Fresh("14:31:00",nowTime));
+        Verify(!Fresh("昨天14:30",nowTime));
+        using(var iconBmp=new Bitmap(120,60)) {
+            using(var g=Graphics.FromImage(iconBmp)) {
+                g.Clear(Color.White);
+                g.FillEllipse(new SolidBrush(Color.FromArgb(24,144,255)),10,10,10,10);
+                g.FillEllipse(new SolidBrush(Color.FromArgb(220,40,40)),40,10,10,10);
+            }
+            Verify(ColorMark(iconBmp,new Rectangle(5,5,20,20),true));
+            Verify(!ColorMark(iconBmp,new Rectangle(5,5,20,20),false));
+            Verify(ColorMark(iconBmp,new Rectangle(35,5,20,20),false));
+            Verify(!ColorMark(iconBmp,new Rectangle(35,5,20,20),true));
+            Verify(!ColorMark(iconBmp,new Rectangle(70,5,20,20),true));
+            Verify(!ColorMark(iconBmp,new Rectangle(70,5,20,20),false));
+        }
+        using(var trBmp=new Bitmap(60,60)) {
+            using(var g=Graphics.FromImage(trBmp)) {
+                g.Clear(Color.White);
+                Verify(!TransferIcon(trBmp,new Point(30,30)));
+                using(var pen=new Pen(Color.FromArgb(60,60,60),2f)) {
+                    g.DrawEllipse(pen,21,21,18,18);
+                    g.DrawLine(pen,26,30,34,30);
+                    g.DrawLine(pen,31,27,34,30);
+                    g.DrawLine(pen,31,33,34,30);
+                }
+            }
+            Verify(TransferIcon(trBmp,new Point(30,30)));
+        }
+        string leaseName=@"Local\PolarisTestLease-"+Guid.NewGuid().ToString("N");
+        bool leaseBlocked=false;
+        Verify(HostLease.Try(leaseName,()=>{
+            var t=new System.Threading.Thread(()=>{ leaseBlocked=!HostLease.Try(leaseName,()=>{}); });
+            t.Start(); t.Join();
+        }));
+        Verify(leaseBlocked);
+        Verify(HostLease.Try(leaseName,()=>{}));
+        string prevEnv=Environment.GetEnvironmentVariable("POLARIS_RECEPTION_LEASE");
+        try {
+            Environment.SetEnvironmentVariable("POLARIS_RECEPTION_LEASE",null);
+            Verify(!HostLease.Armed());
+            string sigName=@"Local\PolarisTestSig-"+Guid.NewGuid().ToString("N");
+            Environment.SetEnvironmentVariable("POLARIS_RECEPTION_LEASE",sigName);
+            Verify(!HostLease.Armed());
+            using(var ev=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.ManualReset,sigName)) {
+                Verify(!HostLease.Armed());
+                ev.Set();
+                Verify(HostLease.Armed());
+                ev.Reset();
+                Verify(!HostLease.Armed());
+            }
+        } finally {
+            Environment.SetEnvironmentVariable("POLARIS_RECEPTION_LEASE",prevEnv);
+        }
         Console.WriteLine("Windows, badge ROI, DPI, popup priority and dry mutex passed");
     }
 }
