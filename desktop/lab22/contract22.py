@@ -309,7 +309,22 @@ def channel_reply_text(task):
     return reply
 
 
+QIANNIU_TEXT = {
+    "success": "淘宝有客户咨询 已经转入您的千牛",
+    "unknown": "淘宝有客户咨询，转接失败或未确认，请手动接管",
+}
+
+
 def render(task):
+    if "qianniu" in task:
+        check(set(task) <= {"id", "config", "tag", "kind", "room", "ref", "origin",
+                            "vendor", "text", "qianniu", "priority", "_retry"})
+        check(type(task["room"]) is int and task["room"] == 4 and task["kind"] == "内部通知")
+        event = task["qianniu"]
+        check(type(event) is dict and set(event) == {"eventId", "result"})
+        check(type(event["eventId"]) is str and re.fullmatch("[0-9a-f]{64}", event["eventId"])
+              and type(event["result"]) is str and event["result"] in QIANNIU_TEXT)
+        return QIANNIU_TEXT[event["result"]]
     check("report33" not in task or "center31" in task)
     if "work_reminder" in task:
         return work_reminder_text(task)

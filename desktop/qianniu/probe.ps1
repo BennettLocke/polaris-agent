@@ -7,7 +7,7 @@ $refs = 'WindowsBase','UIAutomationClient','UIAutomationTypes' | ForEach-Object 
 }
 try {
     if ($Observe -or $SelfTest -or $BuildObserver) {
-        $refs += @('/define:OBSERVER','/r:System.Runtime.dll','/r:System.Runtime.WindowsRuntime.dll',
+        $refs += @('/define:OBSERVER','/r:System.Runtime.dll','/r:System.Windows.Forms.dll',"$PSScriptRoot\Reception.cs","$PSScriptRoot\HostLease.cs",'/r:System.Runtime.WindowsRuntime.dll',
             '/r:System.Runtime.InteropServices.WindowsRuntime.dll',"$PSScriptRoot\Vision.cs",
             "$PSScriptRoot\Observer.cs","$PSScriptRoot\PopupGuard.cs","$PSScriptRoot\PopupTests.cs","$PSScriptRoot\VisualTests.cs")
         $meta = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\UnionMetadata\10.*\Windows.winmd" |

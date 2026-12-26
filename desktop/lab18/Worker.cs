@@ -23,6 +23,57 @@ sealed partial class Observer : StationDesktop {
 #if UNIFIED
     static string Modules {get{return Service28.Modules;}}
     bool delivering;
+    Process reception;
+    bool receptionStopped;
+    readonly string signalName=@"Local\PolarisB_QN_"+Guid.NewGuid().ToString("N");
+
+    // Called only between completed WeCom transactions. No UI work can run
+    // until this synchronous lease owner has released the layout/popup gate.
+    bool ReceptionTurn(){
+        if(receptionStopped||!File.Exists(Path.Combine(Lab.Run,"qianniu.json")))return false;
+        bool sampled=false;
+        try{
+            HostLease.Try(()=>{
+                Safe();
+                using(var signal=new System.Threading.EventWaitHandle(false,
+                    System.Threading.EventResetMode.ManualReset,signalName)){
+                    if(reception==null){
+                        Require(Valid(),"bundle");
+                        var info=new ProcessStartInfo(Path.GetFullPath(Path.Combine(Home,@"..\runtime\python.exe")),
+                            "-I -B -X utf8 \""+Path.Combine(Modules,"reception.py")+"\" \""+Lab.Run+"\""){
+                            WorkingDirectory=Home,CreateNoWindow=true,UseShellExecute=false,
+                            RedirectStandardInput=true,RedirectStandardOutput=true};
+                        info.EnvironmentVariables["POLARIS_RECEPTION_LEASE"]=signalName;
+                        reception=Process.Start(info);
+                    }
+                    signal.Set();
+                    try{
+                        reception.StandardInput.WriteLine("tick");
+                        reception.StandardInput.Flush();
+                        var result=reception.StandardOutput.ReadLineAsync();
+                        var watch=Stopwatch.StartNew();
+                        while(!result.Wait(100)){
+                            Safe();
+                            if(watch.ElapsedMilliseconds>30000)throw new TimeoutException();
+                        }
+                        sampled=true;
+                        if(result.Result!="done")receptionStopped=true;
+                    }finally{signal.Reset();}
+                }
+            });
+        }catch(OperationCanceledException){
+            Lab.Terminate(reception);reception=null;
+            throw;
+        }catch(Exception){
+            receptionStopped=true;
+            Lab.Terminate(reception);reception=null;
+        }
+        if(receptionStopped){
+            Lab.Terminate(reception);reception=null;
+            Lab.Log("trace",new{action="qianniu_paused"});
+        }
+        return sampled;
+    }
 #else
     static string Modules {get{return Path.Combine(Path.GetDirectoryName(Self),Path.GetFileNameWithoutExtension(Self));}}
 #endif
@@ -400,6 +451,9 @@ sealed partial class Observer : StationDesktop {
                 bool recover=false;
                 try{
                     Safe();
+#if UNIFIED
+                    if(await Task.Run(()=>ReceptionTurn())){preview="";expected=0;Safe();}
+#endif
                     if(!Front()){
                         preview="";expected=0;
                         if(bound!=null)Quiet();
@@ -466,7 +520,12 @@ sealed partial class Observer : StationDesktop {
             }
         }catch(OperationCanceledException){preview="";Update("drained","已暂停");}
         catch(Exception e){preview="";Update("blocked","需复核",e is InvalidOperationException?e.Message:e.GetType().Name);}
-        finally{Lab.Terminate(reader);}
+        finally{
+#if UNIFIED
+            Lab.Terminate(reception);
+#endif
+            Lab.Terminate(reader);
+        }
     }
 #if UNIFIED
     internal static int RunEngine(string[] args){

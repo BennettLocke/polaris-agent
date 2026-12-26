@@ -20,9 +20,10 @@ SOURCES = [
     "lab19/flow19", "lab19/scenario19", "lab18/flow18", "lab18/scenario18",
     "sendtest/inspect02", "lab17/reader17", "lab21/knowledge21", "lab21/flow21",
     "lab21/scenario21", "lab21/cloud21", "lab22/contract22", "lab22/flow22",
+    "qianniu/reception", "qianniu/safety",
     "lab22/scenario22", "lab22/scanner25", "lab22/learning35",
 ]
-COMMON = ["lab22/PurchaseApi","lab22/PurchaseFormat","app/OperationsDesk"] + [
+COMMON = ["qianniu/HostLease","lab22/PurchaseApi","lab22/PurchaseFormat","app/OperationsDesk"] + [
     "app/WindowGuard", "app/DesktopControls", "app/Gitee", "app/Packages", "app/Host", "app/Console", "app/Service", "app/Station29",
 ]
 ENGINE = ["lab22/EditorGuard", "lab22/PurchasePaste", "lab22/NoticeSearch", "lab16/Lab", "lab18/Guard18",
@@ -90,7 +91,10 @@ static class Build {{
         options.extend("/r:" + str(csc.parent / "WPF" / (lib + ".dll"))
                        for lib in ("WindowsBase","UIAutomationClient","UIAutomationTypes"))
         options.append("/define:LAB17;LAB18;LAB19;LAB21;LAB22")
-        sources = {"policy19.py": policy()}
+        subprocess.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                        "-File", str(ROOT/"desktop/qianniu/probe.ps1"), "-BuildObserver"], check=True)
+        sources = {"policy19.py": policy(),
+                   "Observer.exe": (ROOT/"build/Qianniu/Observer.exe").read_bytes()}
         for src in SOURCES:
             f = ROOT / "desktop" / (src+".py")
             sources[f.name] = f.read_bytes()

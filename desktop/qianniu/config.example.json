@@ -4,6 +4,7 @@
   "dry_run": true,
   "popup_guard_dry_run": true,
   "allow_buyers": [],
+  "transfer_target": "",
   "replies": [
     "您好，收到您的消息了，请稍等。",
     "您好，您可以先说一下具体需求。",

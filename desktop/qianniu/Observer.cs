@@ -17,11 +17,15 @@ internal static partial class Probe {
         internal bool Reception(int screenWidth,int screenHeight) {
             double w=(rect.right-rect.left)/scale,h=(rect.bottom-rect.top)/scale;
             return process!="AliRender" && cls=="Qt5152QWindowIcon" && scale>0 && w>=800 && h>=400 &&
-                w/h>=1.25 && w/h<=2.7 && rect.left>=-20*scale &&
+                w/h>=1.25 && w/h<=2.7 && rect.left>=-64*scale && rect.right<=screenWidth &&
                 rect.left+rect.right<screenWidth && rect.top+rect.bottom>screenHeight &&
                 rect.bottom<=screenHeight+20*scale && !title.Contains("工作台") &&
                 (!title.Contains("千牛") || title.Contains("接待") || title.Contains("客服"));
         }
+    }
+
+    static Rectangle Visible(Rect r,Rectangle area) {
+        return Rectangle.Intersect(Rectangle.FromLTRB(r.left,r.top,r.right,r.bottom),area);
     }
 
     static bool ShouldReadPopupBody(Window win,Window target,bool guard) {
@@ -36,7 +40,7 @@ internal static partial class Probe {
         return Layout(windows.Select(w=>w.rect).ToList(),wecom)=="overlap";
     }
 
-    static object Frame(string mode) {
+    static object Frame(string mode,Request request=null) {
         bool guard=mode!="--frame";
         var windows=new List<Window>();
         var wecom=new List<Rect>();
@@ -64,7 +68,8 @@ internal static partial class Probe {
                 rect=rect,scale=GetDpiForWindow(h)/96.0});
         }
         int width=GetSystemMetrics(0),height=GetSystemMetrics(1);
-        var matches=windows.Where(w=>w.Reception(width,height)).ToList();
+        var area=System.Windows.Forms.Screen.PrimaryScreen.WorkingArea;
+        var matches=windows.Where(w=>w.Reception(width,height) && w.rect.right<=area.Right).ToList();
         var target=matches.Count==1?matches[0]:null;
         string layout=Layout(matches.Select(w=>w.rect).ToList(),wecom);
         bool anyOverlap=AnyOverlap(windows,wecom);
@@ -82,7 +87,9 @@ internal static partial class Probe {
                !current.Equals(r) || IsIconic(win.handle) || !IsWindowVisible(win.handle))
                 throw new InvalidOperationException("stale");
             if(guard && win.scale<=0) throw new InvalidOperationException("dpi");
+            if(request!=null && win==target && request.op!="frame" && request.op!="select") continue;
             if(Capture(win.handle,r,2u,b=>{
+                if(win==target) Clip(b,r,area);
                 if(ShouldReadPopupBody(win,target,guard)) {
                     win.body=ReadRegion(b,new Rectangle(Point.Empty,b.Size));
                     risk=PopupRisk(win);
@@ -91,15 +98,21 @@ internal static partial class Probe {
             })
                 !="non_black") throw new InvalidOperationException("capture");
         }
+        if(request!=null) {
+            if(risk!=null || layout!="separate" || anyOverlap || target==null)
+                return new {reason=risk,blocked=true};
+            return ReceptionStep(request,target,rows,area);
+        }
         var hidden=new HashSet<Window>();
         var popups=guard?Guard(windows,width,height,mode=="--guard-hide",ref risk,w=>{
-            bool ok=HidePopup(w);
+            bool ok=false;
+            HostLease.Try(()=>ok=HidePopup(w));
             if(ok) hidden.Add(w);
             return ok;
         }):null;
         if(hidden.Count>0) {
             var remaining=windows.Where(w=>!hidden.Contains(w)).ToList();
-            matches=remaining.Where(w=>w.Reception(width,height)).ToList();
+            matches=remaining.Where(w=>w.Reception(width,height) && w.rect.right<=area.Right).ToList();
             target=matches.Count==1?matches[0]:null;
             layout=Layout(matches.Select(w=>w.rect).ToList(),wecom);
             anyOverlap=AnyOverlap(remaining,wecom);
@@ -110,8 +123,8 @@ internal static partial class Probe {
                 if(Owner(target.handle)!=target.pid || !GetWindowRect(target.handle,out current) ||
                    !current.Equals(r) || IsIconic(target.handle) || !IsWindowVisible(target.handle))
                     throw new InvalidOperationException("stale");
-                if(Capture(target.handle,r,2u,b=>risk=Scan(b,target.scale,true,ReadRegion,rows,
-                    (bmp,box)=>ReadRegion(bmp,box,true)))!="non_black")
+                if(Capture(target.handle,r,2u,b=>{ Clip(b,r,area);risk=Scan(b,target.scale,true,ReadRegion,rows,
+                    (bmp,box)=>ReadRegion(bmp,box,true));})!="non_black")
                     throw new InvalidOperationException("capture");
             }
         }

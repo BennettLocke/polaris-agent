@@ -15,7 +15,7 @@ try {
         $paths+=@('desktop/lab21/knowledge21.py','desktop/lab21/flow21.py','desktop/lab21/scenario21.py','desktop/lab21/cloud21.py')
     }
     if($Purchase){
-        $paths+=@('desktop/lab22/contract22.py','desktop/lab22/flow22.py','desktop/lab22/scenario22.py','desktop/lab22/scanner25.py')
+        $paths+=@('desktop/qianniu/reception.py','desktop/qianniu/safety.py','desktop/lab22/contract22.py','desktop/lab22/flow22.py','desktop/lab22/scenario22.py','desktop/lab22/scanner25.py')
     }
     foreach($path in $paths){
         Copy-Item -LiteralPath $path -Destination $bundle -Force

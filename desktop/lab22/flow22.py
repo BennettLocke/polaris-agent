@@ -26,7 +26,7 @@ def wire(learning=False):
             if learning:
                 if b["op"]!="observe35" or len(line)>7400:raise ValueError()
             elif (
-                b["op"] not in ("editorEvent","checkTake","checkSubmit","scan25","channel38","dutyNew","dutyStop","dutyCheck","poll", "take", "submit", "confirmed", "uncertain", "found", "missing", "multiple", "unresolved")
+                b["op"] not in ("editorEvent","checkTake","checkSubmit","scan25","qianniu","channel38","dutyNew","dutyStop","dutyCheck","poll", "take", "submit", "confirmed", "uncertain", "found", "missing", "multiple", "unresolved")
                 or len(line) > (7300 if b["op"] in ("scan25","channel38") else 600)
             ):
                 raise ValueError()
@@ -107,6 +107,8 @@ class Outbox:
                     data["editor36"]=True
                 if getattr(self,"reminderCycle",False):
                     data["reminderCycle"]=True
+                if getattr(self,"qianniu",False):
+                    data["qianniu"]=True
                 if getattr(self,"channel38",False):
                     data["channel38"]=True
                 data.update(desk="unknown",current=0)
@@ -129,7 +131,7 @@ class Outbox:
                             "blocked" if phase in ("blocked","guarded") else "waiting")
                         data.update(desk=status,current=int(pr.get("target",0)))
                 except (OSError,ValueError,AttributeError):pass
-            elif action.startswith("duty") or action in ("scan25","channel38"):
+            elif action.startswith("duty") or action in ("scan25","channel38","qianniu"):
                 data.update(task)
             elif task:
                 data.update({k: task[k] for k in ["id", "room", "tag"]})
@@ -198,6 +200,18 @@ class Outbox:
                 enabled=getattr(self,"editor36",False)
                 self.editor36=reply.get("editor36") is True
                 self.reminderCycle=reply.get("reminderCycle") is True
+                negotiated = getattr(self, "qianniu", False)
+                self.qianniu = reply.get("qianniu") is True
+                if negotiated and self.qianniu:
+                    try:
+                        try:
+                            from reception import flush
+                        except ImportError:
+                            from desktop.qianniu.reception import flush
+                        flush(self.folder, self.call)
+                    except Exception:
+                        # A damaged local outbox must never stop WeCom.
+                        pass
                 self.channel38=reply.get("channel38") is True
                 self.ops353=reply.get("ops353") is True
                 self.ops352=reply.get("ops352") is True
@@ -1467,7 +1481,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         retry=task.get("_retry") or {}
         ambiguous=int(bool(retry.get("ambiguous") or retry.get("kind") in ("ambiguous","suspected")))
         v.update(ticket=task["id"], reply=task["text"],
-                 source=9 if "channel_reply" in task else 8 if "work_reminder" in task else 7 if "center31" in task else 6 if "duty" in task else 5,
+                 source=10 if "qianniu" in task else 9 if "channel_reply" in task else 8 if "work_reminder" in task else 7 if "center31" in task else 6 if "duty" in task else 5,
                  ambiguous=ambiguous, retry=int(retry.get("attempt",0)) if ambiguous else 0)
         return v
 
