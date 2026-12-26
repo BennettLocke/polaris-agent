@@ -169,7 +169,7 @@ def uv():
     source = (Path(__file__).resolve().parents[1] / "desktop/lab19/flow19.py").read_text("utf8")
     tree = ast.parse(source)
     tree.body = [n for n in tree.body if getattr(n, "name", "") in (
-        "outgoing_mask", "ReplyRooms", "FrameOCR", "receipt_band", "exact_lines", "card_echo")]
+        "outgoing_mask", "ReplyRooms", "FrameOCR", "receipt_band", "exact_lines", "card_echo", "old_bubble")]
     geo = SimpleNamespace(title=1, chat=ReceiptBox(10, 10, 510, 310))
     entry = ReceiptBox(10, 350, 500, 480)
     clock = Mock(return_value=100.)
@@ -200,7 +200,7 @@ def uv():
             return [SimpleNamespace(text=parts[i], score=score)]
         app.ocr.read.side_effect = read
 
-    return SimpleNamespace(app=app, parts=parts, paint=paint, px=px, watch=watch,
+    return SimpleNamespace(app=app, frame=frame, parts=parts, paint=paint, px=px, watch=watch,
                            clock=clock, composer=composer, entry=entry, scope=scope,
                            verify=lambda: app.action(frame, 1, "V"))
 
@@ -249,7 +249,7 @@ def test_uv_local_guards_and_clock(uv):
     uv.px[60:63, 300:303] = 255
     uv.app.before_notice = ("ticket", uv.scope["outgoing_mask"](uv.px, uv.app.guard().chat))
     uv.px[20:35, 20:50] = (255, 221, 175)
-    assert uv.verify()["vCode"] == "no_new_bubble"
+    assert uv.verify()["vCode"] == "old_bubble"
     uv.app.ocr.read.assert_not_called()
     uv.clock.return_value = 125.
     assert uv.verify()["state"] == "expired"
@@ -286,5 +286,70 @@ def test_old_card_scrolled_by_inbound_message_is_not_new(uv):
     uv.app.before_notice = ("ticket", uv.scope["outgoing_mask"](uv.px, uv.app.guard().chat))
     uv.px[20:220] = uv.px[40:240].copy()
     uv.px[220:240] = 255
-    assert uv.verify()["vCode"] == "no_new_bubble"
+    assert uv.verify()["vCode"] == "old_bubble"
     uv.app.ocr.read.assert_not_called()
+
+@pytest.mark.parametrize("case", [
+    "rollover", "overlap", "unchanged", "under_limit", "wrong", "red", "old", "scroll",
+    "narrow", "narrow_red", "narrow_wrong", "not_outbound",
+])
+def test_center_four_identical_cards(uv, case):
+    """Three cards fill the viewport. The first leaves and a new last one enters."""
+    import numpy as np
+
+    chat = uv.app.guard().chat
+    lines = ["通知中心", "任务已完成", "请核对", "编号123"]
+    uv.app.offer = (4, "ticket", "\n".join(lines), 76.)
+    width = 90 if case.startswith("narrow") or case == "not_outbound" else 175
+    left = 495-width
+
+    def draw(tops):
+        uv.px[:] = 255
+        for top in tops:
+            uv.px[top:top+88, left:495] = (255, 221, 175)
+            for i in range(4):
+                y = top+7+i*20
+                uv.px[y:y+13, left+8:left+64] = 0
+
+    draw([14, 114, 214])
+    prior = uv.scope["outgoing_mask"](uv.px, chat)
+    uv.app.before_notice = ("ticket", prior)
+    # The old second and third cards move up by 102 px. The new bottom
+    # card occupies exactly the old bottom slot, with zero local additions.
+    top = 214
+    if case == "scroll":
+        draw([12, 112, 212])
+    elif case == "old":
+        uv.px[18:29, 25:35] = (255, 221, 175)
+    elif case == "under_limit":
+        uv.px[18:27, 25:36] = (255, 221, 175)
+    elif case != "unchanged":
+        draw([12, 112, top])
+        if case == "overlap":
+            uv.px[top+7, left+8:left+18] = (255, 221, 175)
+        if case.endswith("red"):
+            uv.px[top+20:top+23, left-12:left-9] = (0, 0, 255)
+        current = uv.scope["outgoing_mask"](uv.px, chat)
+        assert np.count_nonzero(current != prior) >= 100
+        assert np.count_nonzero(current[204:] & ~prior[204:]) < 100
+
+    def read(image, box, **kwargs):
+        i = (box.top-top-4)//20
+        word = "编号124" if case.endswith("wrong") and i == 3 else lines[i]
+        return [SimpleNamespace(text=word, score=.99)]
+
+    uv.app.ocr.read.side_effect = read
+    message = SimpleNamespace(direction="INBOUND" if case == "not_outbound" else "OUTBOUND",
+                              kind="TEXT", box=ReceiptBox(left, top, 495, top+88))
+    uv.watch.read_chat.return_value = ([SimpleNamespace(message=message)], False, False, {})
+    result = uv.app.action(uv.frame, 4, "V")
+    if case in ("rollover", "overlap", "narrow"):
+        assert result["state"] == "received" and result["group"] == 4 and result["ticket"] == "ticket"
+        assert uv.app.receipts[4][0] == "\n".join(lines)
+    else:
+        expected = {"unchanged": "mask_change_low", "under_limit": "mask_change_low",
+                    "old": "old_bubble", "scroll": "old_bubble", "wrong": "wrap_mismatch",
+                    "narrow_wrong": "wrap_mismatch", "red": "red_alert", "narrow_red": "red_alert",
+                    "not_outbound": "blue_candidate_rejected"}
+        assert result["vCode"] == expected[case] and not uv.app.receipts
+    assert uv.watch.read_chat.call_count == int(width == 90)

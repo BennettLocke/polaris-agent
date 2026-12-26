@@ -179,6 +179,41 @@ def outgoing_mask(px, chat):
     return (b>=243)&(b-r>=32)&(g>=206)&(g-r>=13)
 
 
+def old_bubble(prior, current, x, y, right, end):
+    """Reject a stationary card or an old card simply lifted by incoming traffic."""
+    if prior is None:
+        return False
+    candidate = current[y:end, x:right]
+    # Compare only plausible previous positions, never count copies. A bottom
+    # insertion can evict an identical top card without increasing that count.
+    h = end - y
+    row = int(candidate.sum(axis=1).argmax())
+
+    def positions(mask, first, stop):
+        if stop <= first:
+            return
+        strip = mask[first+row:stop+row, x:right]
+        for offset in np.flatnonzero((strip == candidate[row]).all(axis=1)):
+            top = first + int(offset)
+            if np.array_equal(candidate, mask[top:top+h, x:right]):
+                yield top
+
+    for previous in positions(prior, y, len(prior)-h+1):
+        shift = previous - y
+        if np.array_equal(current[:end, x:right], prior[shift:end+shift, x:right]):
+            return True
+        # The bottom slot may be reused. Require the old tail to have moved
+        # above it with all intervening rows intact, not just a similar card.
+        for top in positions(current, 0, y-h+1):
+            if current[top+h:y, x:right].any():
+                continue
+            delta = previous - top
+            if np.array_equal(current[:top+h], prior[delta:previous+h]):
+                return False
+        return True
+    return False
+
+
 def card_echo(reader, px, geo, text, diag=None, *, prior=None, current=None):
     """Last outgoing notice only. The generic timeline can discard isolated cards."""
     import cv2
@@ -189,7 +224,7 @@ def card_echo(reader, px, geo, text, diag=None, *, prior=None, current=None):
     if not (2<=line_count<=12):
         diag["code"] = "wrap_mismatch"
         return False
-    diag["code"] = "no_new_bubble"
+    diag["code"] = "blue_candidate_rejected"
     mask = outgoing_mask(px, chat) if current is None else current
     stats=cv2.connectedComponentsWithStats(mask.astype(np.uint8))[2][1:]
     bubbles=[(int(y+h),int(x),int(y),int(x+w),int(area)) for x,y,w,h,area in stats
@@ -202,20 +237,9 @@ def card_echo(reader, px, geo, text, diag=None, *, prior=None, current=None):
     if not (min_h<=end-y and 96<=right-x<=680 and x>54 and y>=2 and end<=chat.height-2
             and area>.45*(end-y)*(right-x)):return False
     box=Box(chat.left+x,chat.top+y,chat.left+right,chat.top+end)
-    # A change elsewhere in the chat cannot turn an old card into a receipt.
-    if prior is not None:
-        candidate = mask[y:end,x:right]
-        if np.count_nonzero(candidate & ~prior[y:end,x:right]) < 100:
-            return False
-        # A new inbound message can scroll an existing receipt upward. Count
-        # identical silhouettes so that moving one cannot create a new copy.
-        def copies(image, components):
-            return sum(np.array_equal(candidate, image[top:top+h,left:left+w])
-                       for left,top,w,h,size in components
-                       if size == area and w == right-x and h == end-y)
-        old_stats = cv2.connectedComponentsWithStats(prior.astype(np.uint8))[2][1:]
-        if copies(prior, old_stats) >= copies(mask, stats):
-            return False
+    if old_bubble(prior, mask, x, y, right, end):
+        diag["code"] = "old_bubble"
+        return False
     icon = chat.crop(px)[y:end,x-53:x].astype(np.int16)
     failed = int(((icon[:,:,2]-icon[:,:,0]>55)&(icon[:,:,2]>188)).sum())
     diag["adjacentRed"] = failed
@@ -404,30 +428,50 @@ class ReplyRooms(Live):
                 return dict(state="missing", vCode="not_at_bottom")
             ticket, prior = getattr(self, "before_notice", (None, None))
             current = outgoing_mask(px, geo.chat)
-            if require_change and (ticket != offer[1] or prior is None or prior.shape != current.shape
-                                   or np.count_nonzero(prior != current) < 100):
-                return dict(state="missing", vCode="no_new_bubble")
-            if "\n" in text:
-                diag = {}
-                if not card_echo(reader, px, geo, text, diag, prior=prior if require_change else None,
-                                 current=current):
+            if require_change:
+                if ticket != offer[1] or prior is None or prior.shape != current.shape:
+                    return dict(state="missing", vCode="baseline_invalid")
+                if np.count_nonzero(prior != current) < 100:
+                    return dict(state="missing", vCode="mask_change_low")
+            else:
+                prior = None
+            multiline = "\n" in text
+            diag = {}
+            matched = multiline and card_echo(reader, px, geo, text, diag, prior=prior, current=current)
+            if not matched:
+                if multiline and diag["code"] != "blue_candidate_rejected":
                     code = diag["code"]
                     return dict(state="failed" if code == "red_alert" else "missing", vCode=code)
-            else:
+                # Only a localization failure permits the timeline fallback.
+                # Never override a red icon, stale receipt or failed full OCR.
                 rows, away, _, _ = w.read_chat(px, reader, geo.chat)
-                if away or not rows:
-                    return dict(state="missing", vCode="not_at_bottom" if away else "no_new_bubble")
+                if away:
+                    return dict(state="missing", vCode="not_at_bottom")
+                rejected = dict(state="missing", vCode="blue_candidate_rejected")
+                if not rows:
+                    return rejected
                 m = rows[-1].message
                 if m.direction != "OUTBOUND" or m.kind != "TEXT":
-                    return dict(state="missing", vCode="no_new_bubble")
-                region = (slice(m.box.top-geo.chat.top, m.box.bottom-geo.chat.top),
-                          slice(m.box.left-geo.chat.left, m.box.right-geo.chat.left))
-                if require_change and np.count_nonzero(current[region] & ~prior[region]) < 100:
-                    return dict(state="missing", vCode="no_new_bubble")
-                icon = px[m.box.top:m.box.bottom,max(geo.chat.left,m.box.left-52):m.box.left].astype(np.int16)
+                    return rejected
+                x, right = m.box.left-geo.chat.left, m.box.right-geo.chat.left
+                y, end = m.box.top-geo.chat.top, m.box.bottom-geo.chat.top
+                if not (0 <= x < right <= geo.chat.width and 0 < y < end < geo.chat.height
+                        and current[y:end,x:right].mean() > .45):
+                    return rejected
+                if diag.get("bounds"):
+                    top = diag["bounds"][1]
+                    if end <= top:
+                        return rejected
+                if old_bubble(prior, current, x, y, right, end):
+                    return dict(state="missing", vCode="old_bubble")
+                icon = px[m.box.top:m.box.bottom,max(geo.chat.left,m.box.left-53):m.box.left].astype(np.int16)
                 if ((icon[:,:,2]-icon[:,:,0]>55)&(icon[:,:,2]>188)).sum() >= 6:
                     return dict(state="failed", vCode="red_alert")
-                if norm(m.text or "") != norm(text) and not exact(reader, px, m.box, text):
+                if multiline:
+                    diag["code"] = "wrap_mismatch"
+                    if not exact_lines(reader, px, m.box, text, diag=diag):
+                        return dict(state="missing", vCode=diag["code"])
+                elif norm(m.text or "") != norm(text) and not exact(reader, px, m.box, text):
                     return dict(state="missing", vCode="ocr_mismatch")
             self.receipts[g] = (text, time.monotonic())
             self.incoming.pop(g, None)
