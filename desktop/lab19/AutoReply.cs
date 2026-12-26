@@ -257,6 +257,7 @@ sealed partial class Observer {
         using(var b=bound.Paint(3)){
             ChatSame(b);
             var result=await Call(op,active,0,b);
+            await WaitForIdle(Now+10000,"inspect-input");
             CheckNow();
             Require(result.state==(op=='E'?"blank":"ready"),op+"-"+result.state);
             Require(result.group==active&&result.ticket==v.ticket&&BoundsOf(result.title)==head&&
@@ -289,6 +290,46 @@ sealed partial class Observer {
         return v.source==1;
 #endif
     }
+    async Task WaitForIdle(long deadline,string reason){
+        bool waiting=false;
+        while(Now<deadline){
+            if(Quiet()&&guard.SendIdle(Now)){
+                if(waiting)Lab.Log("input",new{at=Lab.Now,action="send-resume",reason,active});
+                return;
+            }
+            if(!waiting){
+                waiting=true;
+                Update("defer","键鼠操作中，静置后自动复核",reason);
+                Lab.Log("input",new{at=Lab.Now,action="send-wait",reason,active});
+            }
+#if LAB22
+            if(!Front()&&guard.HumanIdle(3000,Now))await RecoverForegroundDedicated();
+#endif
+            await Task.Delay(200);
+        }
+        throw new InvalidOperationException("idle-timeout");
+    }
+#if LAB22
+    async Task ReturnForReceipt(Frame v,Bitmap screen){
+        var route=await Call('J',active,0,screen);
+        CheckNow();
+        Require(route.state=="route"&&route.ticket==v.ticket&&route.dest==active&&
+            route.group>0&&route.group<=LastRoom&&route.group!=active,"receipt-route");
+        int target=active;
+        var oldHead=head;var oldChat=chat;var oldEntry=entry;
+        var oldTitle=title;var oldBody=body;var oldBlank=blank;
+        try{
+            active=route.group;
+            head=BoundsOf(route.title);chat=BoundsOf(route.chat);entry=BoundsOf(route.entry);
+            title=Pixels(screen,head);body=Pixels(screen,chat);blank=Pixels(screen,entry);
+            await SearchRoom(target,v.query);
+        }finally{
+            active=target;expected=0;
+            head=oldHead;chat=oldChat;entry=oldEntry;
+            title=oldTitle;body=oldBody;blank=oldBlank;
+        }
+    }
+#endif
     async Task<bool> AutoReply(Frame v){
 #if LAB22
         int attempt=v.ambiguous>0?Math.Min(3,Math.Max(1,v.retry)):0;
@@ -302,6 +343,7 @@ sealed partial class Observer {
            ||ledger.Used(active,v.ticket)||ledger.Cooling())return false;
 #endif
         Exception failure;
+        SendRecovery recovery=null;
         string verifyFailure=null;
         bool typed=false;
         IntPtr editor=IntPtr.Zero,restoreIme=IntPtr.Zero;
@@ -327,9 +369,12 @@ sealed partial class Observer {
 #endif
             string mode=Environment.GetEnvironmentVariable("POLARIS_WECOM_SEND_HOTKEY");
             SendChord(mode,1);
+            long beforeDeadline=Now+18000;
+            await WaitForIdle(beforeDeadline,"before-draft");
             var empty=await Inspect(v,'E');
             Press(new Point(empty.x,empty.y),entry,IntPtr.Zero);
             await Task.Delay(260);
+            await WaitForIdle(beforeDeadline,"before-reserve");
             CheckObserver();CheckNow();
             editor=FocusedControl();
             EditorReady(editor);
@@ -347,37 +392,64 @@ sealed partial class Observer {
             else
 #endif
             foreach(char c in v.reply){
+                await WaitForIdle(beforeDeadline,"typing-input");
                 CheckNow();
                 IntPtr result;
                 Require(editor==FocusedControl()&&SendMessageTimeout(editor,0x102,new IntPtr(c),new IntPtr(1),
                     0x22,400,out result)!=IntPtr.Zero,"focus");
             }
             await Task.Delay(395);
+            await WaitForIdle(beforeDeadline,"before-check");
             EditorReady(editor);
             using(var b=bound.Paint(3)){
                 Require(b!=null&&title.SequenceEqual(Pixels(b,head)),"title");
                 draft=Pixels(b,entry);
             }
             await Inspect(v,'D');
+            await WaitForIdle(beforeDeadline,"before-grant");
             CheckObserver();EditorReady(editor);
             Require(CurrentSource(v),"revoked");
 #if LAB22
             var grant=await Call('G',active,0,null);
             Require(grant.state=="authorized"&&grant.group==active&&grant.ticket==v.ticket,"grant-revoked");
 #endif
-            using(var b=bound.Paint(3)){
-                ChatSame(b);
-                Require(SameEntry(draft,Pixels(b,entry),entry.Width),"edited");
-            }
+            recovery=new SendRecovery(Now);
+#if LAB22
+            bool routed=false;
+#endif
+            await WaitForIdle(recovery.deadline-6000,"before-send");
             ledger.Cool();
             delivery.Arm();
-            uint before=Lab.Tick(),when=unchecked((uint)Environment.TickCount);
-            var pos=Cursor.Position;
-            var keys=SendChord(mode,when);
-            CheckObserver();EditorReady(editor);
-            Require(when!=0&&when!=before&&before==Lab.Tick()&&Front(),"input");
+        SendCheckedDraft:
+            uint before,when;
+            Point pos;
+            Stroke[] keys;
+            // A pre-injection interruption can repeat the checks, never the grant or paste.
+            while(true){
+                if(delivery.Submitted){
+                    // The last proof is invalid as soon as input changes. Do not wait
+                    // and then reuse it for another keystroke.
+                    Require(Quiet()&&guard.SendIdle(Now)&&Now<recovery.deadline-5000,"retry-input");
+                }else await WaitForIdle(recovery.deadline-5000,"send-check");
+                try{
+                    CheckObserver();EditorReady(editor);
+                    using(var b=bound.Paint(3)){
+                        ChatSame(b);
+                        Require(SameEntry(draft,Pixels(b,entry),entry.Width),"edited");
+                    }
+                    before=Lab.Tick();when=unchecked((uint)Environment.TickCount);
+                    pos=Cursor.Position;
+                    keys=SendChord(mode,when);
+                    CheckObserver();EditorReady(editor);
+                    Require(when!=0&&when!=before&&before==Lab.Tick()&&Front(),"input");
+                    break;
+                }catch(InvalidOperationException ex){
+                    if(ex.Message!="input"||delivery.Submitted)throw;
+                }
+                await Task.Delay(100);
+            }
             uint sent=SendInput((uint)keys.Length,keys,Marshal.SizeOf(typeof(Stroke)));
-            delivery.Record(sent,keys.Length);
+            if(!delivery.Submitted)delivery.Record(sent,keys.Length);
             if(sent>0&&sent<keys.Length){
                 // Release only keys whose down event was actually inserted.
                 var ups=keys.Skip((int)sent).Where(k=>k.key.flags==2&&(k.key.vk==17||delivery.Submitted)).ToArray();
@@ -386,7 +458,11 @@ sealed partial class Observer {
             Require(sent==keys.Length,"send_keys_partial");
             Audit(v,"submit","",true);
             await Task.Delay(80);
-            Require(guard.RecordSyntheticInput(before,when,Lab.Tick(),pos,Cursor.Position,Now,"send"),"send-input");
+            if(!guard.RecordSyntheticInput(before,when,Lab.Tick(),pos,Cursor.Position,Now,"send")){
+                recovery.Interrupted=true;
+                Audit(v,"wait-idle","send-input",true);
+                await WaitForIdle(recovery.deadline,"send-input");
+            }
             preview="";Update("verifying","已触发发送，正在核对本群右侧气泡");
 #if LAB22
             for(int i=0;i<4;i++){
@@ -397,16 +473,47 @@ sealed partial class Observer {
                 var timer=System.Diagnostics.Stopwatch.StartNew();
                 string code="guard";
                 try{
+                    if(!Quiet()){
+                        recovery.Interrupted=true;
+                        recovery.BlockRetry();
+                        await WaitForIdle(recovery.deadline,"verify-input");
+                    }
+                    Require(Now<recovery.deadline,"recovery-timeout");
                     CheckNow();
                     code="screen";
                     using(var b=bound.Paint(3)){
                         Require(b!=null,"screen");
                         code="title";
-                        if(!title.SequenceEqual(Pixels(b,head)))throw new InvalidOperationException("title");
+                        if(!title.SequenceEqual(Pixels(b,head))){
+#if LAB22
+                            if(recovery.Interrupted&&!routed){
+                                routed=true;
+                                recovery.BlockRetry();
+                                await ReturnForReceipt(v,b);
+                                continue;
+                            }
+#endif
+                            throw new InvalidOperationException("title");
+                        }
                         code="chat_unchanged";
-                        if(body.SequenceEqual(Pixels(b,chat)))continue;
+                        bool unchanged=body.SequenceEqual(Pixels(b,chat));
+                        // Once any change is seen, even a later identical frame cannot authorize a retry.
+                        if(!unchanged)recovery.BlockRetry();
+                        if(unchanged&&!recovery.CanRetry)continue;
                         code="reader_error";
-                        var check=await Call('V',active,0,b);
+                        var check=await Call('V',active,recovery.CanRetry?1:0,b);
+                        if(check.state=="retained"){
+                            code="draft_retained";
+                            bool proof=check.group==active&&check.ticket==v.ticket&&
+                                BoundsOf(check.entry)==entry&&BoundsOf(check.title)==head&&
+                                SameEntry(draft,Pixels(b,entry),entry.Width)&&Quiet()&&editor==FocusedControl();
+                            if(recovery.RetryDraft(Now,proof)){
+                                Audit(v,"retry-once","draft-retained",true);
+                                goto SendCheckedDraft;
+                            }
+                            continue;
+                        }
+                        recovery.BlockRetry();
                         if(check.state=="received"&&check.group==active&&check.ticket==v.ticket){
                             code="received";
                             ledger.Cool();Audit(v,"confirmed","",true);
@@ -417,13 +524,13 @@ sealed partial class Observer {
                         Require(check.state=="busy"||check.state=="missing","V-"+code);
                     }
                 }catch(Exception){
-                    verifyFailure="V-"+code;
+                    verifyFailure=Now>=recovery.deadline?"recovery-timeout":"V-"+code;
                     throw;
                 }finally{
                     delivery.LogVerification(v.group,v.source,i+1,timer.ElapsedMilliseconds,code);
                 }
             }
-            throw new InvalidOperationException("no-receipt");
+            throw new InvalidOperationException(recovery.Interrupted?"recovery-unconfirmed":"no-receipt");
         }catch(Exception error){failure=error;}
         finally{
             if(restoreIme!=IntPtr.Zero&&ImmGetDefaultIMEWnd(editor)==restoreIme){
@@ -444,8 +551,14 @@ sealed partial class Observer {
         if(failure is OperationCanceledException)throw failure;
 #if LAB22
         if(!submitted&&typed)await ReportFault(5);
-        if(submitted&&(v.source==5||v.source==8||v.source==9))await ReportFault(4);
+        if(submitted&&recovery!=null&&!recovery.Interrupted&&(v.source==5||v.source==8||v.source==9))await ReportFault(4);
 #endif
+        if(!submitted&&failure is InvalidOperationException&&
+            (cause=="input"||cause=="idle-timeout"||cause=="paste-input")){
+            Update("defer","键鼠操作中，静置后重新核对任务",cause);
+            await Task.Delay(500);
+            return true;
+        }
         Update("guarded",submitted?"未确认发送，请核对通知记录":typed?
             (cleared?"草稿已清空，等待重试":"草稿未清空，等待输入框复查"):"画面变化，暂缓发送");
         if(submitted)throw new OperationCanceledException();

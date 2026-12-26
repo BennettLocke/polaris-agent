@@ -214,6 +214,40 @@ def test_editor_gate_any_junk_bounce_and_fault_reporting():
         app.outbox.editor_event.assert_called_with(task, expected_kind, expected_phase)
 
 
+def test_receipt_recovery_preserves_offer_and_only_leaves_known_empty_group():
+    geo = NS(title=1, chat=2)
+    composer = Mock(return_value=("empty", 3, None))
+    verify = Mock(return_value={"state": "retained", "ticket": "ticket", "group": 4})
+    unit = load_unit("PurchaseRooms", extra_scope={
+        "adaptive": NS(locate=lambda px: (geo, 15)), "composer": composer,
+        "ReplyRooms": NS(action=verify), "validate": lambda task: task,
+    })
+    app = object.__new__(unit.PurchaseRooms)
+    app.finder = NS(names={1: "测试群", 4: "通知中心"}, sync=lambda: True)
+    app.ocr = Mock()
+    app.ocr.read.return_value = [NS(score=.99, text="测试群")]
+    app.guard = Mock(return_value=geo)
+    app.outbox = Mock()
+    task = app.purchase = {"id": "ticket", "room": 4, "text": "消息"}
+    offer = app.offer = (4, "ticket", "消息", time.monotonic())
+    frame = NS(pixels=None, dpi=96, physical=lambda box: box)
+    app.stage = "V"
+    route = app.receipt_route(frame, 4)
+    assert (route["group"], route["dest"], route["ticket"]) == (1, 4, "ticket")
+    composer.return_value = ("draft", 3, None)
+    assert app.receipt_route(frame, 4)["state"] == "busy"
+    app.ocr.read.return_value = [NS(score=.99, text="陌生群")]
+    assert app.receipt_route(frame, 4)["state"] == "title"
+    assert app.action(frame, 4, "Y")["state"] == "retained"
+    assert app.stage == "V" and app.offer is offer
+    app.outbox.received.assert_not_called()
+    verify.return_value = {"state": "received", "group": 4, "ticket": "ticket"}
+    app.action(frame, 4, "V")
+    app.outbox.received.assert_called_once_with(task)
+    assert app.stage == ""
+    assert app.receipt_route(frame, 4)["state"] == "revoked"
+
+
 def test_action_skips_history_for_normal_retry_and_auto_confirms_ambiguous():
     now = datetime.datetime(2026, 8, 1, 14, 5).timestamp()
     reply_action = Mock(return_value={"state": "blank"})

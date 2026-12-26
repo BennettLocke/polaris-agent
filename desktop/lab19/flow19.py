@@ -426,6 +426,9 @@ class ReplyRooms(Live):
             return {"state": "expired"}
         now = time.monotonic()
         start = offer[3]
+        recovering = op == "Y"
+        if recovering:
+            op = "V"
         if op == "V":
             # Lab19 has no submit RPC. Bind its first V to this specific offer.
             owner, start = getattr(self, "verification", (None, None))
@@ -440,7 +443,7 @@ class ReplyRooms(Live):
         px = frame.pixels
         text = offer[2]
         reader = FrameOCR(self.ocr, px) if op == "V" else self.ocr
-        state, entry, _ = composer(px, geo, reader, "",notice_draft=op=="D" and "\n" in text)
+        state, entry, _ = composer(px, geo, reader, "",notice_draft=(op=="D" or recovering) and "\n" in text)
         lines = text.split("\n")
         width = max(sum(10 if ch.isdigit() else 17 for ch in line) for line in lines)
         if text.startswith("【UV工单提醒 · "):
@@ -466,6 +469,16 @@ class ReplyRooms(Live):
                 self.before_notice = (offer[1], outgoing_mask(px, geo.chat))
             return dict(common, state="ready", guard=common["entry"])
         if op == "V":
+            if recovering and state == "draft":
+                # Require the original ticket, unchanged entire outbound mask, bottom
+                # of chat and positive OCR of our retained draft. Never reset baseline.
+                ticket, prior = getattr(self, "before_notice", (None, None))
+                thumb = w.detect_scroll_thumb(px, geo.chat, 1.)
+                if (ticket == offer[1] and prior is not None
+                        and (not thumb or geo.chat.bottom - thumb.bottom <= 22)
+                        and np.array_equal(prior, outgoing_mask(px, geo.chat))
+                        and draft_matches(self.ocr, px, entry, text)):
+                    return dict(common, state="retained")
             if state != "empty":
                 return dict(state="busy", vCode="editor_non_empty")
             thumb = w.detect_scroll_thumb(px, geo.chat, 1.)
