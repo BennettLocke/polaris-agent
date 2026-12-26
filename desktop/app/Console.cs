@@ -179,7 +179,7 @@ sealed partial class Console28 : Form {
 #if PREVIEW
         TextAt(log,"测试版独立运行，不设置登录自启。",24,14,830,34,11,Brand);
 #else
-        startup=new CheckBox{Text="登录 Windows 后启动北极星并收进托盘",Bounds=new Rectangle(25,14,820,37)};
+        startup=new CheckBox{Text="登录 Windows 后启动北极星并收进托盘",Bounds=new Rectangle(25,14,345,37)};
         log.Controls.Add(startup);
 #endif
         ControlsCard(log);
@@ -364,6 +364,17 @@ sealed partial class Console28 : Form {
                 if(ui.nav[page]==null)continue;
                 ui.Navigate(page);
                 Application.DoEvents();
+#if !PREVIEW
+                if(page==6){
+                    var card=ui.layoutStatus.Parent;
+                    int edge=0;
+                    foreach(string label in new[]{"锁定当前三窗布局","临时解锁","一键平铺三窗并锁定"}){
+                        var button=card.Controls.OfType<Button>().SingleOrDefault(b=>b.Text==label);
+                        if(button==null||!button.Visible||button.Left<edge||!card.ClientRectangle.Contains(button.Bounds))return 40;
+                        edge=button.Right;
+                    }
+                }
+#endif
                 if(capture)using(var image=new Bitmap(ui.Width,ui.Height)){
                     ui.DrawToBitmap(image,new Rectangle(Point.Empty,ui.Size));
                     image.Save(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"desktop-"+page+".png"));

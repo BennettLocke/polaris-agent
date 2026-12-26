@@ -2,6 +2,8 @@
 #if QA28
 using System;
 using System.IO;
+using System.Drawing;
+using System.Collections.Generic;
 static class Quality {
     static int count;
     static void Assert(bool ok){
@@ -132,6 +134,38 @@ static class Quality {
         WindowGuard.Restore(layout,frame,b=>screen,(w,dest)=>Assert(false));
         bar.title="登录验证";bar.box.Offset(600,0);
         Assert(!WindowGuard.Escape(bar,zone,screen).HasValue);
+        foreach(var area in new[]{new Rectangle(0,0,1920,1080),new Rectangle(0,0,1366,768),screen,
+            new Rectangle(0,40,1920,1040),new Rectangle(45,0,1875,1080),new Rectangle(0,0,1920,1039),
+            new Rectangle(-150,31,1365,715)}){
+            var cells=WindowGuard.Cells(area);
+            var a=cells[0];var b=cells[1];var right=cells[2];
+            Assert(a.Location==area.Location&&a.Width==area.Width/2&&a.Height==Math.Round(area.Height*.48));
+            Assert(b.Left==a.Left&&b.Width==a.Width&&b.Top==a.Bottom&&b.Bottom==area.Bottom);
+            Assert(right.Left==a.Right&&right.Right==area.Right&&right.Top==area.Top&&right.Bottom==area.Bottom);
+            Assert(!a.IntersectsWith(b)&&!a.IntersectsWith(right)&&!b.IntersectsWith(right));
+        }
+        var notes=new List<string>();
+        var small=new Rectangle(0,0,1366,768);
+        var own=new WindowGuard.Window{process="Polaris",cls=work.cls,title=work.title,box=zone};
+        frame.Add(own);
+        work.scale=chat.scale=1.5;
+        var tiles=WindowGuard.Arrange(frame,small,(w,d)=>{
+            Assert(w==work||w==chat||w==main);
+            d.Width=Math.Max(d.Width,w==main?710:800);
+            d.Height=Math.Max(d.Height,400);
+            w.box=d;return d;
+        },notes);
+        Assert(tiles.Length==3&&notes.Count==3&&main.box.Right==small.Right);
+        Assert(work.box.Right==main.box.Left&&chat.box.Right==main.box.Left&&work.box.Bottom==chat.box.Top);
+        Assert(!work.box.IntersectsWith(main.box)&&!chat.box.IntersectsWith(main.box)&&!work.box.IntersectsWith(chat.box));
+        frame.Remove(chat);notes.Clear();
+        tiles=WindowGuard.Arrange(frame,small,(w,d)=>{w.box=d;return d;},notes);
+        Assert(tiles.Length==2&&notes.Count==1&&notes[0].Contains("接待"));
+        work.box.Offset(10,0);moved=0;
+        WindowGuard.Restore(tiles,frame,b=>small,(w,d)=>{Assert(w==work&&d==tiles[0].Bounds);moved++;});
+        Assert(moved==1);
+        frame.Remove(work);frame.Remove(main);notes.Clear();
+        Assert(WindowGuard.Arrange(frame,small,(w,d)=>{Assert(false);return null;},notes).Length==0&&notes.Count==3);
     }
     internal static int Verify(){
         try{

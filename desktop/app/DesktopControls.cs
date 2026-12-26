@@ -87,7 +87,7 @@ sealed partial class Console28 : IMessageFilter {
     }
 #endif
     void GuardStatus(){
-        layoutStatus.Text=guard.paused?"临时解锁，5 分钟无操作后重锁":guard.Active?"三窗布局守护中":"尚未锁定布局";
+        layoutStatus.Text=guard.paused?"临时解锁，5 分钟无操作后重锁":guard.Status;
     }
     void ControlsCard(Panel log){
         shortcut=new TextBox{Text="Ctrl+Alt+P",Bounds=new Rectangle(25,65,156,30)};
@@ -104,7 +104,11 @@ sealed partial class Console28 : IMessageFilter {
             try{guard.Pause(elapsed.ElapsedMilliseconds,WindowGuard.Input());GuardStatus();}
             catch{Error("未能读取系统操作时间。");}
         });
-        layoutStatus=TextAt(log,"",670,58,235,45,9,Brand);
+        ActionAt(log,"一键平铺三窗并锁定",672,59,210,delegate{
+            try{guard.Tile();GuardStatus();}
+            catch{Error("未能完成平铺锁定，请检查窗口和配置权限。");}
+        },true);
+        layoutStatus=TextAt(log,"",375,5,512,50,9,Brand);
         GuardStatus();
 #endif
         url=new TextBox{Bounds=new Rectangle(25,118,636,30)};
