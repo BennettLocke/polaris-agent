@@ -40,6 +40,12 @@ internal static partial class Probe {
         return Layout(windows.Select(w=>w.rect).ToList(),wecom)=="overlap";
     }
 
+    static object SkipFrame(string skip_reason,string layout,bool anyOverlap,int matched,Window w) {
+        return new {skip_reason,layout,anyOverlap,matched,
+            rect=w==null?null:new[]{w.rect.left,w.rect.top,w.rect.right,w.rect.bottom},
+            scale=w==null?0:w.scale};
+    }
+
     static object Frame(string mode,Request request=null) {
         bool guard=mode!="--frame";
         var windows=new List<Window>();
@@ -75,6 +81,8 @@ internal static partial class Probe {
         bool anyOverlap=AnyOverlap(windows,wecom);
         string risk=windows.Select(w=>guard?PopupRisk(w):Risk(w.title)).FirstOrDefault(r=>r!=null);
         var rows=new List<object>();
+        bool sampling=request!=null && request.op=="frame";
+        Func<string,object> skip=why=>SkipFrame(why,layout,anyOverlap,matches.Count,target);
         // Check separate dialogs before the embedded modal and buyer strips.
         foreach(var win in windows.OrderBy(w=>w==target)) {
             if(risk!=null) break;
@@ -85,7 +93,10 @@ internal static partial class Probe {
             Rect current;
             if(Owner(win.handle)!=win.pid || !GetWindowRect(win.handle,out current) ||
                !current.Equals(r) || IsIconic(win.handle) || !IsWindowVisible(win.handle))
+            {
+                if(sampling)return skip("window_changed");
                 throw new InvalidOperationException("stale");
+            }
             if(guard && win.scale<=0) throw new InvalidOperationException("dpi");
             if(request!=null && win==target && request.op!="frame" && request.op!="select") continue;
             if(Capture(win.handle,r,2u,b=>{
@@ -96,9 +107,17 @@ internal static partial class Probe {
                 } else risk=Scan(b,win.scale,win==target,ReadRegion,rows,
                     (bmp,box)=>ReadRegion(bmp,box,true));
             })
-                !="non_black") throw new InvalidOperationException("capture");
+                !="non_black") {
+                if(sampling && risk==null)return skip("capture_unavailable");
+                throw new InvalidOperationException("capture");
+            }
         }
         if(request!=null) {
+            if(sampling && risk==null) {
+                if(target==null)return skip("window_count");
+                if(anyOverlap)return skip("overlap");
+                if(layout!="separate")return skip("layout");
+            }
             if(risk!=null || layout!="separate" || anyOverlap || target==null)
                 return new {reason=risk,blocked=true};
             return ReceptionStep(request,target,rows,area);

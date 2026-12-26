@@ -92,6 +92,16 @@ internal static partial class Probe {
             }
         }
     }
+    static bool Buyer(Line l) {
+        return l!=null && l.x<430 && l.Center<535 &&
+            !Has(l.text,"系统","已读","转交","接待","撤回","历史消息");
+    }
+    static bool RightReply(Line l) { return l!=null && l.x>563 && l.right>710; }
+    static bool Served(List<Line> chat) {
+        // Lines are sorted by OCR midpoint, oldest first.
+        var latest=chat.LastOrDefault(Buyer);
+        return latest!=null && chat.Any(l=>l.y>latest.y && RightReply(l));
+    }
     static bool Fresh(string s,DateTime now) {
         DateTime stamp;
         if(!DateTime.TryParseExact(s,new[]{"HH:mm","HH:mm:ss"},System.Globalization.CultureInfo.InvariantCulture,
@@ -193,17 +203,36 @@ internal static partial class Probe {
         uint stamp=IdleStamp();
         var r=w.rect;
         if(w.title!="肆计包装:北极星-接待中心" || w.scale!=1 || r.right-r.left!=1310 ||
-            r.bottom-r.top!=728 || Visible(r,area).Height!=728)return new {blocked=true};
-        if(req.op=="frame")return new {layout="separate",anyOverlap=false,matched=1,
-            shop="肆计包装",agent="北极星",rows,idle=stamp!=0};
+            r.bottom-r.top!=728 || Visible(r,area).Height!=728) {
+            if(req.op=="frame")return SkipFrame("window_geometry","separate",false,1,w);
+            return new {blocked=true};
+        }
+        if(req.op=="frame") {
+            // The tiled WeCom window normally owns focus between transactions.
+            var foreground=GetForegroundWindow();
+            var cls=new System.Text.StringBuilder(256);
+            GetClassName(foreground,cls,cls.Capacity);
+            if(foreground!=w.handle && cls.ToString()!="WeWorkWindow")
+                return SkipFrame("focus","separate",false,1,w);
+            if(rows.Any(row=> {
+                var point=new Point(r.left+160,r.top+(int)row.GetType().GetProperty("y").GetValue(row,null)+8);
+                return GetAncestor(WindowFromPoint(point),2)!=w.handle;
+            }))return SkipFrame("occluded","separate",false,1,w);
+            if(!ForegroundInput.Run(ForegroundInput.Name,0,2500,()=>{}))
+                return SkipFrame("lock_busy","separate",false,1,w);
+            return new {layout="separate",anyOverlap=false,matched=1,
+                shop="肆计包装",agent="北极星",rows,idle=stamp!=0};
+        }
         if(!Same(w,stamp))return new {blocked=true};
         if(req.op=="select") {
             var matchedRows=rows.Select(o=>Json.Deserialize<Dictionary<string,object>>(Json.Serialize(o)))
                 .Where(o=>(string)o["buyer"]==req.buyer).ToList();
             if(matchedRows.Count!=1)return new {blocked=true};
             var row=matchedRows[0];
-            return new {blocked=!ForegroundInput.RunInHelper(()=>Click(w,
-                new Point(r.left+160,r.top+(int)row["y"]+8),stamp,true,false))};
+            if(!ForegroundInput.RunInHelper(()=>Click(w,
+                new Point(r.left+160,r.top+(int)row["y"]+8),stamp,true,false)))
+                return new {skip_reason="lock_busy"};
+            return new {blocked=false};
         }
         Thread.Sleep(240);
         if(req.op=="popup"||req.op=="transfer"||req.op=="cancel")return Popup(w,req,stamp);
@@ -226,13 +255,12 @@ internal static partial class Probe {
             var last=chat.LastOrDefault();
             var clock=systems.LastOrDefault(s=>Fresh(s,DateTime.Now));
             string round=clock==null?"":DateTime.Today.ToString("yyyyMMdd")+"-"+clock;
-            bool right=last!=null && last.x>563 && last.right>710;
-            bool inbound=last!=null && last.x<430 && last.Center<535 &&
-                !Has(last.text,"系统","已读","转交","接待","撤回","历史消息");
+            bool right=RightReply(last);
+            bool inbound=Buyer(last);
             bool single=header.Contains(req.buyer)&&!Has(header,"群聊","群成员","历史消息");
-            bool served=chat.Any(l=>l.x>563&&l.right>710);
+            bool served=Served(chat);
             bool red=ColorMark(b,new Rectangle(500,151,315,391),false);
-            int bubbles=chat.Count(l=>l.x>563&&l.right>710&&l.text=="在的亲亲");
+            int bubbles=chat.Count(l=>RightReply(l)&&l.text=="在的亲亲");
             if(req.op=="chat"||req.op=="receipt") {
                 answer=new {nickname=id[0],chatNick=id[1],single,served,fresh=clock!=null,round,
                     message=last==null?"":last.text,text=last==null?"":last.text,draft,bubbles,red,
@@ -251,8 +279,8 @@ internal static partial class Probe {
                     new Point(r.left+723,r.top+120),stamp,false,false))};
             }
         })!="non_black"||answer==null)return new {blocked=true};
-        if(req.op=="reply") {
-            if(!typed || !Same(w,stamp) || GetForegroundWindow()!=w.handle ||
+        if(req.op=="reply" && typed) {
+            if(!Same(w,stamp) || GetForegroundWindow()!=w.handle ||
                 !Identity(w).All(n=>n==req.buyer))return new {blocked=true};
             bool ready=false;
             if(Capture(w.handle,r,2u,b=>{

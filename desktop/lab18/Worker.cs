@@ -25,6 +25,22 @@ sealed partial class Observer : StationDesktop {
     bool delivering;
     Process reception;
     bool receptionStopped;
+    volatile string receptionError;
+
+    void CaptureReceptionError(object sender,DataReceivedEventArgs args){
+        if(String.IsNullOrWhiteSpace(args.Data))return;
+        // Never persist traceback paths, exception messages, credentials or chat text.
+        string kind=args.Data.Split(new[]{':'},2)[0];
+        switch(kind){
+            case "FileNotFoundError":case "PermissionError":case "OSError":
+            case "OperationalError":case "DatabaseError":case "JSONDecodeError":
+            case "ModuleNotFoundError":case "ImportError":case "UnicodeDecodeError":
+            case "ValueError":case "TypeError":case "RuntimeError":case "KeyError":
+            case "TimeoutExpired":case "CalledProcessError":
+                receptionError=kind;break;
+            default:if(receptionError==null)receptionError="stderr";break;
+        }
+    }
     readonly string signalName=@"Local\PolarisB_QN_"+Guid.NewGuid().ToString("N");
 
     // Called only between completed WeCom transactions. No UI work can run
@@ -32,6 +48,7 @@ sealed partial class Observer : StationDesktop {
     bool ReceptionTurn(){
         if(receptionStopped||!File.Exists(Path.Combine(Lab.Run,"qianniu.json")))return false;
         bool sampled=false;
+        string pauseReason=null;
         try{
             HostLease.Try(()=>{
                 Safe();
@@ -42,9 +59,11 @@ sealed partial class Observer : StationDesktop {
                         var info=new ProcessStartInfo(Path.GetFullPath(Path.Combine(Home,@"..\runtime\python.exe")),
                             "-I -B -X utf8 \""+Path.Combine(Modules,"reception.py")+"\" \""+Lab.Run+"\""){
                             WorkingDirectory=Home,CreateNoWindow=true,UseShellExecute=false,
-                            RedirectStandardInput=true,RedirectStandardOutput=true};
+                            RedirectStandardInput=true,RedirectStandardOutput=true,RedirectStandardError=true};
                         info.EnvironmentVariables["POLARIS_RECEPTION_LEASE"]=signalName;
                         reception=Process.Start(info);
+                        reception.ErrorDataReceived+=CaptureReceptionError;
+                        reception.BeginErrorReadLine();
                     }
                     signal.Set();
                     try{
@@ -57,20 +76,29 @@ sealed partial class Observer : StationDesktop {
                             if(watch.ElapsedMilliseconds>30000)throw new TimeoutException();
                         }
                         sampled=true;
-                        if(result.Result!="done")receptionStopped=true;
+                        if(result.Result!="done"){
+                            receptionStopped=true;
+                            pauseReason=result.Result=="halted"?"halted":result.Result==null?"eof":"protocol";
+                        }
                     }finally{signal.Reset();}
                 }
             });
         }catch(OperationCanceledException){
             Lab.Terminate(reception);reception=null;
             throw;
-        }catch(Exception){
+        }catch(Exception ex){
             receptionStopped=true;
-            Lab.Terminate(reception);reception=null;
+            pauseReason=ex.GetType().Name;
         }
         if(receptionStopped){
+            int? exitCode=null;
+            if(reception!=null && reception.WaitForExit(250)){
+                reception.WaitForExit(); // drain asynchronous stderr before disposal
+                exitCode=reception.ExitCode;
+            }
             Lab.Terminate(reception);reception=null;
-            Lab.Log("trace",new{action="qianniu_paused"});
+            Lab.Log("trace",new{at=DateTime.UtcNow.ToString("o"),action="qianniu_paused",
+                reason=pauseReason,exitCode,stderr=receptionError});
         }
         return sampled;
     }
