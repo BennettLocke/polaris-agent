@@ -537,4 +537,65 @@ def test_evening_uv_bottom_edge_autoim(uv, fault):
         code, bands, shape = result["vCode"].split(":")
         assert code == {"blank": "no_ink", "low": "ocr_low"}.get(fault, "edge")
         assert int(bands) == (0 if fault == "blank" else 3)
+        if fault == "low":
+            assert shape == "b1=0.91"
+            return
         assert len(shape) <= 16 and set(shape) <= set('DHA.|x"')
+
+@pytest.mark.parametrize("mode", ["watermark", "short", "weak", "weak_wrong", "unknown",
+                                  "foreign", "low", "low_first", "bottom", "watermark_only"])
+def test_uv_five_band_ocr_guard(uv, mode):
+    lines = EVENING_UV.splitlines()
+    parts = [lines[7], lines[8], lines[9], lines[-1]]
+    if mode == "bottom":
+        parts = lines[:4]
+    if mode in ("weak_wrong", "foreign"):
+        parts[2] += "他稿"
+    box = ReceiptBox(0, 0, 490, 130)
+    if mode != "watermark_only":
+        for y in (20, 42, 64, 93):
+            uv.px[y:y+15, 4:210] = 0
+        if mode == "bottom":
+            uv.px[123:130, 4:210] = 0
+        else:
+            height = 7 if mode == "short" else 15 if mode == "low_first" else 11
+            uv.px[:height, 4:210] = 0
+    uv.px[94:107, 310:470] = 195
+    current = [None]
+
+    def read(image, crop, **kw):
+        if image is uv.px:
+            if crop.left == 310:
+                label = "其他文字" if mode == "unknown" else "激活 Windows"
+                return [SimpleNamespace(text=label, score=.79)]
+            current[0] = crop.top
+        y = current[0]
+        if y == 0:
+            assert mode == 'low_first'  # Clipped bands must never reach OCR.
+            return [SimpleNamespace(text="残", score=.78)]
+        i = [17, 39, 61, 90].index(y)
+        score = .99
+        if i == 2:
+            score = {"weak": .85, "weak_wrong": .91, "low": .78}.get(mode, .99)
+        return [SimpleNamespace(text=parts[i], score=score)]
+
+    uv.app.ocr.read.side_effect = read
+    uv.app.offer = (13, "ticket", EVENING_UV, 76.)
+    uv.composer.return_value = ("draft", box, None)
+    result = uv.app.action(uv.frame, 13, "D")
+    assert (result["state"] == "ready") == (mode in ("short", "weak", "watermark", "bottom"))
+    if mode in ("low", "low_first"):
+        assert result["vCode"] == ("ocr_low:5:b0=0.78" if mode == "low_first" else "ocr_low:5:b3=0.78")
+    uv.watch.detect_scroll_thumb.assert_not_called()
+
+
+@pytest.mark.parametrize("parts", [["甲乙丙丁戊己庚辛壬癸甲乙丙丁戊己"], ["甲乙丙丁", "戊己庚辛"]])
+def test_weak_uv_requires_two_lines_and_sixteen_chars(uv, parts):
+    text = "【UV工单提醒 · 晚间清单】\n" + "\n".join(parts)
+    for i in range(len(parts)):
+        uv.px[5+i*22:20+i*22, 5:160] = 0
+    def read(image, crop, **kw):
+        i = (crop.top-2)//22 if image is uv.px else 0
+        return [SimpleNamespace(text=parts[i], score=.89 if i == 0 else .99)]
+    uv.app.ocr.read.side_effect = read
+    assert not uv.scope["exact_lines"](uv.app.ocr, uv.px, ReceiptBox(0, 0, 350, 100), text, draft=True)
