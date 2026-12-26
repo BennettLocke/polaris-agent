@@ -126,24 +126,40 @@ def exact_lines(reader, px, box, text, *, draft=False, diag=None):
         return False
     ink = box.crop(px).min(2) < (232 if draft else 163)
     rows = np.flatnonzero(ink.any(axis=1))
-    if not len(rows) or (not draft and rows[0] < 1) or rows[-1] >= ink.shape[0] - 1:
+    if not len(rows) or (not draft and rows[0] < 1):
+        if draft and diag is not None:
+            diag["code"] = "no_ink"
+        return False
+    touches_bottom = rows[-1] == ink.shape[0] - 1
+    if touches_bottom and not (draft and uv):
+        if draft and diag is not None:
+            diag["code"] = "bottom"
         return False
     bands = np.split(rows, np.flatnonzero(np.diff(rows) > 3) + 1)
     if diag is not None: diag["bands"] = len(bands)
+    # AutoIM can read the UV separator as CJK stroke U+4E28.
+    def uv_symbols(value):
+        return value.translate(str.maketrans("丨×X*「」“”", '|xxx""""'))
+
     if draft:
         # Read the current frame only. A clipped first band is not an OCR line.
         if rows[0] == 0 and bands[0][-1] < 8:
             bands = bands[1:]
         def feature(value):
-            return w.clean(value).translate(str.maketrans("｜×X*", "|xxx"))
+            value = w.clean(value)
+            return uv_symbols(value) if uv else value.translate(str.maketrans("｜×X*", "|xxx"))
         visible = []
         for band in bands:
             top, bottom = int(band[0]), int(band[-1]) + 1
             if not 9 <= bottom - top <= 27:
+                if diag is not None:
+                    diag["code"] = "height"
                 return False
             cols = np.flatnonzero(ink[top:bottom].any(axis=0))
             x, end = int(cols[0]), int(cols[-1]) + 1
             if x > 24 or end >= box.width:
+                if diag is not None:
+                    diag["code"] = "margin"
                 return False
             if ink[top:bottom, end-1].sum() >= 19 and not ink[top:bottom, end-2].any():
                 end -= 1
@@ -157,13 +173,18 @@ def exact_lines(reader, px, box, text, *, draft=False, diag=None):
         # Every readable character must belong to the same contiguous edge.
         # Blank separators and visual wraps have no semantic width.
         seen, expected = "".join(visible), feature(text)
-        if not seen:
-            return False
-        if seen == expected:
+        # A band touching the last pixel must still prove the entire suffix.
+        if seen and (seen == expected or len(seen) >= 8 and (
+                expected.endswith(seen) or (not touches_bottom and expected.startswith(seen)))):
             return True
-        if len(seen) < 8:
-            return False
-        return expected.startswith(seen) or expected.endswith(seen)
+        if diag is not None:
+            # Emit character classes only. Never log names, digits or raw OCR.
+            diag["code"] = "edge" if len(seen) >= 8 else "short"
+            diag["shape"] = "".join(
+                c if c in '|x"' else "D" if c.isdigit() else "H" if "\u3400" <= c <= "\u9fff"
+                else "A" if c.isalpha() else "." for c in seen[-16:]
+            )
+        return False
     lines = [w.clean(line) for line in lines]
     if not all(lines):
         return False
@@ -190,7 +211,7 @@ def exact_lines(reader, px, box, text, *, draft=False, diag=None):
         merged += part
         if len(merged) < len(expected) and len(bands) > len(lines):
             continue
-        if merged != expected:
+        if merged != expected and not (uv and merged.replace("丨", "|") == expected):
             return False
         line += 1
         merged = ""
@@ -280,9 +301,9 @@ def card_echo(reader, px, geo, text, diag=None, *, prior=None, current=None):
     return end-y <= (135 if bands == 4 else bands*38+30)
 
 
-def draft_matches(reader, px, entry, text):
+def draft_matches(reader, px, entry, text, diag=None):
     if "\n" in text:
-        return exact_lines(reader, px, entry, text, draft=True)
+        return exact_lines(reader, px, entry, text, draft=True, diag=diag)
     tile = entry.crop(px)
     ink = tile.min(2) < 235
     yy, xx = np.nonzero(ink)
@@ -445,8 +466,11 @@ class ReplyRooms(Live):
         if op == "D" and state == "empty":
             return {"state": "empty"}
         if op == "D" and state == "draft":
-            if not draft_matches(self.ocr, px, entry, text):
-                return {"state": "draft"}
+            diag = {}
+            if not draft_matches(self.ocr, px, entry, text, diag):
+                detail = "{}:{}:{}".format(diag.get("code", "mismatch"),
+                                            diag.get("bands", 0), diag.get("shape", ""))
+                return {"state": "draft", "vCode": detail}
             if require_change:
                 self.before_notice = (offer[1], outgoing_mask(px, geo.chat))
             return dict(common, state="ready", guard=common["entry"])
