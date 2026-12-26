@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Bell, CalendarClock, Check, ChevronDown, ClipboardList, Pause, Play, RefreshCw, Search, Store, TriangleAlert, Users } from "lucide-react";
+import { Monitor, CalendarClock, Check, ChevronDown, ClipboardList, Pause, Play, RefreshCw, Search, TriangleAlert } from "lucide-react";
 import Suppliers, { type Pilot } from "./PurchaseParallel";
 import "./purchase.css";
 
@@ -13,8 +13,13 @@ type Room = {
   format: string;
   priority: number;
 };
-type Part = { id: string; room: number; vendor: number; text: string; center31?:{group:string}; supplier?:{group:string}; work_reminder?:{group:string;slot:string;date:string;formal:boolean;is_test:boolean}; channel_reply?:{group:string;formal:boolean;denied:boolean}; ref: string; kind: string };
+type Part = { qianniu?:object; id: string; room: number; vendor: number; text: string; center31?:{group:string}; supplier?:{group:string}; work_reminder?:{group:string;slot:string;date:string;formal:boolean;is_test:boolean}; channel_reply?:{group:string;formal:boolean;denied:boolean}; ref: string; kind: string };
+type Problem = { title:string; reason:string; action:string; code:string };
 type Job = {
+  resubmitted?:number;
+  problem?:Problem;
+  target?:string;
+  grant_at?:number;
   id: string;
   batch: string;
   ord: string;
@@ -33,7 +38,7 @@ type Job = {
   reason: string;
 };
 type Rules = {sent:boolean; posted:boolean; issue:boolean; style:string; revision:number};
-type Fault={id:string;revision:number;created:number;updated:number;reason:string;state:string;ref:string;
+type Fault={jobId?:string; history?:boolean;problem?:Problem;id:string;revision:number;created:number;updated:number;reason:string;state:string;ref:string;
   title:string;color:string;qty:string;warehouse:string;vendor:number;delivery:string;retry:boolean;jobState:string;demo:boolean};
 type Center = {cases:Fault[];openCount:number;faultTypes:string[];group:string; rules: Rules;
   trial:{manual?:string;count?:number;gap?:number;room?:string;ref?:string;until?:number};
@@ -77,6 +82,7 @@ type ReminderRun = {
   updatedAt: number;
 };
 type WorkReminderState = {
+  binding?:"test"|"verified"|"pending"|"invalid";
   config: ReminderConfig;
   env: { urlConfigured: boolean; tokenConfigured: boolean; ready: boolean };
   runs: ReminderRun[];
@@ -126,7 +132,8 @@ export type Data = {
   base: number;
   paused: boolean;
   now: number;
-  device: { at?: number; version?: string; reminderCycle?: boolean; channel38?: boolean; health33?:{v?:string;age?:number;pending?:number;restarts?:number;uptime?:number} };
+  device: { client_version?:string; latest_release_version?:string; last_seen_at?:number; polling?:boolean;
+    incidents?:{at:number;room:number;problem:Problem}[]; online_status?:string; desk?:string; active_rules?:{section:string;name:string;value:string;state:string}[]; at?: number; version?: string; reminderCycle?: boolean; channel38?: boolean; health33?:{v?:string;age?:number;pending?:number;restarts?:number;uptime?:number} };
   jobs: Job[];
   today:{total:number;sent:number;waiting:number;review:number;failed:number};
 };
@@ -186,11 +193,11 @@ const when25=(t?:number)=>t?stamp(t):"—";
 
 export type Save=(body:object,notice:string,question?:string)=>Promise<boolean>;
 export type PanelProps={data:Data;save:Save;busy:boolean};
-const tabs=["通知记录","进货管理","内部通知","群聊与值班","异常处理","工作提醒"];
-const icons=[ClipboardList,Store,Bell,Users,TriangleAlert,CalendarClock];
+const tabs=[["消息队列",0,ClipboardList],["UV 定时提醒",5,CalendarClock],["设备与规则",6,Monitor]] as const;
+const tools=["进货管理","内部通知","群聊与值班","异常处理","进货对账"];
 const roomName=(d:Data,n:number)=>d.discovery.groups.find(g=>g.room===n)?.name||d.rooms[n-1]?.name||"群名待核对";
 const label=(s:string)=>states[s]||s;
-const target=(d:Data,j:Job)=>j.data.center31?.group||j.data.supplier?.group||j.data.work_reminder?.group||j.data.channel_reply?.group||roomName(d,j.data.room);
+const target=(d:Data,j:Job)=>j.target||j.data.center31?.group||j.data.supplier?.group||j.data.work_reminder?.group||j.data.channel_reply?.group||(j.data.room===4?d.center.group:roomName(d,j.data.room));
 const short=(s:number)=>stamp(s).replace(/^\d{4}[/.-]/,"");
 export default function PurchasePage({visible}:{visible:boolean}){
   const [data,set]=useState<Data>(), [tab,view]=useState(0), [vendor,select]=useState(0);
@@ -213,29 +220,32 @@ export default function PurchasePage({visible}:{visible:boolean}){
   const save:Save=async(body,notice,question)=>{
     if(busy||(question&&!window.confirm(question)))return false;
     wait(true);warn("");say("");gen.current++;
-    try{await request(body);say(notice);return true}
+    try{
+      const result=await request<{completed?:number;skipped?:number}>(body);
+      say(result.completed===undefined?notice:`已完成 ${result.completed} 条，跳过 ${result.skipped} 条（状态变化或仍在发送）`);
+      return true
+    }
     catch(e){warn((e as Error).message);return false}
     finally{wait(false)}
   };
-  const online=!!data?.device.at && data.now-data.device.at<22;
-  const desk=data?.duty.desktop;
-  const monitor=data?.assurance,h=data?.device.health33;
+  const online=data?.device.online_status==="online";
+  const monitor=data?.assurance;
   const props=data&&{data,busy,save};
   return <section className="ops31">
     <header className="o-head"><div><h2>通知中心</h2>
-      <div className="o-meta"><span className={"o-dot "+(online?"":"down")}/>B {online?"在线":"离线"}
-        {h?.v&&<span>v{h.v}</span>}
-        {online&&desk?.status&&<span>{deskStates[desk.status]||"等待复核"}</span>}
-        {data&&<span>更新于 {stamp(data.now).split(" ").pop()}</span>}</div></div>
+      {data&&<div className="o-meta"><span className={"o-dot "+(online?"":"down")}/>B 工位{online?"在线":"离线"}
+      <span>今日通知 <b>{data.today.total}</b></span><span>已送达 <b>{data.today.sent}</b></span>
+      <span>更新于 {stamp(data.now).split(" ").pop()}</span></div>}</div>
       <div className="o-actions">
-        <button aria-label="刷新通知记录" title="刷新" disabled={busy} onClick={refresh}><RefreshCw size={16}/></button>
-        {data&&<button className={data.paused?"primary":""} disabled={busy}
-          onClick={()=>save({op:"pause",value:!data.paused},data.paused?"队列已恢复":"队列已暂停",data.paused?"恢复后将发送有效期内的待发通知，继续吗？":"暂停发送和值班？已提交的消息可能仍会送达。")}>
+        <select aria-label="更多管理" disabled={busy} value={tab===7?5:tab>=1&&tab<=4?tab:0} onChange={e=>go(+e.target.value===5?7:+e.target.value)}>
+          <option value={0}>更多管理</option>{tools.map((name,i)=><option key={name} value={i+1}>{name}{i===3&&data?.center.openCount?" ("+data.center.openCount+")":""}</option>)}
+        </select>
+        {data&&<button disabled={busy} onClick={()=>save({op:"pause",value:!data.paused},data.paused?"队列已恢复":"队列已暂停",data.paused?"恢复后将发送有效期内的待发通知，继续吗？":"暂停发送和值班？已提交的消息可能仍会送达。")}>
           {data.paused?<Play size={15}/>:<Pause size={15}/>}{data.paused?"恢复队列":"暂停队列"}</button>}
+        <button aria-label="刷新通知记录" disabled={busy} onClick={refresh}><RefreshCw size={15}/>刷新</button>
       </div>
     </header>
-    <nav>{tabs.map((name,i)=>{const Icon=icons[i];return <button key={name} disabled={busy} aria-pressed={tab===i} onClick={()=>go(i)}><Icon size={17}/>{name}
-      {i===4&&!!data?.center.openCount&&<b className="o-num">{data.center.openCount}</b>}</button>})}</nav>
+    <nav aria-label="通知视图">{tabs.map(([name,i,Icon])=><button key={name} disabled={busy} aria-pressed={tab===i} onClick={()=>go(i)}><Icon size={17}/>{name}</button>)}</nav>
     {monitor?.alert&&<div className="o-alert" role="status">{monitor.alert}　从 {short(monitor.since)} 起，请检查{monitor.alert==="设备离线"?" B 的电源、网络和北极星程序。离线期间企微无法发送提醒。":"工位与异常记录。已提交的通知不会重发。"}</div>}
     {data?.paused&&<div className="o-alert">队列已暂停，恢复后才会继续核实群名和处理通知。</div>}
     {fetchError&&<div className="o-alert">{fetchError}</div>}
@@ -243,7 +253,9 @@ export default function PurchasePage({visible}:{visible:boolean}){
     {info&&<div role="status" className="o-info"><Check size={16}/>{info}</div>}
     {!props&&!error&&<p>正在加载通知…</p>}
     {props&&<div key={tab}>
-      {tab===0&&<Records {...props}/>}
+      {tab===0&&<Records {...props} go={go}/>}
+      {tab===6&&<Devices data={props.data}/>}
+      {tab===7&&<><Reconciliation data={props.data}/>{props.data.week34&&<Week data={props.data} week={props.data.week34}/>}</>}
       {tab===1&&<Suppliers {...props} key={vendor} initialVendor={vendor}/>}
       {tab===2&&<Internal {...props}/>}
       {tab===3&&<Duty {...props}/>}
@@ -252,8 +264,49 @@ export default function PurchasePage({visible}:{visible:boolean}){
     </div>}
   </section>
 }
-function Records({data,busy,save}:PanelProps){
-  const [text,find]=useState(""),[filter,pick]=useState("全部");
+function useResend({data,busy,save}:PanelProps,warn:(message:string)=>void,done?:()=>void){
+  const [previewing,preview]=useState(false);
+  async function resend(x:Fault){
+    if(busy||previewing)return;
+    preview(true);warn("");
+    try{
+      const key={id:x.id,revision:x.revision,history:x.history};
+      type Card=Part&{receipt:{vendor:string;title:string;color:string;warehouse:string};items:[string,number,string][]};
+      const {parts:[job],token}=await request<{parts:Card[];token:string}>({op:"casePreview",...key});
+      const receipt=job.receipt,[,qty,unit]=job.items[0];
+      const question=[
+        job.supplier?"确认重新发送给厂家？":"确认重新发送到测试群？",
+        "目标群："+(job.supplier?.group||roomName(data,job.room)),
+        "厂家："+receipt.vendor,"商品："+receipt.title,"颜色："+receipt.color,
+        "数量："+qty+unit,"仓库："+receipt.warehouse,"","发送内容",job.text
+      ].join("\n");
+      if(await save({op:"caseRetry",...key,token},"已重新入队，请在通知记录查看发送结果",question))done?.();
+    }catch(e){warn((e as Error).message)}
+    finally{preview(false)}
+  }
+  return {previewing,resend};
+}
+
+function Devices({data}:{data:Data}){
+  const d=data.device, online=d.online_status==="online";
+  const rules=d.active_rules||[];
+  return <div className="o-stack">
+    <article>
+      <div className="o-bar"><div className="o-actions"><Monitor size={20}/><h3>B 工位</h3><span className={"o-tag "+(online?"on":"danger")}>{online?"在线":"离线"}</span></div>
+        <small>{d.polling?deskStates[d.desk||"unknown"]:"通知程序未连接"}</small></div>
+      <div className="n-grid">{[["客户端版本",d.client_version?"v"+d.client_version:"未上报"],["最新发布版本",d.latest_release_version?"v"+d.latest_release_version:"暂无发布信息"],["最近心跳",when25(d.last_seen_at)]].map(([k,v])=><div key={k}><small>{k}</small><strong>{v}</strong></div>)}</div>
+    </article>
+    <div className="n-rules">{Array.from(new Set(rules.map(r=>r.section))).map(section=><article key={section}><h3>{section}</h3>
+      {rules.filter(r=>r.section===section).map((r,i)=><div className="o-row" key={i}><div><b>{r.name}</b><p>{r.value}</p></div><span className={"o-tag "+(r.state==="已开启"?"on":r.state==="已关闭"?"":"warn")}>{r.state}</span></div>)}
+    </article>)}</div>
+    {!!d.incidents?.length&&<article><h3>最近工位告警</h3>{d.incidents.map(({at,room,problem},i)=><div key={i} className="o-row"><div><b>{roomName(data,room)} · {problem.title}</b><p>{problem.reason} {problem.action}</p></div><small>{problem.code} · {short(at)}</small></div>)}</article>}
+    {!rules.length&&<article>等待服务端上报规则</article>}
+  </div>
+}
+
+function Records({data,busy,save,go}:PanelProps&{go:(tab:number)=>void}){
+  const [text,find]=useState(""),[filter,pick]=useState("全部"),[selected,select]=useState<string[]>([]),[err,warn]=useState("");
+  const {previewing,resend}=useResend({data,busy,save},warn);
   const [elapsed,setElapsed]=useState(0);
   useEffect(()=>{
     setElapsed(0);
@@ -263,29 +316,47 @@ function Records({data,busy,save}:PanelProps){
     return ()=>clearInterval(t);
   },[data.now,data.jobs]);
   const liveNow=data.now+elapsed;
-  const tags:Record<string,string[]>={"待发送":["queued","reserved","submitted"],"待核对":["review"],"已送达":["confirmed","verified"],"未发送":["lookup_failed","cancelled","expired","unsent"]};
-  const rows=data.jobs.filter(j=>(filter==="全部"||tags[filter]?.includes(j.reason==="已人工发送"?"verified":j.state))&&
-    [target(data,j),j.data.ref,j.data.kind,j.data.text,data.vendors[j.data.vendor],j.ord].join(" ").toLowerCase().includes(text.trim().toLowerCase()));
-  const t=data.today;
+  const status=(j:Job)=>j.resubmitted?"已完成":["review","lookup_failed","expired","unsent"].includes(j.state)?"异常":
+    ["queued","reserved","submitted"].includes(j.state)?"待发送":j.state==="cancelled"&&!["已人工结单","已人工发送"].includes(j.reason)?"已取消":"已完成";
+  const matches=data.jobs.filter(j=>[target(data,j),j.data.ref,j.data.kind,j.data.text,data.vendors[j.data.vendor],j.ord,j.problem?.title,j.reason].join(" ").toLowerCase().includes(text.trim().toLowerCase()));
+  const rows=matches.filter(j=>filter==="全部"||filter===status(j));
+  const ids=rows.filter(j=>status(j)==="异常").map(j=>j.id);
+  const chosen=ids.filter(id=>selected.includes(id));
+  const other=data.center.cases.filter(x=>x.state==="待处理"&&!data.jobs.some(j=>j.id===x.jobId));
   const faultText=(j:Job)=>(j.editorKind&&editorFaults[j.editorKind])||j.reason||"输入框占用";
-  return <>
-    <div className="o-stats">{[["今日通知",t.total],["已送达",t.sent],["待发送",t.waiting],["待核对",t.review],["发送异常",t.failed]].map(([name,n])=>
-      <div key={name}><span>{name}</span><b>{n}</b></div>)}</div>
-    <Reconciliation data={data}/>
-    {data.week34&&<Week data={data} week={data.week34}/>}
-    <article><div className="o-bar"><h3>最近通知 <small>最近 100 条</small></h3><div className="o-actions">
-      <label className="o-search"><Search size={16}/><input placeholder="查编号、厂家或群名" value={text} onChange={e=>find(e.target.value)}/></label>
-      <select aria-label="发送状态" value={filter} onChange={e=>pick(e.target.value)}>{["全部",...Object.keys(tags)].map(k=><option key={k}>{k}</option>)}</select>
-    </div></div>
-    {!rows.length&&<div className="o-empty">暂无匹配通知</div>}
+  async function complete(job_ids:string[]){
+    if(await save({op:"batchComplete",job_ids},"已结单",`确认将 ${job_ids.length} 条异常标为完成？请先核对群内记录。此操作只结单，不发送消息，也不计入送达。`)) select([]);
+  }
+  return <div className="o-stack">
+    <div className="n-toolbar"><div className="o-actions">{["全部","待发送","异常","已完成"].map(k=><button key={k} aria-pressed={filter===k} onClick={()=>{pick(k);select([])}}>{k}{["待发送","异常"].includes(k)&&" ("+matches.filter(j=>status(j)===k).length+")"}</button>)}</div>
+      <label className="o-search"><Search size={16}/><input placeholder="搜索群名、编号或消息内容" value={text} onChange={e=>{find(e.target.value);select([])}}/></label></div>
+    {other.length>0&&<div><button className="o-link" onClick={()=>go(4)}>查看其他待处理异常（{other.length}）</button></div>}
+    {(ids.length>0||filter==="异常")&&<div className="n-batch">
+      <label className="o-check"><input type="checkbox" disabled={busy||!ids.length} checked={!!ids.length&&ids.length===chosen.length} onChange={e=>select(e.target.checked?ids:[])}/>全选当前异常</label>
+      <button className="primary" disabled={busy||!chosen.length} onClick={()=>complete(chosen)}>批量标为已完成（已选 {chosen.length} 条）</button>
+    </div>}
+    {err&&<div role="alert" className="o-alert">{err}<button onClick={()=>warn("")}>知道了</button></div>}
+    {!rows.length&&<article className="o-empty">暂无匹配通知</article>}
     {rows.map(j=>{
       const activeRetry=!!(j.editorSince&&!j.editorClosed);
       const attempt=Math.max(1,j.editorAttempt||1);
       const leftSec=activeRetry&&j.state==="queued"&&j.editorDue?Math.max(0,j.editorDue-liveNow):0;
-      return <details key={j.id}><summary className="o-record">
-      <small>{short(j.created)}</small><b>{j.data.kind}</b><span>{target(data,j)}</span>
-      <span className="o-clip">{j.data.text.replace(/\n/g,"　")}</span>
-      <span className={"o-tag "+(tags["已送达"].includes(j.state)?"on":j.state==="review"||tags["未发送"].includes(j.state)?"warn":"")}>{j.reason==="已人工发送"?j.reason:label(j.state)}</span><ChevronDown size={15}/></summary>
+      const state=status(j), failed=state==="异常";
+      const x=data.center.cases.find(x=>x.jobId===j.id&&(x.retry||x.history));
+      const issue=j.problem;
+      return <article className="n-job" key={j.id}>
+      <div className="n-line"><div className="o-actions">
+        {failed&&<label className="o-check"><input type="checkbox" aria-label={"选择异常 "+j.data.ref} checked={chosen.includes(j.id)} disabled={busy} onChange={e=>select(e.target.checked?[...chosen,j.id]:chosen.filter(id=>id!==j.id))}/></label>}
+        <b>{target(data,j)}</b><span className="o-tag">{j.data.work_reminder?"UV 工单":j.data.qianniu?"千牛":j.data.kind}</span><small>{short(j.created)}</small></div>
+        <span className={"o-tag "+(failed?"danger":state==="已完成"?"on":state==="待发送"?"warn":"")}>{j.resubmitted?"已重新提交":state==="待发送"&&j.state!=="queued"?label(j.state):state}</span></div>
+      <p className="n-copy">{j.data.text.replace(/\n/g,"　")}</p>
+      {failed&&<div className="n-problem"><TriangleAlert size={16}/><div><b>{issue?.title||faultText(j)}</b><div>{issue?.reason||"无法确认发送结果。"} {issue?.action||"请先核对原群记录。"}</div></div><small>{issue?.code||j.editorKind||j.reason}<br/>{short(j.updated)}</small></div>}
+      <div className="n-controls">
+      {x&&<button className="primary" disabled={busy||previewing} onClick={()=>resend(x)}>重新发送</button>}
+      {failed&&<button disabled={busy} onClick={()=>complete([j.id])}>标为完成</button>}
+      {failed&&!x&&<small>{j.state==="review"?"请在详情中核实发送结果":"请核实原单后人工处理"}</small>}
+      </div>
+      <details><summary>查看详情 <ChevronDown size={14}/></summary>
       <section className="o-detail"><div><p>通知编号 {j.data.ref}　{data.vendors[j.data.vendor]}　{j.reason}</p><pre>{j.data.text}</pre></div>
       <div className="o-actions">
         {activeRetry ? <>
@@ -296,7 +367,7 @@ function Records({data,busy,save}:PanelProps){
           <button disabled={busy} onClick={()=>save({op:"editorHandled",id:j.id,tag:j.tag,since:j.editorSince},
             "已停止告警","仅停止本次手机告警，排队任务仍会复查。已补发请选「已人工发送」。")}>已处理</button>
         </>:null}
-        {j.data.vendor && ["queued","review","reserved","submitted"].includes(j.state) ?
+        {!!j.data.vendor && ["queued","review","reserved","submitted"].includes(j.state) ?
           <button disabled={busy} onClick={()=>{
             const freeze=["reserved","submitted"].includes(j.state);
             save({op:"manualSent",id:j.id,room:j.data.room,rev:j.rev,tag:j.tag,state:j.state},
@@ -306,8 +377,9 @@ function Records({data,busy,save}:PanelProps){
         {(j.state==="queued"?["cancel"]:j.state==="review"?["verified","unsent"]:[]).map(op=>{
         const name=op==="cancel"?"取消发送":op==="verified"?"确认已发送":"确认未发送";
         return <button key={op} disabled={busy} onClick={()=>save({op,id:j.id},"通知状态已更新",name+"「"+j.data.ref+"」？请先核对群内实际消息。")}>{name}</button>})}</div>
-      </section></details>})} </article>
-  </>
+      </section></details></article>})}
+    <small>最近 100 条通知</small>
+  </div>
 }
 function Reconciliation({data}:{data:Data}){
   const a=data.assurance,h=data.device.health33;
@@ -520,35 +592,33 @@ function Cases({data,busy,save,go}:PanelProps&{go:(t:number,id?:number)=>void}){
   const [page,set]=useState<{rows:Fault[],offset:number}>(),[all,toggle]=useState(false),[err,warn]=useState("");
   const offset=page?.offset||0,items=page?.rows||data.center.cases;
   const rows=items.filter(x=>all||x.state==="待处理");
-  const [previewing,preview]=useState(false);
-  async function resend(x:Fault){
-    if(busy||previewing)return;
-    preview(true);warn("");
-    try{
-      const key={id:x.id,revision:x.revision};
-      type Card=Part&{receipt:{vendor:string;title:string;color:string;warehouse:string};items:[string,number,string][]};
-      const {parts:[job],token}=await request<{parts:Card[];token:string}>({op:"casePreview",...key});
-      const receipt=job.receipt,[,qty,unit]=job.items[0];
-      const question=[
-        job.supplier?"确认重新发送给厂家？":"确认重新发送到测试群？",
-        "目标群："+(job.supplier?.group||roomName(data,job.room)),
-        "厂家："+receipt.vendor,"商品："+receipt.title,"颜色："+receipt.color,
-        "数量："+qty+unit,"仓库："+receipt.warehouse,"","发送内容",job.text
-      ].join("\n");
-      if(await save({op:"caseRetry",...key,token},"已重新入队，请在通知记录查看发送结果",question))set(undefined);
-    }catch(e){warn((e as Error).message)}
-    finally{preview(false)}
+  const [selected,select]=useState<string[]>([]);
+  const pending=rows.filter(x=>x.state==="待处理");
+  const chosen=pending.filter(x=>selected.includes(x.id));
+  const {previewing,resend}=useResend({data,busy,save},warn,()=>set(undefined));
+  async function closeCases(){
+    const job_ids=chosen.flatMap(x=>x.jobId?[x.jobId]:[]);
+    const case_ids=chosen.filter(x=>!x.jobId).map(x=>x.id);
+    if(await save({op:"batchComplete",job_ids,case_ids},"已结单",`确认完成 ${chosen.length} 条异常？请先核对原群。此操作不会发送消息或计入送达。`)){
+      set(undefined);select([]);
+    }
   }
   async function load(offset:number){
+    select([]);
     if(!offset){set(undefined);return}
     try{warn("");const list=await request<{rows:Fault[]}>({op:"caseList",offset});set({...list,offset})}catch(e){warn((e as Error).message)}
   }
   return <article><div className="o-bar"><h3>异常处理 <small>待处理 {data.center.openCount}</small></h3>
     <button onClick={()=>{toggle(!all);set(undefined)}}>{all?"只看待处理":"查看全部异常"}</button></div>
     {err&&<p role="alert">{err}</p>}
-    {rows.map(x=><div className="o-row" key={x.id}><div><b>{x.reason}　{x.ref}</b>
-      <p>{[data.vendors[x.vendor],x.title,x.color,x.qty,x.warehouse].filter(Boolean).join("　")}</p>
+    {!!pending.length&&<div className="n-batch"><label className="o-check"><input type="checkbox" checked={chosen.length===pending.length} onChange={e=>select(e.target.checked?pending.map(x=>x.id):[])}/>全选当前异常</label>
+      <button className="primary" disabled={busy||!chosen.length} onClick={closeCases}>批量标为已完成（已选 {chosen.length} 条）</button></div>}
+    {rows.map(x=><div className="o-row" key={x.id}><div>
+      {x.state==="待处理"&&<label className="o-check"><input aria-label={"选择 "+x.id} type="checkbox" checked={selected.includes(x.id)} onChange={e=>select(e.target.checked?[...selected,x.id]:selected.filter(id=>id!==x.id))}/></label>}
+      <b>{x.reason}　{x.ref}</b>
+      {x.problem&&<p>{x.problem.reason} {x.problem.action}</p>}<p>{[data.vendors[x.vendor],x.title,x.color,x.qty,x.warehouse].filter(Boolean).join("　")}</p>
       <small>{short(x.created)}　{x.state}　{x.delivery?"内部提醒 · "+label(x.delivery):""}</small></div>
+      {x.history&&<button disabled={busy||previewing} onClick={()=>resend(x)}>重新发送</button>}
       {x.state==="待处理"&&<div className="o-actions">{x.jobState==="review"?<button onClick={()=>go(0)}>核对原通知</button>:<>
        {x.retry&&<button className="primary" disabled={busy||previewing} onClick={()=>resend(x)}>重新发送</button>}
        {x.vendor>0&&!!data.vendors[x.vendor]&&<button onClick={()=>go(1,x.vendor)}>查看绑定</button>}
@@ -623,7 +693,7 @@ function Learning({data,saved,busy,save}:PanelProps&{saved:Learning35}){
   const stats=saved.groups;
   return <article className="o-learn35">
     <div className="o-bar"><h3>白天观察 <small>{c.end} – {c.start} · 仅记录</small></h3>
-      <span className={"o-tag "+(saved.active?"on":"")}>{!saved.enabled?"已关闭":!saved.active?"时段外或已暂停":["0.35.0","0.35.1","0.35.2","0.35.3"].includes(data.device.health33?.v||"")&&data.now-(data.device.at||0)<22?"观察已开启":"等待 B 连接"}</span></div>
+      <span className={"o-tag "+(saved.active?"on":"")}>{!saved.enabled?"已关闭":!saved.active?"时段外或已暂停":data.device.polling?"观察已开启":"等待 B 连接"}</span></div>
     <p>只记录已确认客户群的新文字。管理员可查看 7 天，时间为 B 观察时间。候选问答按发言顺序关联，需人工核实。不会自动回复或写入知识库。</p>
     <div className="o-bar"><small>员工识别使用上方内部人员名单（{saved.staff.length} 人）· 本机右侧发言按人工识别</small>
       <button onClick={()=>change(!edit)}>{edit?"收起设置":"观察设置"}</button></div>
@@ -642,10 +712,10 @@ function Learning({data,saved,busy,save}:PanelProps&{saved:Learning35}){
   </article>
 }
 
-const REMINDER_SLOT_META: { key: ReminderSlotKey; name: string; desc: string }[] = [
-  { key: "evening", name: "傍晚提醒", desc: "默认 18:00 · 累计未完成总数与本轮完成数" },
-  { key: "night", name: "晚间提醒", desc: "默认 22:30 · 最早下单的前 15 条未完成明细" },
-  { key: "morning", name: "晨间提醒", desc: "默认 00:00 · 上一轮完成数与累计待制作清单" },
+const REMINDER_SLOT_META: { key: ReminderSlotKey; desc: string }[] = [
+  { key: "evening", desc: "累计未完成总数与本轮完成数" },
+  { key: "night", desc: "最早下单的前 15 条未完成明细" },
+  { key: "morning", desc: "上一轮完成数与累计待制作清单" },
 ];
 const REMINDER_SCOPES: { value: ReminderConfig["scope"]; label: string }[] = [
   { value: "all", label: "全部礼盒工单（默认）" },
@@ -672,6 +742,7 @@ const REMINDER_STATUS: Record<string, string> = {
 const REMINDER_TEST_ROOMS = ["北极星测试群", "北极星测试群2", "北极星测试群3"];
 
 function WorkReminder({ data, busy, save, refresh }: PanelProps & { refresh: () => Promise<void> }) {
+  const [editing,edit]=useState(false);
   const wr = data.workReminder;
   const saved = wr?.config;
   const [form, setForm] = useState<ReminderConfig | undefined>(saved);
@@ -702,13 +773,12 @@ function WorkReminder({ data, busy, save, refresh }: PanelProps & { refresh: () 
   const discoveredChoices = data.discovery.groups
     .filter((g) => g.room > 4 && g.mode !== "内部群" && g.mode !== "进货群")
     .map((g) => g.name);
-  const bindStatus = !saved.formal
-    ? { text: "测试群（灰度试发）", cls: "on" }
-    : saved.pending
-      ? { text: "等待 B 核实（已豁免值班与白天观察）", cls: "warn" }
-      : saved.proved
-        ? { text: "已核实 · 工作群（已豁免值班与白天观察）", cls: "on" }
-        : { text: "待核实", cls: "warn" };
+  const binding=wr.binding||(!saved.formal?"test":saved.proved&&!saved.pending?"verified":"pending");
+  const bindStatus={verified:"正式群 · 已核实",test:"测试群",pending:"等待工位核实",invalid:"群绑定需复核"}[binding];
+  function resetEdit(){
+    setForm(saved);setMode(saved?.formal?"formal":"test");setSkipText((saved?.skip||[]).join("，"));
+    edit(!editing);
+  }
 
   function updateSlot(key: ReminderSlotKey, patch: Partial<ReminderSlotCfg>) {
     setForm((prev) =>
@@ -720,9 +790,9 @@ function WorkReminder({ data, busy, save, refresh }: PanelProps & { refresh: () 
     if (!form) return;
     const skip = skipText.trim() ? skipText.trim().split(/[，,\s]+/).filter(Boolean) : [];
     const targetName = form.target_group.trim();
-    const switchingFormal = !REMINDER_TEST_ROOMS.includes(targetName) && targetName !== saved?.target_group;
+    const switchingFormal = targetName !== saved?.target_group;
     const question = switchingFormal
-      ? `确认将工作提醒目标群绑定为正式群「${targetName}」？保存后该群将自动归类为「工作群」（不触发下班值班和白天客户群采集），需等待 B 端搜索核实通过后才会发送。`
+      ? `确认将工作提醒由「${saved?.target_group}」改到「${targetName}」？正式群需经工位核实后才能发送。`
       : form.enabled && !saved?.enabled && !REMINDER_TEST_ROOMS.includes(targetName)
         ? `确认开启向正式群「${targetName}」的定时工单提醒？`
         : undefined;
@@ -740,7 +810,7 @@ function WorkReminder({ data, busy, save, refresh }: PanelProps & { refresh: () 
       "工作提醒配置已保存",
       question
     );
-    if (ok) await refresh();
+    if (ok) {edit(false);await refresh();}
   }
 
   async function onPreview() {
@@ -769,7 +839,7 @@ function WorkReminder({ data, busy, save, refresh }: PanelProps & { refresh: () 
 
   async function runTestSend(confirmFormal: boolean) {
     if (!saved) return;
-    const slotName = REMINDER_SLOT_META.find((x) => x.key === testSlot)?.name || testSlot;
+    const slotName = slotLabel(testSlot);
     const ok = await save(
       {
         op: "reminderTest",
@@ -784,10 +854,28 @@ function WorkReminder({ data, busy, save, refresh }: PanelProps & { refresh: () 
     if (ok) await refresh();
   }
 
-  const slotLabel = (k: string) => REMINDER_SLOT_META.find((x) => x.key === k)?.name || k;
+  function slotLabel(k:ReminderSlotKey, time=saved?.slots[k].time){
+    const hour=Number(time?.slice(0,2));
+    return (hour<5?"凌晨":hour<11?"晨间":hour<14?"午间":hour<18?"下午":"晚间")+"提醒";
+  }
 
   return (
     <div className="o-stack">
+      <article>
+        <div className="o-bar">
+          <div><small>{saved.formal?"当前已绑定 UV 制作群":"当前 UV 测试群"}</small>
+          <div className="o-actions"><h2>{saved.target_group}</h2>
+            <span className={"o-tag "+(binding==="verified"?"on":"warn")}>{bindStatus}</span>
+            <span className={"o-tag "+(saved.enabled?"on":"")}>{saved.enabled?"提醒已开启":"提醒已关闭"}</span></div></div>
+          <button className="primary" disabled={busy} onClick={resetEdit}>{editing?"取消修改":"修改群与时段"}</button>
+        </div>
+        <div className="n-grid">{[...REMINDER_SLOT_META].sort((a,b)=>saved.slots[a.key].time.localeCompare(saved.slots[b.key].time)).map(({key,desc})=>{
+          const slot=saved.slots[key];
+          return <div key={key}><div className="n-line"><b>{slotLabel(key)}</b><span className={"o-tag "+(slot.enabled&&saved.enabled?"on":"")}>{!slot.enabled?"关闭":saved.enabled?"开启":"总开关已关"}</span></div>
+            <strong>{slot.time}</strong><small>{desc}</small></div>
+        })}</div>
+        <p>北京时间　·　{saved.day_mode==="daily"?"每天":"工作日"}　·　{REMINDER_SCOPES.find(x=>x.value===saved.scope)?.label}{saved.skip.length?"　·　跳过 "+saved.skip.join("、"):""}</p>
+      </article>
       {!wr.env.ready && (
         <div className="o-alert" role="status">
           ERP 只读接口环境变量尚未就绪（接口地址：{wr.env.urlConfigured ? "已配置" : "未配置"}，鉴权 Token：{wr.env.tokenConfigured ? "已配置" : "未配置"}）。配置完成后可预览并试发。
@@ -798,11 +886,8 @@ function WorkReminder({ data, busy, save, refresh }: PanelProps & { refresh: () 
           当前 B 端尚未上报 <code>reminderCycle</code> 能力位，工作提醒任务将保持等待，不会下发给旧版 B 端。
         </div>
       )}
-      <article>
-        <div className="o-bar">
-          <h3>UV 制作群定时工单提醒 <small>默认关闭 · 低优先级不抢占进货通知</small></h3>
-          <span className={"o-tag " + bindStatus.cls}>{bindStatus.text}</span>
-        </div>
+      {editing&&<article>
+        <h3>修改群与时段</h3>
         <div className="o-pair">
           <div className="o-stack">
             <label className="o-check">
@@ -834,7 +919,7 @@ function WorkReminder({ data, busy, save, refresh }: PanelProps & { refresh: () 
                   onClick={() => {
                     setMode("formal");
                     if (REMINDER_TEST_ROOMS.includes(form.target_group)) {
-                      setForm({ ...form, target_group: discoveredChoices[0] || "" });
+                      setForm({ ...form, target_group: saved.formal?saved.target_group:"" });
                     }
                   }}
                 >
@@ -923,7 +1008,7 @@ function WorkReminder({ data, busy, save, refresh }: PanelProps & { refresh: () 
 
           <div className="o-stack">
             <h4>三段定时配置（北京时间 00:00~23:59）</h4>
-            {REMINDER_SLOT_META.map(({ key, name, desc }) => {
+            {REMINDER_SLOT_META.map(({ key, desc }) => {
               const sc = form.slots[key];
               return (
                 <div key={key} className="o-slot37">
@@ -934,7 +1019,7 @@ function WorkReminder({ data, busy, save, refresh }: PanelProps & { refresh: () 
                         checked={sc.enabled}
                         onChange={(e) => updateSlot(key, { enabled: e.target.checked })}
                       />
-                      <b>{name}</b>
+                      <b>{slotLabel(key,sc.time)}</b>
                     </label>
                     <input
                       aria-label={name + "时间"}
@@ -962,9 +1047,9 @@ function WorkReminder({ data, busy, save, refresh }: PanelProps & { refresh: () 
             </button>
           </div>
         </div>
-      </article>
+      </article>}
 
-      <article>
+      <details><summary>文案预览与手动试发</summary><article>
         <div className="o-bar">
           <h3>文案预览与手动试发 <small>预览与试发使用已保存配置和上海当前时间。手动试发使用独立前缀，不占用当日正式幂等键</small></h3>
           <div className="o-actions">
@@ -980,7 +1065,7 @@ function WorkReminder({ data, busy, save, refresh }: PanelProps & { refresh: () 
               }}
             >
               {REMINDER_SLOT_META.map((m) => (
-                <option key={m.key} value={m.key}>{m.name}</option>
+                <option key={m.key} value={m.key}>{slotLabel(m.key)}</option>
               ))}
             </select>
             <button disabled={busy || previewBusy} onClick={onPreview}>
@@ -1010,11 +1095,11 @@ function WorkReminder({ data, busy, save, refresh }: PanelProps & { refresh: () 
         ) : (
           <p>点击「预览文案」实时读取 ERP 只读汇总并校验消息格式（不入队、不发送）。</p>
         )}
-      </article>
+      </article></details>
 
       <article>
         <div className="o-bar">
-          <h3>最近 30 条执行记录 <small>幂等防重 · ERP 异常绝不发送空消息</small></h3>
+          <h3>最近执行记录 <small>最近 30 条</small></h3>
         </div>
         {!wr.runs.length && <div className="o-empty">暂无工作提醒执行记录</div>}
         {wr.runs.map((r) => {
@@ -1028,7 +1113,7 @@ function WorkReminder({ data, busy, save, refresh }: PanelProps & { refresh: () 
               <summary className="o-run37">
                 <small>{short(r.createdAt)}</small>
                 <span>{r.bizDate}</span>
-                <b>{slotLabel(r.slot)}</b>
+                <b>{slotLabel(r.slot,new Date(r.createdAt*1000).toLocaleTimeString("en-GB",{timeZone:"Asia/Shanghai"}))}</b>
                 <span className="o-tag">{r.isTest ? "试发" : "正式"}</span>
                 <span>{r.targetGroup}</span>
                 <span>{r.itemCount} 单</span>

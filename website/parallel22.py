@@ -152,6 +152,7 @@ def init(db):
     db.execute("""CREATE TABLE IF NOT EXISTS resend(
         job TEXT PRIMARY KEY, item INTEGER, previous TEXT, code TEXT, receipt_at INTEGER,
         policy TEXT, actor INTEGER, created INTEGER)""")
+    db.execute("CREATE INDEX IF NOT EXISTS resend_previous ON resend(previous)")
     # Keep the existing UNIQUE job invariant. Secondary lines point at the same job here.
     db.execute("CREATE TABLE IF NOT EXISTS joined29(item INTEGER PRIMARY KEY, job TEXT NOT NULL)")
     db.execute("CREATE INDEX IF NOT EXISTS run_time ON parallel_run(created)")

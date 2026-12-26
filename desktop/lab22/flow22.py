@@ -30,12 +30,17 @@ def wire(learning=False):
                 or len(line) > (7300 if b["op"] in ("scan25","channel38") else 1200 if b["op"]=="poll" else 600)
             ):
                 raise ValueError()
+            headers = {"X-Global-Staff":"1","Authorization":"Bearer "+key,"Content-Type":"application/json"}
+            # A header keeps the strict legacy request schema and protocol version intact.
+            build = b.pop("client_version", "")
+            if b["op"] == "poll" and re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,5}){2}", build):
+                headers["X-Polaris-Client"] = build
             b.update(station=STATION, worker=VERSION)
             conn.request(
                 "POST",
                 "/api/polaris-agent/purchase",
                 json.dumps(b,ensure_ascii=not (learning or b["op"]=="channel38")).encode(),
-                {"X-Global-Staff":"1","Authorization": "Bearer " + key, "Content-Type": "application/json"},
+                headers,
             )
             res = conn.getresponse()
             if res.status == 200:
@@ -139,6 +144,7 @@ class Outbox:
         try:
             h=json.loads((self.folder/"health.json").read_text("utf-8-sig"))
         except (OSError,ValueError):h={}
+        self.client_version = str(h.get("v", "")) if isinstance(h, dict) and h.get("armed") else ""
         def number(key):
             x=h.get(key,0) if isinstance(h,dict) else 0
             return x if type(x) is int and 0<=x<10**9 else 0
@@ -173,6 +179,8 @@ class Outbox:
                             data["ops31"]=True
                             if getattr(self,"ops33",False):
                                 data.update(ops33=True,health33=self.telemetry())
+                                if self.client_version:
+                                    data["client_version"] = self.client_version
                 try:
                     path=self.folder/"progress.json"
                     if time.time()-path.stat().st_mtime<40:

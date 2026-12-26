@@ -3,6 +3,7 @@ import { Monitor, History, Link2, Pause, Play, RefreshCw, ShieldCheck } from "lu
 import "./polaris.css";
 import "./knowledge.css";
 
+type NotifyDevice=import("./PurchasePage").Data["device"] & {station?:string};
 type Rule = {station:string;revision:number;minutes:number;paused:number};
 type Device = Rule & {local_pause:number;seen:number;applied:number;applied_at:number;desktop:string;version:string;waiting:number;previews:number;revoked:number;error:string};
 type Change = Rule & {stamp:number;actor:number};
@@ -64,7 +65,7 @@ function Versions({station,info,disabled,save}:{station:string;info:Catalog|null
   </section>;
 }
 
-function DevicePanel({device:d,history,now,save,active,info}:{device:Device;history:Change[];now:number;save:(path:string,body:object)=>Promise<void>;active:boolean;info:Catalog|null}){
+function DevicePanel({device:d,history,now,save,active,info,notify}:{notify?:NotifyDevice;device:Device;history:Change[];now:number;save:(path:string,body:object)=>Promise<void>;active:boolean;info:Catalog|null}){
   const [draft,setDraft]=useState<{value:string;base:number}|null>(null);
   const minutes=draft?.value??String(d.minutes);
   const base=draft?.base??d.revision;
@@ -73,6 +74,7 @@ function DevicePanel({device:d,history,now,save,active,info}:{device:Device;hist
   const online=d.seen>0 && now-d.seen<=45;
   const valid=Number.isInteger(+minutes)&&+minutes>=1&&+minutes<=120;
   const paused=!!d.paused;
+  const version=notify?.client_version||d.version;
   function change(m:number,p:boolean){
     if(!window.confirm("站点 "+d.station+" · 新问题等待 "+m+" 分钟，网站"+(p?"暂停":"允许模拟演练")+"。确认发布？"))return;
     void save("rules",{station:d.station,minutes:m,paused:p,base_revision:d.revision});
@@ -82,7 +84,7 @@ function DevicePanel({device:d,history,now,save,active,info}:{device:Device;hist
     <div className="pl-line"><span className={online?"pl-green":"pl-warn"}>{online?"在线":"离线"}</span>
     <button disabled={active} className={paused?"":"pl-danger"} onClick={()=>change(d.minutes,!paused)}>{paused?<Play size={15}/>:<Pause size={15}/>}{paused?"解除网站暂停":"网站暂停"}</button></div></div>
     <div className="pl-grid">
-      <div><small>应用版本</small><strong>{d.version?"v"+d.version:"等待首次连接"}</strong></div>
+      <div><small>应用版本</small><strong>{version?"v"+version:"等待首次连接"}</strong></div>
       <div><small>员工桌面</small><strong>{!online?"状态未知":d.desktop==="online"?"应用已打开":d.desktop==="locked"?"已锁屏":"未打开"}</strong></div>
       <div><small>网站规则</small><strong>第 {d.revision} 版 · {paused?"暂停":"允许"}</strong></div>
       <div><small>设备回执</small><strong>{d.error?"应用失败":d.applied===d.revision?"已生效":"待同步"} · 第 {d.applied} 版</strong></div>
@@ -90,7 +92,9 @@ function DevicePanel({device:d,history,now,save,active,info}:{device:Device;hist
     {!!d.local_pause&&<p className="pl-alert">本机已暂停，只能在 B 电脑解除。网站恢复不会解除本机暂停。</p>}
     {!!d.error&&<p className="pl-alert">{d.error==="invalid"?"规则校验失败，已保留上个可用版本。":"请检查 B 电脑的凭据或本机存储。"}</p>}
     <p>最近心跳 {when(d.seen)}　·　规则回执 {when(d.applied_at)}</p>
-    <p>模拟会话等待 {d.waiting} 条　·　待确认预览 {d.previews} 条　·　企业微信和千牛均未连接</p>
+    <p>模拟会话等待 {d.waiting} 条　·　待确认预览 {d.previews} 条</p>
+    {notify&&<><p>最新发布版本 {notify.latest_release_version?"v"+notify.latest_release_version:"暂无发布信息"}</p>
+      <details><summary>通知规则与群路由</summary>{notify.active_rules?.map((r,i)=><p key={i}>{r.name} · {r.value} · {r.state}</p>)}</details></>}
     <div className="pl-divider"/>
     <Versions station={d.station} info={info} disabled={active||!online} save={save}/>
     <div className="pl-divider"/>
@@ -121,6 +125,7 @@ export function PolarisPage(){
    window.history.replaceState(window.history.state,"",location.pathname+location.search+(notice?"#purchase":value?"#knowledge":""));
  }
  const [data,setData]=useState<Summary|null>(null);
+ const [notify,setNotify]=useState<NotifyDevice>();
  const [info,setInfo]=useState<Catalog|null>(null);
  const [error,setError]=useState("");
  const [busy,setBusy]=useState(false);
@@ -135,11 +140,15 @@ export function PolarisPage(){
       if(!live)return;
       try{const versions=await api<Catalog>("releases");if(live)setInfo(versions)}
       catch{if(live)setInfo(null)}
+      if(live&&!purchase&&!kb){
+        try{const result=await api<{device:NotifyDevice}>("purchase?view=device");if(live)setNotify(result.device)}
+        catch{if(live)setNotify(undefined)}
+      }
       if(live) timer=window.setTimeout(read,5000);
     }
     void read();
     return ()=>{live=false;window.clearTimeout(timer)};
- },[refresh]);
+ },[refresh,purchase,kb]);
  useEffect(()=>{if(!code)return;const t=window.setTimeout(()=>setCode(""),300000);return ()=>window.clearTimeout(t)},[code]);
  async function save(path:string,body:object){
    setBusy(true);
@@ -161,10 +170,10 @@ export function PolarisPage(){
  {bought&&<div hidden={!purchase}><Suspense fallback={<p>正在加载通知中心…</p>}><PurchasePage visible={purchase}/></Suspense></div>}
  {seen&&<div hidden={!kb}><Suspense fallback={<p>正在加载知识库…</p>}><KnowledgePage visible={kb}/></Suspense></div>}
  <div hidden={kb||purchase}><main className="pl-main">
-   <div className="pl-line"><h2><ShieldCheck size={19}/>模拟演练</h2><div className="pl-line">
+   <div className="pl-line"><h2><ShieldCheck size={19}/>设备与规则</h2><div className="pl-line">
    <button onClick={()=>setRefresh(n=>n+1)}><RefreshCw size={15}/>刷新</button>
    <button className="pl-primary" disabled={busy||!!error} onClick={()=>void save("codes",{})}><Link2 size={16}/>配对设备</button></div></div>
    {code&&<div className="pl-card"><b>5 分钟内在 B 电脑输入一次性配对码</b><div className="pl-line"><code>{code}</code><button onClick={()=>setCode("")}>隐藏</button></div></div>}
-   {error?<div className="pl-card pl-alert" role="alert">{error}</div>:!data?<p>正在读取设备…</p>:devices?.length?devices.map(d=><DevicePanel key={d.station+"-"+(stamp[d.station]||0)} device={d} info={info} active={busy} save={save} now={data.now} history={data.history.filter(h=>h.station===d.station)}/>):<div className="pl-card">尚未连接设备，请先生成配对码。</div>}
+   {error?<div className="pl-card pl-alert" role="alert">{error}</div>:!data?<p>正在读取设备…</p>:devices?.length?devices.map(d=><DevicePanel notify={notify?.station===d.station?notify:undefined} key={d.station+"-"+(stamp[d.station]||0)} device={d} info={info} active={busy} save={save} now={data.now} history={data.history.filter(h=>h.station===d.station)}/>):<div className="pl-card">尚未连接设备，请先生成配对码。</div>}
  </main></div></>;
 }

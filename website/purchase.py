@@ -17,7 +17,8 @@ import feishu_alert as alerts
 
 if not Path(__file__).with_name("contract22.py").is_file():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "desktop/lab22"))
-from contract22 import ROOMS, VERSION, SAMPLES, ACTIONS, check, render, line, matches_stored, watchdog_summary
+from contract22 import CENTER, ROOMS, VERSION, SAMPLES, ACTIONS, check, render, line, matches_stored, watchdog_summary
+
 
 
 import parallel22 as parallel
@@ -384,6 +385,97 @@ def statistics(db):
         FROM jobs WHERE created>=? AND created<?""",(start,start+86400)).fetchone())
 
 
+ERRORS = {
+    "send_failed": ("发送连续失败", "客户端多次未能完成发送。", "检查企微窗口和群记录，再决定是否补发。"),
+    "unconfirmed": ("未收到发送回执", "客户端无法确定是否送达。", "先核对原群记录，避免重复发送。"),
+    "draft_ocr_mismatch": ("草稿回读校验未通过", "识别出的草稿与原文不一致。", "检查输入框和原群消息，确认未发后再补发。"),
+    "editor_busy": ("企微输入框被占用", "输入框里仍有内容，无法安全粘贴。", "保存草稿并清空输入框，再核对群内记录。"),
+    "route_rev": ("群配置版本过期", "任务记录的群配置与当前绑定不一致。", "核对厂家和目标群，重新预览后再发送。"),
+    "timeout": ("等待发送超时", "在规定时间内没有收到完整回执。", "请先检查原群是否已收到，避免重复发送。"),
+    "window_not_found": ("未找到企微窗口", "工位无法定位企业微信主窗口。", "登录企微并保持一个主窗口打开。"),
+    "wecom_offline": ("企业微信离线", "工位暂时无法连接企微。", "检查网络和登录状态，恢复后核对原群。"),
+    "human_interrupted": ("发送被人工操作打断", "发送期间检测到键盘或鼠标操作。", "暂停操作，检查原群回执和剩余草稿。"),
+    "clipboard_failed": ("剪贴板写入失败", "消息未能可靠复制到输入框。", "关闭占用剪贴板的程序并检查草稿。"),
+    "wecom_restore_failed": ("企微窗口恢复失败", "窗口无法恢复到可操作状态。", "解锁桌面并打开企微主窗口。"),
+    "composer_not_visible": ("找不到输入框", "聊天输入区域不可见。", "恢复正常窗口布局并回到聊天底部。"),
+    "editor_clear_failed": ("输入框清理失败", "无法确认旧草稿已清空。", "保存需要的内容，再手动清空输入框。"),
+    "ambiguous": ("发送结果待核对", "未能确认群内是否已有这条消息。", "按时间和正文核对原群，切勿直接重复发送。"),
+    "suspected": ("可能已发送", "群内发现相似消息。", "核对内容、时间及发送人后再处理。"),
+    "history_gap": ("聊天记录不足", "可见记录不足以确认发送结果。", "查看更早的群消息并核对回执。"),
+    "missing": ("群聊未找到", "企微搜索不到目标群。", "确认群全名和工位账号是否仍在群内。"),
+    "multiple": ("存在同名群", "多个搜索结果与目标群同名。", "区分群名并重新核实绑定。"),
+    "unresolved": ("无法确认目标群", "搜索结果不足以唯一定位群聊。", "核实群名和成员后再重发。"),
+    "expired": ("通知已过期", "任务已超过有效发送时间。", "核对业务是否仍需通知，再决定是否重新发送。"),
+    "unsent": ("已确认未发送", "原消息未送达。", "仍需通知时请核对目标和内容后重新发送。"),
+    "binding": ("厂家群待核实", "厂家或目标群尚未通过匹配校验。", "在进货管理中核对厂家和群绑定。"),
+    "商品资料异常": ("商品资料异常", "进货明细未通过校验。", "请核对商品、数量、单位和厂家。"),
+    "设备离线": ("工位心跳中断", "已超过设备连接等待时间。", "检查电源、网络和通知程序。"),
+    "设备恢复": ("设备已恢复", "工位曾中断连接。", "检查中断期间的待发记录。"),
+}
+ALIASES = {
+    "群配置变化":"route_rev", "厂家群待核实":"binding",
+    "群聊未找到":"missing", "存在同名群":"multiple", "搜索结果不确定":"unresolved",
+    "超过有效期":"expired", "通知已过期":"expired", "发送前剩余时间不足，未点击发送":"expired",
+    "未找到厂家":"binding", "厂家归属冲突":"binding", "厂家未绑定群":"binding",
+    "确认未发送":"unsent", "发送待核对":"ambiguous", "输入未确认":"ambiguous",
+    "提交后未回读":"ambiguous", "草稿或气泡待核对":"ambiguous",
+}
+
+
+def explain(raw, state=""):
+    code = ALIASES.get(raw, raw)
+    title, reason, action = ERRORS.get(code, ERRORS.get(state, (
+        "需要人工核对", raw if re.search("[一-龥]", raw) else "系统未能确认任务结果。",
+        "请核对原单、群绑定及群内消息，再决定是否补发。")))
+    return dict(code=code or state, title=title, reason=reason, action=action)
+
+
+FAILURES = ("review", "expired", "lookup_failed", "unsent")
+
+
+def job_view(x):
+    part = json.loads(x["data"])
+    job = dict(x, data=part, tag=digest(part))
+    if x["state"] in FAILURES:
+        job["problem"] = explain(x["editorKind"] or x["reason"], x["state"])
+    if part.get("qianniu"):
+        job["target"] = CENTER
+    return job
+
+
+def complete(db, ids, actor, case_ids=None):
+    case_ids = [] if case_ids is None else case_ids
+    check(isinstance(ids,list) and isinstance(case_ids,list) and 0 < len(ids)+len(case_ids) <= 100
+          and all(isinstance(k,str) and 0 < len(k) <= 100 for k in ids+case_ids), "请选择 1 至 100 条异常")
+    count = 0
+    for key in dict.fromkeys(ids):
+        row = db.execute("SELECT * FROM jobs WHERE id=?", (key,)).fetchone()
+        if db.execute("SELECT 1 FROM resend WHERE previous=?", (key,)).fetchone():
+            continue
+        if not row or row["state"] not in FAILURES or (row["grant_at"] and clock()-row["grant_at"] <= 90):
+            continue
+        cases = db.execute("SELECT * FROM fault232 WHERE job=? AND state='待处理'", (key,)).fetchall()
+        if any(db.execute("SELECT 1 FROM jobs WHERE id=? AND state IN ('reserved','submitted')",
+                          (case["alert"],)).fetchone() for case in cases):
+            continue
+        for case in cases:
+            center.close_case(db, case, "已处理", actor)
+        # Closing a task does not prove delivery and must not emit a sent event.
+        log(db, key, "complete-" + row["state"] + "-" + row["reason"], actor)
+        transition(db, row, "cancelled", "已人工结单")
+        db.execute("UPDATE editor36 SET closed=? WHERE job=? AND closed=0", (clock(), key))
+        count += 1
+    # An unbound receipt can have a fault before a queue job exists.
+    for code in dict.fromkeys(case_ids):
+        case = db.execute("""SELECT f.* FROM fault232 f LEFT JOIN jobs a ON a.id=f.alert
+            WHERE f.code=? AND f.state='待处理' AND f.job IS NULL
+            AND COALESCE(a.state,'') NOT IN ('reserved','submitted')""", (code,)).fetchone()
+        if case:
+            center.close_case(db, case, "已处理", actor)
+            count += 1
+    return dict(ok=True, completed=count, skipped=len(ids)+len(case_ids)-count)
+
+
 def snapshot(db):
     return dict(
         today=statistics(db),
@@ -401,8 +493,8 @@ def snapshot(db):
         device=cfg(db, "device", {}),
         now=clock(),
         jobs=[
-            dict(dict(x), data=json.loads(x["data"]), tag=digest(json.loads(x["data"])))
-            for x in db.execute("""SELECT j.*,e.since editorSince,e.due editorDue,e.closed editorClosed,
+            job_view(x)
+            for x in db.execute("""SELECT j.*,EXISTS(SELECT 1 FROM resend WHERE previous=j.id) resubmitted,e.since editorSince,e.due editorDue,e.closed editorClosed,
                 e.attempt editorAttempt,e.kind editorKind
                 FROM jobs j LEFT JOIN editor36 e ON e.job=j.id ORDER BY j.rowid DESC LIMIT 100""")
         ],
@@ -451,6 +543,8 @@ def manual_sent(db, b, user):
 
 
 def manage(db, b, user):
+    if b["op"] == "batchComplete":
+        return complete(db, b["job_ids"], user, b.get("case_ids"))
     if b["op"] == "editorHandled":
         row = db.execute("SELECT * FROM jobs WHERE id=?", (b["id"],)).fetchone()
         check(row and digest(json.loads(row["data"])) == b["tag"])
@@ -599,7 +693,7 @@ def device(db, b, lookup):
             check(b["desk"] in duty.HEALTH and type(b.get("current")) is int and 0<=b["current"]<=204)
             put(db,"desk24",dict(status=b["desk"],room=b["current"],at=current))
         center.recovered(db)
-        put(db, "device", dict(version=b["worker"], at=current, station=b["station"],editor36=b.get("editor36") is True,ops33=b.get("ops33") is True,health33=assurance.telemetries(b),ops31=b.get("ops31") is True,supplier30=b.get("supplier30") is True,cards29=b.get("cards29") is True,reminderCycle=b.get("reminderCycle") is True,qianniu=b.get("qianniu") is True,channel38=b.get("channel38") is True))
+        put(db, "device", dict(version=b["worker"], client_version=b.get("client_version",""), at=current, station=b["station"],editor36=b.get("editor36") is True,ops33=b.get("ops33") is True,health33=assurance.telemetries(b),ops31=b.get("ops31") is True,supplier30=b.get("supplier30") is True,cards29=b.get("cards29") is True,reminderCycle=b.get("reminderCycle") is True,qianniu=b.get("qianniu") is True,channel38=b.get("channel38") is True))
         channel38.deliver_pending(db, current)
     else:
         row = db.execute("SELECT * FROM jobs WHERE id=?", (b["id"],)).fetchone()
@@ -758,6 +852,107 @@ def device(db, b, lookup):
     return dict(ok=True)
 
 
+def latest_release(catalog):
+    # Same stable manifest published by desktop/app/https_release.py.
+    path = os.getenv("POLARIS_STABLE_MANIFEST", "/srv/downloads/polaris-agent/stable/latest.json")
+    try:
+        manifest = json.loads(Path(path).read_text("utf-8-sig"))
+        if manifest["channel"] == "stable" and re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,5}){2}", manifest["version"]):
+            return manifest["version"]
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return max((x["version"] for x in catalog.values()), default="",
+               key=lambda v: tuple(map(int, v.split("."))))
+
+
+def watch_problem(event):
+    code = event["code"]
+    if event["state"] == "failed" or code in ("wecom_restore_failed","composer_not_visible","editor_clear_failed"):
+        return explain(code)
+    titles = {
+        "locked":"工位已锁屏", "background":"企微在后台", "missing":"未找到企微窗口",
+        "minimized":"企微已最小化", "restoring":"企微窗口恢复中", "multiple":"存在多个企微窗口",
+        "scale":"屏幕缩放不匹配", "busy":"输入框被占用", "title":"群名识别未通过",
+        "layout":"窗口布局异常", "scroll":"聊天未回到底部", "blocked":"工位已暂停操作",
+        "waiting":"等待工位复核", "standby":"工位持续待机",
+    }
+    return dict(code=code, title=titles.get(code,event["summary"]),
+                reason=f'工位已连续 {event["duration_sec"]} 秒未能继续处理。',
+                action="请检查工位登录、窗口及群聊状态。")
+
+
+def device_status(db, heartbeat, latest, vendors):
+    device = cfg(db, "device", {})
+    now = clock()
+    current = device.get("station") == heartbeat.get("station") and bool(heartbeat)
+    if not current:
+        device = {}
+    seen = heartbeat.get("seen", 0)
+    online = bool(seen and now-seen <= 45)
+    live = online and now-device.get("at", 0) <= 22
+    enabled = live and not (center.session(db) or heartbeat.get("paused") or heartbeat.get("local_pause")
+                            or cfg(db, "paused") or heartbeat.get("desktop") != "online"
+                            or heartbeat.get("applied") != heartbeat.get("revision"))
+    rules = []
+    def add(section, name, value, state):
+        rules.append(dict(section=section, name=name, value=value, state=state))
+
+    def capability(key):
+        return "等待连接" if not live else "未上报" if not device.get(key) else "已开启" if enabled else "暂停"
+
+    wr = reminder.settings(db)
+    try:
+        reminder.resolve_destination(db, wr)
+        status = capability("reminderCycle") if wr["enabled"] else "已关闭"
+    except ValueError:
+        status = "待核实"
+    add("群路由", "UV 工单提醒", wr["target_group"], status)
+    switches = center.config(db)
+    labels = [label for k, label in (("sent","送达"),("posted","入库"),("issue","异常")) if switches[k]]
+    try:
+        center.target(db)
+        internal = "已开启" if enabled else "暂停"
+    except ValueError:
+        internal = "待核实"
+    add("群路由", "内部通知", center.group(db) + (" · " + "、".join(labels) if labels else ""),
+        internal if labels else "已关闭")
+    add("群路由", "千牛转接提醒", CENTER, capability("qianniu"))
+    for key, profile in parallel.profiles(db).items():
+        status = "已关闭"
+        if profile.get("pending"):
+            status = "待核实"
+        elif profile["mode"] == "observe":
+            status = "仅观察"
+        elif profile["mode"] != "off":
+            try:
+                parallel.destination(db, int(key))
+                if profile.get("formal"):
+                    status = capability("supplier30")
+                else:
+                    status = "已开启" if enabled else "暂停"
+            except ValueError:
+                status = "待核实"
+        add("群路由", vendors.get(int(key), "厂家 #" + key), profile["group"], status)
+    desk = cfg(db, "desk24", {}).get("status", "unknown") if live else "unknown"
+    add("发送与防护", "企业微信", "桌面通知队列", "等待连接" if not live else
+        "暂停" if not enabled else "已开启" if desk == "ready" else "待检查")
+    add("发送与防护", "输入框保护", "重试间隔 " + " / ".join(map(str, RETRY_BACKOFF)) + " 秒", capability("editor36"))
+    add("发送与防护", "进货对账", "自动核对入库明细", capability("ops33"))
+    channel = channel38.snapshot(db)
+    if channel["config"]["enabled"]:
+        add("发送与防护", "企微群问答", f'已核实 {len(channel["activeRooms"])} 个群',
+            capability("channel38") if channel["activeRooms"] else "待核实")
+    shift = duty.state(db)
+    c = shift["config"]
+    add("发送与防护", "下班值班", f'{c["start"]} 至次日 {c["end"]} · 等待 {shift["wait"]} 秒',
+        "已关闭" if not c["enabled"] else "时段外" if not shift["active"] else "已开启" if enabled else "暂停")
+    return dict(station=heartbeat.get("station"), client_version=device.get("client_version") or heartbeat.get("version",""),
+                online_status="online" if online else "offline", last_seen_at=seen,
+                latest_release_version=latest, active_rules=rules, polling=live, desk=desk,
+                incidents=[dict(at=e["at"],room=e["room"],problem=watch_problem(e))
+                           for e in cfg(db,"watchdog",[])[:10]] if current else [])
+
+
 def register(app, file, transaction, require):
     path = (
         str(file) + ".orders"
@@ -779,8 +974,20 @@ def register(app, file, transaction, require):
         try:
             if request.method == "GET":
                 vs = suppliers(transaction)
+                try:
+                    station = preview.settings()["station"]
+                except (OSError, ValueError, KeyError, TypeError):
+                    station = None
+                with transaction(file) as q:
+                    row = q("""SELECT station,version,seen,paused,local_pause,desktop,revision,applied
+                               FROM polaris_device WHERE station=? AND revoked=0""", station).fetchone()
+                latest = latest_release(app.config["RELEASES"]())
                 with store(path) as db:
-                    return jsonify(**snapshot(db), vendors=vs)
+                    if request.args.get("view") == "device":
+                        return jsonify(device=device_status(db, dict(row or {}), latest, vs))
+                    result = snapshot(db)
+                    result["device"].update(device_status(db, dict(row or {}), latest, vs))
+                    return jsonify(**result, vendors=vs)
             b = g.body
             op = b["op"]
             if op in ("learning35","staff35","learnPage35","deliveries34"):
@@ -886,6 +1093,10 @@ def register(app, file, transaction, require):
             with store(path) as db:
                 if b["op"]=="qianniu":return jsonify(qianniu_event(db,b))
                 if b["op"]=="observe35":return jsonify(insights.receive(db,b))
+                if b["op"] == "poll":
+                    build = request.headers.get("X-Polaris-Client", "")
+                    if re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,5}){2}", build):
+                        b["client_version"] = build
                 result=device(db,b,lookup)
                 if b["op"]=="poll":
                     result.update(qianniu=True,editor36=True,reminderCycle=True,channel38=True,duty=duty.state(db,True,request.headers.get("X-Global-Staff")=="1"),cards29=True,supplier30=True,ops31=True,ops33=True,ops351=True,ops352=True,ops353=True)

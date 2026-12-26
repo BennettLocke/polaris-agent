@@ -280,7 +280,7 @@ def recover_route_cases(db):
 
 def cases(db,offset=0):
     items=[]
-    for r in db.execute("""SELECT f.*,j.state js,j.grant_at,j.data body,a.state delivery,r.reason held
+    for r in db.execute("""SELECT f.*,j.state js,j.grant_at,j.data body,j.reason job_reason,a.state delivery,r.reason held
         FROM fault232 f LEFT JOIN jobs j ON j.id=f.job LEFT JOIN jobs a ON a.id=f.alert
         LEFT JOIN parallel_run r ON r.item=json_extract(f.detail,'$.id') AND f.code='item-'||r.item
         ORDER BY (f.state='待处理') DESC,f.updated DESC,f.rowid DESC LIMIT 100 OFFSET ?""",(offset,)):
@@ -288,8 +288,11 @@ def cases(db,offset=0):
         retry=bool(d.get("id") and not d.get("demo") and r["state"]=="待处理"
             and r["code"].startswith(("item-","task-")) and (not r["job"] or
             (not r["grant_at"] and r["js"] in ("unsent","lookup_failed","expired","cancelled"))))
-        items.append(dict(id=r["code"],revision=r["revision"],created=r["created"],updated=r["updated"],
-            reason=r["held"] if r["reason"]=="商品资料异常" and r["held"]=="厂家群待核实" else r["reason"],
+        history=bool(r["state"]=="已处理" and r["job_reason"]=="已人工结单"
+                     and d.get("id") and not r["grant_at"] and not d.get("demo"))
+        reason=r["held"] if r["reason"]=="商品资料异常" and r["held"]=="厂家群待核实" else r["reason"]
+        items.append(dict(id=r["code"],jobId=r["job"],history=history,problem=p.explain(reason),
+            revision=r["revision"],created=r["created"],updated=r["updated"],reason=reason,
             state=r["state"],ref=d.get("ref") or d.get("doc",""),
             title=d.get("title",""),color=d.get("color",""),qty=str(d.get("qty",""))+d.get("unit",""),
             warehouse=d.get("warehouse",""),vendor=d.get("vendor",0),delivery=r["delivery"] or "",
@@ -509,8 +512,12 @@ def handle(path,tr,b,actor):
             check(type(offset) is int and 0<=offset<=1000000)
             return dict(rows=cases(db,offset))
         r=db.execute("SELECT * FROM fault232 WHERE code=?",(b["id"],)).fetchone()
-        check(r and r["state"]=="待处理" and r["revision"]==b["revision"],"记录已更新")
+        history = op in ("casePreview","caseRetry") and b.get("history") is True
+        check(r and r["state"]==("已处理" if history else "待处理")
+              and r["revision"]==b["revision"],"记录已更新")
         old=db.execute("SELECT * FROM jobs WHERE id=?",(r["job"],)).fetchone()
+        if history:
+            check(old and old["reason"]=="已人工结单" and old["state"]=="cancelled","仅可重新提交已结单的未发通知")
         if op=="caseAction":
             check(b["state"] in ("已忽略","已处理"))
             check(not old or old["state"]!="review","先在通知记录核实发送结果")

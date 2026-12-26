@@ -235,7 +235,7 @@ def check(browser, width, admin):
         p.reload()
         p.locator(".pk-list button").first.wait_for()
         assert p.locator(".pk-list button").count() == 9
-        p.get_by_text("设备与规则", exact=True).click()
+        p.locator(".pk-navigation").get_by_text("设备与规则", exact=True).click()
         p.locator(".pl-card").first.wait_for()
         p.get_by_text("通知中心", exact=True).click()
         def press(name):
@@ -245,10 +245,10 @@ def check(browser, width, admin):
         def saved(text):
             p.locator(".ops31 [role=status]",has_text=text).wait_for(timeout=6000)
         p.get_by_text("今日通知",exact=True).wait_for(timeout=5500)
-        assert p.locator(".ops31 nav button").count()==5
+        assert p.locator(".ops31 nav button").count()==3
         for name in ["群管理","进货对照","手动测试","测试日报","群权限","新建通知"]:
             assert not p.locator(".ops31").get_by_text(name, exact=True).count()
-        p.get_by_label("发送状态").select_option("待核对")
+        p.get_by_label("更多管理").select_option("5")
         press("昨天")
         p.get_by_text("暂无昨日对账").wait_for(timeout=5000)
         press("今天")
@@ -257,7 +257,7 @@ def check(browser, width, admin):
         p.get_by_text("厂家发送记录",exact=True).wait_for(timeout=3000)
         fits("records")
         press("收起统计")
-        press("进货管理")
+        p.get_by_label("更多管理").select_option("1")
         press("通用模板")
         sample="商品：刻度半斤\n颜色：红色\n进货：3件\n备注：送至百鑫"
         preview=p.locator("pre").filter(has_text="商品：刻度半斤")
@@ -279,13 +279,13 @@ def check(browser, width, admin):
         press("保存设置")
         saved("厂家设置已保存")
         fits("suppliers")
-        press("内部通知")
+        p.get_by_label("更多管理").select_option("2")
         p.get_by_label("通知模板").select_option("商品优先")
         p.get_by_label("每天 09:00",exact=False).uncheck()
         press("保存内部通知")
         saved("已保存内部通知")
         fits("center")
-        press("群聊与值班")
+        p.get_by_label("更多管理").select_option("3")
         p.get_by_label("开启每日下班值班").check(timeout=4000)
         press("保存值班设置")
         saved("值班设置已保存")
@@ -310,7 +310,7 @@ def check(browser, width, admin):
         with console.purchase.store(str(here/"qa.sqlite")+".orders") as db:
             assert console.purchase.insights.staff(db)==["小吴"]
             assert all(g["staff"]==["小吴"] for g in console.purchase.discovery.state(db)["groups"])
-        p.locator(".ops31 nav button").last.click()
+        p.get_by_label("更多管理").select_option("4")
         fits("cases")
         print(width, "PASS admin, knowledge, records, binding, template, center, duty, staff and cases")
     assert not errs, errs
