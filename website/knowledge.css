@@ -1,12 +1,18 @@
 .pk-navigation,
 .pkb {
-  --ink: #18181b;
-  --muted: #71717a;
-  --line: #e4e4e7;
-  --pk-accent: #18181b;
-  --light: #f4f4f5;
+  --ink: var(--sj-foreground, #18181b);
+  --heading: var(--sj-heading, #09090b);
+  --muted: var(--sj-muted, #71717a);
+  --line: var(--sj-border, #e4e4e7);
+  --input-line: var(--sj-input-border, #d4d4d8);
+  --ring: var(--sj-ring, #a1a1aa);
+  --pk-accent: var(--sj-button-primary, #18181b);
+  --pk-accent-hover: var(--sj-button-primary-hover, #27272a);
+  --light: var(--sj-soft, #f4f4f5);
+  --surface: var(--sj-surface, #ffffff);
+  --subtle: var(--sj-surface-subtle, #fafafa);
   color: var(--ink);
-  line-height: 1.55;
+  line-height: 1.5;
   font-size: 14px;
   min-width: 0;
 }
@@ -20,16 +26,16 @@
 .pkb h3 {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
 }
 .pk-navigation {
   margin: 0;
-  padding: 0 26px;
-  gap: clamp(8px, 3vw, 36px);
+  padding: 0;
+  gap: 4px;
   flex-wrap: nowrap;
-  border-bottom: 1px solid var(--line);
-  background: #fff;
+  border: 0;
+  background: transparent;
 }
 .pkb button,
 .pk-navigation button {
@@ -38,44 +44,54 @@
   justify-content: center;
   gap: 6px;
   cursor: pointer;
+  min-height: var(--sj-button-height-md, 32px);
   font-size: 13px;
-  line-height: 1.5;
-  font-weight: 550;
+  line-height: 20px;
+  font-weight: 500;
   border: 1px solid var(--line);
-  background: white;
-  border-radius: 7px;
-  padding: 7px 12px;
+  background: var(--surface);
+  border-radius: var(--sj-button-radius-sm, 8px);
+  padding: 0 12px;
   color: var(--ink);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 .pkb button:not(:disabled):hover,
-.pk-navigation button:hover {
-  color: var(--pk-accent);
+.pk-navigation button:not(:disabled):not([aria-pressed="true"]):hover {
+  color: var(--ink);
   background: var(--light);
+  border-color: var(--input-line);
 }
 .pkb button:disabled {
-  cursor: default;
+  cursor: not-allowed;
   opacity: 0.5;
 }
 .pk-navigation button,
 .pkb .pk-tabs button {
-  border: none;
-  border-radius: 0;
-  border-bottom: 2px solid transparent;
+  min-height: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 6px;
   background: transparent;
   color: var(--muted);
-  font-size: 14px;
-  padding: 9px 3px;
+  font-size: 13px;
+  font-weight: 500;
+  padding: 0 12px;
 }
 .pk-navigation button[aria-pressed="true"],
-.pkb .pk-tabs button[aria-pressed="true"] {
-  color: var(--pk-accent);
-  border-color: var(--pk-accent);
-  font-weight: 650;
+.pk-navigation button[data-state="active"],
+.pk-navigation button[aria-pressed="true"]:hover,
+.pkb .pk-tabs button[aria-pressed="true"],
+.pkb .pk-tabs button[aria-pressed="true"]:hover {
+  color: var(--ink);
+  background: var(--surface);
+  box-shadow: var(--sj-card-shadow, 0 0 0 1px rgba(24, 24, 27, 0.1));
+  font-weight: 600;
 }
 .pkb {
-  max-width: 1230px;
-  margin: auto;
+  width: 100%;
+  max-width: none;
+  margin: 0;
   display: grid;
   gap: 14px;
   grid-template-columns: minmax(0, 1fr);
@@ -89,95 +105,113 @@
 }
 .pkb h2,
 .pkb h3 {
-  font-weight: 650;
+  font-weight: 600;
   line-height: 1.4;
   margin: 0;
-  font-size: 21px;
+  font-size: 18px;
+  color: var(--heading);
   overflow-wrap: anywhere;
 }
 .pkb h3 {
-  font-size: 17px;
+  font-size: 15px;
 }
 .pkb h2 svg,
 .pkb h3 svg {
-  color: var(--pk-accent);
+  color: var(--ink);
 }
 .pkb p,
 .pkb small {
   color: var(--muted);
   font-weight: 400;
   font-size: 13px;
-  margin: 5px 0 0;
+  margin: 4px 0 0;
   overflow-wrap: anywhere;
 }
 .pkb small {
   font-size: 12px;
 }
 .pkb .pk-chip {
-  border-radius: 20px;
-  padding: 4px 10px;
-  color: #52525b;
-  background: #f4f4f5;
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  border-radius: 999px;
+  padding: 0 8px;
+  color: var(--ink);
+  background: var(--light);
+  border: 1px solid var(--line);
   font-size: 12px;
+  font-weight: 500;
   white-space: nowrap;
 }
 .pkb .pk-chip.ok {
-  background: #def6ee;
-  color: #096454;
+  background: var(--sj-success-soft, #dcfce7);
+  border-color: var(--sj-success-border, #bbf7d0);
+  color: var(--sj-success-foreground, #166534);
 }
 .pkb .pk-primary,
 .pkb .pk-primary:not(:disabled):hover {
   background: var(--pk-accent);
-  color: white;
-  border-color: var(--pk-accent);
+  color: var(--sj-button-primary-foreground, #fafafa);
+  border-color: transparent;
 }
 .pkb .pk-primary:not(:disabled):hover {
-  background: #3f3f46;
+  background: var(--pk-accent-hover);
 }
 .pkb .pk-danger {
-  color: #ad3a24;
+  color: var(--sj-danger-foreground, #991b1b);
+  border-color: var(--sj-danger-border, #fecaca);
+}
+.pkb .pk-danger:not(:disabled):hover {
+  background: var(--sj-danger-soft, #fee2e2);
+  border-color: var(--sj-danger-border, #fecaca);
+  color: var(--sj-danger-foreground, #991b1b);
 }
 .pkb .pk-tabs {
-  gap: 22px;
-  border-bottom: 1px solid var(--line);
+  gap: 4px;
+  border: 0;
+  padding: 0;
 }
 .pkb .pk-grid {
   display: grid;
   grid-template-columns: minmax(235px, 27%) minmax(0, 1fr);
-  gap: 16px;
+  gap: 14px;
   align-items: start;
 }
 .pkb article,
 .pkb aside {
   display: grid;
-  gap: 16px;
+  gap: 14px;
   min-width: 0;
   grid-template-columns: minmax(0, 1fr);
   position: static;
   width: 100%;
-  background: white;
+  background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 20px;
-  box-shadow: 0 2px 5px #11345104;
+  border-radius: 10px;
+  padding: 16px 18px;
 }
 .pkb aside {
   padding: 14px;
   gap: 12px;
 }
 .pkb .pk-filters {
-  gap: 3px;
-  justify-content: space-between;
+  gap: 4px;
+  justify-content: flex-start;
 }
 .pkb .pk-filters button {
   font-size: 12px;
+  min-height: 28px;
   border: 0;
-  padding: 5px 7px;
+  border-radius: 6px;
+  padding: 0 8px;
+  background: transparent;
+  color: var(--muted);
 }
 .pkb .pk-filters button[aria-pressed="true"],
 .pkb .pk-list button[aria-pressed="true"] {
   background: var(--light);
-  color: var(--pk-accent);
+  color: var(--ink);
+  font-weight: 600;
 }
 .pkb .pk-list,
 .pkb .pk-import {
@@ -187,21 +221,25 @@
 .pkb .pk-list button {
   justify-content: space-between;
   width: 100%;
-  padding: 11px 9px;
+  min-height: 44px;
+  padding: 8px 10px;
   text-align: left;
   white-space: normal;
-  border: none;
+  border: 0;
+  border-radius: 6px;
 }
 .pkb .pk-list span {
   display: grid;
   min-width: 0;
-  gap: 3px;
+  gap: 2px;
 }
 .pkb .pk-list strong {
   white-space: nowrap;
   text-overflow: ellipsis;
   overflow: hidden;
-  font-size: 14px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--heading);
 }
 .pkb .pk-list small {
   margin: 0;
@@ -216,13 +254,13 @@
   margin: 0;
   min-width: 0;
   display: grid;
-  gap: 14px;
+  gap: 12px;
   grid-template-columns: minmax(0, 1fr);
 }
 .pkb label,
 .pkb b {
-  font-weight: 550;
-  color: #3f3f46;
+  font-weight: 600;
+  color: var(--ink);
   font-size: 13px;
 }
 .pkb label {
@@ -238,21 +276,21 @@
 .pkb select,
 .pkb textarea {
   display: block;
-  border: 1px solid #e4e4e7;
-  border-radius: 7px;
-  background: #fff;
+  border: 1px solid var(--input-line);
+  border-radius: var(--sj-input-radius, 6px);
+  background: var(--surface);
   color: var(--ink);
-  padding: 8px 10px;
-  line-height: 1.55;
-  font-size: 14px;
+  padding: 7px 10px;
+  line-height: 20px;
+  font-size: 13px;
   font-weight: 400;
   width: 100%;
   min-width: 0;
 }
 .pkb :is(input, select, textarea, button):focus-visible,
 .pk-navigation button:focus-visible {
-  outline: 2px solid #18181b;
-  outline-offset: 1px;
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 .pkb label :is(input:not([type="checkbox"]), select, textarea) {
   margin-top: 5px;
@@ -266,8 +304,11 @@
 .pkb .pk-search svg {
   position: absolute;
   left: 10px;
-  top: 12px;
+  top: 10px;
+  width: 15px;
+  height: 15px;
   color: var(--muted);
+  pointer-events: none;
 }
 .pkb .pk-search input:not([type="file"], [type="checkbox"]) {
   padding-left: 32px;
@@ -287,8 +328,8 @@
 }
 .pkb input[type="checkbox"] {
   accent-color: var(--pk-accent);
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
 }
 .pkb details {
   border-top: 1px solid var(--line);
@@ -305,7 +346,7 @@
 .pkb .pk-entry,
 .pkb .pk-actions {
   border-top: 1px solid var(--line);
-  padding-top: 14px;
+  padding-top: 12px;
   overflow-wrap: anywhere;
 }
 .pkb .pk-entry p {
@@ -314,20 +355,24 @@
 .pkb .pk-hint,
 .pkb .pk-empty,
 .pkb .pk-warn {
-  background: var(--light);
-  color: #27272a;
-  padding: 12px 15px;
-  border-radius: 7px;
+  background: var(--subtle);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  padding: 10px 14px;
+  border-radius: 8px;
   overflow-wrap: anywhere;
+  font-size: 13px;
 }
 .pkb .pk-warn {
-  background: #fff3df;
-  color: #934407;
+  background: #fef3c7;
+  border-color: #fde68a;
+  color: #92400e;
 }
 .pkb .pk-empty {
-  padding: 42px 10px;
+  padding: 40px 10px;
   text-align: center;
-  background: #f5f5f7;
+  background: transparent;
+  border: 0;
   color: var(--muted);
 }
 @media (max-width: 1000px) {
@@ -335,11 +380,11 @@
     grid-template-columns: minmax(0, 1fr);
   }
   .pkb .pk-list {
-    max-height: 185px;
+    max-height: 220px;
   }
   .pkb .pk-filters {
     justify-content: flex-start;
-    gap: 9px;
+    gap: 6px;
   }
 }
 @media (max-width: 620px) {
@@ -352,14 +397,11 @@
   }
   .pkb .pk-tabs,
   .pkb .pk-row {
-    gap: 8px;
-  }
-  .pkb .pk-tabs {
-    justify-content: space-between;
+    gap: 6px;
   }
   .pkb .pk-tabs button {
-    padding-inline: 0;
-    font-size: 13px;
+    padding: 0 8px;
+    font-size: 12.5px;
   }
   .pkb .pk-chip {
     font-size: 11px;

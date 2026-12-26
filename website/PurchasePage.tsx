@@ -365,12 +365,13 @@ function Records({data,busy,save,go}:PanelProps&{go:(tab:number)=>void}){
         <span className={"o-tag "+(failed?"danger":state==="已完成"?"on":state==="待发送"?"warn":"")}>{j.resubmitted?"已重新提交":state==="待发送"&&j.state!=="queued"?label(j.state):state}</span></div>
       <p className="n-copy">{j.data.text.replace(/\n/g,"　")}</p>
       {failed&&<div className="n-problem"><TriangleAlert size={16}/><div><b>{issue?.title||faultText(j)}</b><div>{issue?.reason||"无法确认发送结果。"} {issue?.action||"请先核对原群记录。"}</div></div><small>{issue?.code||j.editorKind||j.reason}<br/>{short(j.updated)}</small></div>}
+      <div className="n-foot">
       <div className="n-controls">
-      {x&&<button className="primary" disabled={busy||previewing} onClick={()=>resend(x)}>重新发送</button>}
-      {failed&&<button disabled={busy} onClick={()=>complete([j.id])}>标为完成</button>}
+      {x&&<button type="button" className="primary" disabled={busy||previewing} onClick={()=>resend(x)}>重新发送</button>}
+      {failed&&<button type="button" disabled={busy} onClick={()=>complete([j.id])}>标为完成</button>}
       {failed&&!x&&<small>{j.state==="review"?"请在详情中核实发送结果":"请核实原单后人工处理"}</small>}
       </div>
-      <details><summary>查看详情 <ChevronDown size={14}/></summary>
+      <details className="n-details"><summary>查看详情 <ChevronDown size={14}/></summary>
       <section className="o-detail"><div><p>通知编号 {j.data.ref}　{data.vendors[j.data.vendor]}　{j.reason}</p><pre>{j.data.text}</pre></div>
       <div className="o-actions">
         {activeRetry ? <>
@@ -378,11 +379,11 @@ function Records({data,busy,save,go}:PanelProps&{go:(tab:number)=>void}){
             原因：{faultText(j)} · 第 {attempt} 次复查
             {j.state==="queued"&&j.editorDue?(leftSec>0?` · 剩余 ${leftSec} 秒`:" · 即将复查"):""}
           </span>
-          <button disabled={busy} onClick={()=>save({op:"editorHandled",id:j.id,tag:j.tag,since:j.editorSince},
+          <button type="button" disabled={busy} onClick={()=>save({op:"editorHandled",id:j.id,tag:j.tag,since:j.editorSince},
             "已停止告警","仅停止本次手机告警，排队任务仍会复查。已补发请选「已人工发送」。")}>已处理</button>
         </>:null}
         {!!j.data.vendor && ["queued","review","reserved","submitted"].includes(j.state) ?
-          <button disabled={busy} onClick={()=>{
+          <button type="button" disabled={busy} onClick={()=>{
             const freeze=["reserved","submitted"].includes(j.state);
             save({op:"manualSent",id:j.id,room:j.data.room,rev:j.rev,tag:j.tag,state:j.state},
               freeze?"已冻结，请核对在途点击与草稿":"已核销全部明细",
@@ -390,8 +391,8 @@ function Records({data,busy,save,go}:PanelProps&{go:(tab:number)=>void}){
           }}>{["reserved","submitted"].includes(j.state)?"冻结核对":"已人工发送"}</button>:null}
         {(j.state==="queued"?["cancel"]:j.state==="review"?["verified","unsent"]:[]).map(op=>{
         const name=op==="cancel"?"取消发送":op==="verified"?"确认已发送":"确认未发送";
-        return <button key={op} disabled={busy} onClick={()=>save({op,id:j.id},"通知状态已更新",name+"「"+j.data.ref+"」？请先核对群内实际消息。")}>{name}</button>})}</div>
-      </section></details></article>})}
+        return <button type="button" key={op} disabled={busy} onClick={()=>save({op,id:j.id},"通知状态已更新",name+"「"+j.data.ref+"」？请先核对群内实际消息。")}>{name}</button>})}</div>
+      </section></details></div></article>})}
     <small>最近 100 条通知</small>
   </div>
 }
@@ -1036,7 +1037,7 @@ function WorkReminder({ data, busy, save, refresh }: PanelProps & { refresh: () 
                       <b>{slotLabel(key,sc.time)}</b>
                     </label>
                     <input
-                      aria-label={name + "时间"}
+                      aria-label={slotLabel(key, sc.time) + "时间"}
                       type="time"
                       value={sc.time}
                       onChange={(e) => updateSlot(key, { time: e.target.value })}
@@ -1063,7 +1064,7 @@ function WorkReminder({ data, busy, save, refresh }: PanelProps & { refresh: () 
         </div>
       </article>}
 
-      <details><summary>文案预览与手动试发</summary><article>
+      <details className="o-preview-fold"><summary>文案预览与手动试发</summary><article>
         <div className="o-bar">
           <h3>文案预览与手动试发 <small>预览与试发使用已保存配置和上海当前时间。手动试发使用独立前缀，不占用当日正式幂等键</small></h3>
           <div className="o-actions">
