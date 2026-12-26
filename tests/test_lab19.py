@@ -127,13 +127,13 @@ def test_obscured_button_and_unchanged_old_bubble_never_confirm():
 
     source = (Path(__file__).resolve().parents[1] / "desktop/lab19/flow19.py").read_text("utf8")
     tree = ast.parse(source)
-    tree.body = [n for n in tree.body if getattr(n, "name", "") in ("outgoing_mask", "ReplyRooms")]
+    tree.body = [n for n in tree.body if getattr(n, "name", "") in ("outgoing_mask", "ReplyRooms", "FrameOCR")]
     entry = SimpleNamespace(width=470, top=0, bottom=110)
     geo = SimpleNamespace(title=1, chat=SimpleNamespace(crop=lambda px: px[:100]))
     read = Mock(return_value=([], False, False, {}))
-    scope = dict(Live=object, time=time, np=np, w=SimpleNamespace(read_chat=read),
+    scope = dict(Live=object, time=time, np=np, w=SimpleNamespace(read_chat=read, detect_scroll_thumb=lambda *_: None),
                  composer=Mock(side_effect=[(s, entry, None) for s in ("draft", "empty", "empty")]),
-                 draft_matches=lambda *args: True, card_echo=lambda *args: True)
+                 draft_matches=lambda *args: True, card_echo=lambda *args, **kwargs: True)
     exec(compile(tree, "flow19.py", "exec"), scope)
     rooms = object.__new__(scope["ReplyRooms"])
     rooms.ocr = None
@@ -149,3 +149,142 @@ def test_obscured_button_and_unchanged_old_bubble_never_confirm():
     frame.pixels[:20, :20] = (255, 221, 164)
     assert rooms.action(frame, 2, "V")["state"] == "received"
     assert rooms.offer is None
+
+class ReceiptBox:
+    def __init__(self, left, top, right, bottom):
+        self.left, self.top, self.right, self.bottom = left, top, right, bottom
+        self.width, self.height = right-left, bottom-top
+
+    def crop(self, px):
+        return px[self.top:self.bottom, self.left:self.right]
+
+
+@pytest.fixture
+def uv():
+    import ast
+    import numpy as np
+    import unicodedata
+    from unittest.mock import Mock
+
+    source = (Path(__file__).resolve().parents[1] / "desktop/lab19/flow19.py").read_text("utf8")
+    tree = ast.parse(source)
+    tree.body = [n for n in tree.body if getattr(n, "name", "") in (
+        "outgoing_mask", "ReplyRooms", "FrameOCR", "receipt_band", "exact_lines", "card_echo")]
+    geo = SimpleNamespace(title=1, chat=ReceiptBox(10, 10, 510, 310))
+    entry = ReceiptBox(10, 350, 500, 480)
+    clock = Mock(return_value=100.)
+    watch = SimpleNamespace(clean=lambda s: "".join(unicodedata.normalize("NFKC", s).split()),
+                            detect_scroll_thumb=Mock(return_value=None), read_chat=Mock())
+    composer = Mock(return_value=("empty", entry, None))
+    scope = dict(Live=object, time=SimpleNamespace(monotonic=clock), np=np, w=watch,
+                 Box=ReceiptBox, composer=composer)
+    exec(compile(tree, "flow19.py", "exec"), scope)
+    app = object.__new__(scope["ReplyRooms"])
+    app.guard = lambda *_: geo
+    app.receipts, app.incoming = {}, {}
+    lines = ["UV 提醒", "客户甲乙丙丁", "订单123456", "局部光油工艺", "数量3000", "交期周五"]
+    app.offer = (1, "ticket", "\n".join(lines), 76.)
+    px = np.full((500, 520, 3), 255, dtype=np.uint8)
+    frame = SimpleNamespace(pixels=px, physical=lambda b: b)
+    app.before_notice = ("ticket", scope["outgoing_mask"](px, geo.chat))
+    parts = ["ＵＶ提醒", "客户甲乙", "丙丁", lines[2], "局部光油", "工艺", *lines[4:]]
+    app.ocr = Mock()
+
+    def paint(score=.99):
+        px[40:40+23*len(parts)+8, 320:495] = (255, 221, 175)
+        for i, part in enumerate(parts):
+            y = 48 + i*23
+            px[y:y+14, 330:330+12*len(part)] = 0
+        def read(image, box, **kwargs):
+            i = (box.top-45)//23 if image is px else 0
+            return [SimpleNamespace(text=parts[i], score=score)]
+        app.ocr.read.side_effect = read
+
+    return SimpleNamespace(app=app, parts=parts, paint=paint, px=px, watch=watch,
+                           clock=clock, composer=composer, entry=entry, scope=scope,
+                           verify=lambda: app.action(frame, 1, "V"))
+
+
+@pytest.mark.parametrize("bands", [7, 8])
+def test_uv_wrapped_receipt(uv, bands):
+    if bands == 7:
+        uv.parts[4:6] = ["局部光油工艺"]
+    uv.paint()
+    assert uv.verify()["state"] == "received"
+    assert uv.app.ocr.read.call_count == bands
+    uv.watch.read_chat.assert_not_called()
+
+
+@pytest.mark.parametrize("fault", ["missing_char", "wrong", "missing_line", "order", "extra", "boundary"])
+def test_uv_strict_mismatch(uv, fault):
+    if fault == "missing_char":
+        uv.parts[-1] = "交期周"
+    elif fault == "wrong":
+        uv.parts[2] = "丙戊"
+    elif fault == "missing_line":
+        del uv.parts[3]
+    elif fault == "order":
+        uv.parts[1:3] = uv.parts[1:3][::-1]
+    elif fault == "extra":
+        uv.parts.append("额外")
+    else:
+        uv.parts[2:4] = ["丙丁订单", "123456"]
+    uv.paint()
+    assert uv.verify() == dict(state="missing", vCode="wrap_mismatch")
+    assert not uv.app.receipts
+
+
+def test_uv_local_guards_and_clock(uv):
+    uv.paint()
+    uv.app.verification = (("ticket", 76.), 99.)
+    uv.clock.return_value = 104.
+    uv.composer.return_value = ("draft", uv.entry, None)
+    assert uv.verify()["vCode"] == "editor_non_empty"
+    uv.composer.return_value = ("empty", uv.entry, None)
+    uv.watch.detect_scroll_thumb.return_value = SimpleNamespace(bottom=250)
+    assert uv.verify()["vCode"] == "not_at_bottom"
+    uv.watch.detect_scroll_thumb.return_value = None
+    uv.px[60:63, 300:303] = (0, 0, 255)
+    assert uv.verify() == dict(state="failed", vCode="red_alert")
+    uv.px[60:63, 300:303] = 255
+    uv.app.before_notice = ("ticket", uv.scope["outgoing_mask"](uv.px, uv.app.guard().chat))
+    uv.px[20:35, 20:50] = (255, 221, 175)
+    assert uv.verify()["vCode"] == "no_new_bubble"
+    uv.app.ocr.read.assert_not_called()
+    uv.clock.return_value = 125.
+    assert uv.verify()["state"] == "expired"
+
+
+def test_uv_low_confidence_and_frame_cache(uv):
+    uv.paint(.91)
+    assert uv.verify()["vCode"] == "ocr_low"
+    uv.app.ocr.read.reset_mock()
+    reader = uv.scope["FrameOCR"](uv.app.ocr, uv.px)
+    box = ReceiptBox(330, 45, 420, 65)
+    for _ in range(2):
+        reader.read(uv.px, box)
+    reader.read(uv.px, box, single_line=True)
+    reader.read(uv.px.copy(), box)
+    assert uv.app.ocr.read.call_count == 3
+
+
+def test_verification_audit_and_uncertain_stop():
+    root = Path(__file__).resolve().parents[1] / "desktop"
+    worker = (root / "lab19/AutoReply.cs").read_text("utf8")
+    log = worker.split('action="verify"', 1)[1].split("});", 1)[0]
+    assert "delivery.LogVerification(v.group,v.source,i+1,timer.ElapsedMilliseconds,code)" in worker
+    assert "reason=code,submitted=Submitted" in log
+    assert "reply" not in log and "ticket" not in log
+    assert 'VerificationCode("private","secret")!="reader_error"' in worker
+    assert "if(Submitted)return false;" in worker and "File.Exists(file)!=submitted" in worker
+    assert worker.count("delivery.Confirm()") == 1
+    assert 'if(submitted)throw new OperationCanceledException()' in worker
+
+
+def test_old_card_scrolled_by_inbound_message_is_not_new(uv):
+    uv.paint()
+    uv.app.before_notice = ("ticket", uv.scope["outgoing_mask"](uv.px, uv.app.guard().chat))
+    uv.px[20:220] = uv.px[40:240].copy()
+    uv.px[220:240] = 255
+    assert uv.verify()["vCode"] == "no_new_bubble"
+    uv.app.ocr.read.assert_not_called()

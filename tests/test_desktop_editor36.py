@@ -473,3 +473,60 @@ def test_authorize_once_after_draft_check():
     assert app.authorize(2)["state"] == "expired"
     assert [c.args[1] for c in app.outbox.grant.call_args_list] == ["take", "submit"]
     assert app.stage == "V"
+
+
+def test_submit_starts_own_clock_without_extending_authorization():
+    clock = Mock(return_value=124.)
+    unit = load_unit("PurchaseRooms", extra_scope={"time": NS(monotonic=clock)})
+    app = object.__new__(unit.PurchaseRooms)
+    app.purchase = dict(id="b"*32, room=1, text="ok")
+    app.offer = (1, app.purchase["id"], "ok", 100.)
+    app.stage = "checked"
+    app.outbox = Mock()
+    clock.return_value = 126.
+    assert app.authorize(1)["state"] == "expired"
+    app.outbox.grant.assert_not_called()
+    clock.side_effect = [124., 127.]
+    assert app.authorize(1)["state"] == "authorized"
+    assert app.verification == ((app.purchase["id"], 100.), 127.)
+    assert app.offer[3] == 100.
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows C# compiler required")
+def test_verification_jsonl_and_pending_marker(tmp_path):
+    import json
+
+    source = (ROOT / "desktop/lab19/AutoReply.cs").read_text("utf8")
+    attempt = source[source.index("sealed class DeliveryAttempt"):source.index("sealed partial class Observer")]
+    driver = tmp_path / "Verify.cs"
+    driver.write_text(
+        "using System; using System.IO; using System.Threading.Tasks;\n" + attempt + r"""
+class Lab {
+    public static int Now=1;
+    public static void Log(string name,object row){
+        var json=new System.Web.Script.Serialization.JavaScriptSerializer();
+        File.AppendAllText(name+".jsonl",json.Serialize(row)+"\n");
+    }
+    static void Main(){
+        var a=new DeliveryAttempt("delivery.pending");
+        a.Arm();a.Record(2,2);
+        int i=0;
+        foreach(string code in new[]{"wrap_mismatch","ocr_low","editor_non_empty","no_new_bubble",
+                                      "not_at_bottom","red_alert","private message and key"}){
+            a.LogVerification(1,8,++i,42,DeliveryAttempt.VerificationCode("missing",code));
+        }
+        if(a.Abort(()=>{throw new Exception();},()=>Task.FromResult(true)).Result)
+            throw new Exception();
+    }
+}
+""", encoding="utf8")
+    compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    subprocess.run([compiler, "/nologo", "/r:System.Web.Extensions.dll", driver], cwd=tmp_path, check=True)
+    subprocess.run([tmp_path / "Verify.exe"], cwd=tmp_path, check=True)
+    assert (tmp_path / "delivery.pending").read_bytes() == b"\x01"
+    rows = (tmp_path / "delivery.jsonl").read_text("utf8").splitlines()
+    expected = ["wrap_mismatch", "ocr_low", "editor_non_empty", "no_new_bubble",
+                "not_at_bottom", "red_alert", "reader_error"]
+    assert [json.loads(row) for row in rows] == [
+        dict(at=1, g=1, source=8, action="verify", round=i, elapsedMs=42, reason=reason, submitted=True)
+        for i, reason in enumerate(expected, 1)]

@@ -90,9 +90,27 @@ sealed class DeliveryAttempt {
             cause=="D-empty"?"draft_missing":cause=="D-size"?"editor_too_small":
             cause=="focus"||cause=="paste-focus"?"editor_focus_lost":cause;
     }
+    public void LogVerification(int group,int source,int round,long elapsedMs,string code){
+        Lab.Log("delivery",new{at=Lab.Now,g=group,source,action="verify",round,
+            elapsedMs,reason=code,submitted=Submitted});
+    }
+    public static string VerificationCode(string state,string code){
+        switch(code){
+            case "wrap_mismatch": case "ocr_low": case "ocr_mismatch":
+            case "editor_non_empty": case "no_new_bubble": case "not_at_bottom":
+            case "red_alert":return code;
+        }
+        switch(state){
+            case "expired": case "title": case "size": case "revoked":return state;
+            case "received":return "ticket_mismatch";
+            default:return "reader_error";
+        }
+    }
     public static bool Test(){
         string file=Path.Combine(Path.GetTempPath(),"polaris-"+Guid.NewGuid().ToString("N")+".pending");
         try{
+            if(VerificationCode("missing","wrap_mismatch")!="wrap_mismatch"||
+               VerificationCode("private","secret")!="reader_error")return false;
             int released=0,cleared=0;
             Action release=()=>released++;
             Func<Task<bool>> clear=()=>Task.FromResult(++cleared>0);
@@ -282,6 +300,7 @@ sealed partial class Observer {
            ||ledger.Used(active,v.ticket)||ledger.Cooling())return false;
 #endif
         Exception failure;
+        string verifyFailure=null;
         bool typed=false;
         IntPtr editor=IntPtr.Zero,restoreIme=IntPtr.Zero;
         byte[] draft=null;
@@ -373,18 +392,33 @@ sealed partial class Observer {
             for(int i=0;i<3;i++){
 #endif
                 await Task.Delay(900);
-                CheckNow();
-                using(var b=bound.Paint(3)){
-                    Require(b!=null,"screen");
-                    if(!title.SequenceEqual(Pixels(b,head)))throw new InvalidOperationException("title");
-                    if(body.SequenceEqual(Pixels(b,chat)))continue;
-                    var check=await Call('V',active,0,b);
-                    if(check.state=="received"&&check.group==active&&check.ticket==v.ticket){
-                        ledger.Cool();Audit(v,"confirmed","",true);
-                        delivery.Confirm();
-                        Update("sent","已自动发送，本群右侧气泡已核对");return true;
+                var timer=System.Diagnostics.Stopwatch.StartNew();
+                string code="guard";
+                try{
+                    CheckNow();
+                    code="screen";
+                    using(var b=bound.Paint(3)){
+                        Require(b!=null,"screen");
+                        code="title";
+                        if(!title.SequenceEqual(Pixels(b,head)))throw new InvalidOperationException("title");
+                        code="no_new_bubble";
+                        if(body.SequenceEqual(Pixels(b,chat)))continue;
+                        code="reader_error";
+                        var check=await Call('V',active,0,b);
+                        if(check.state=="received"&&check.group==active&&check.ticket==v.ticket){
+                            code="received";
+                            ledger.Cool();Audit(v,"confirmed","",true);
+                            delivery.Confirm();
+                            Update("sent","已自动发送，本群右侧气泡已核对");return true;
+                        }
+                        code=DeliveryAttempt.VerificationCode(check.state,check.vCode);
+                        Require(check.state=="busy"||check.state=="missing","V-"+code);
                     }
-                    Require(check.state=="busy"||check.state=="missing","V-"+check.state);
+                }catch(Exception){
+                    verifyFailure="V-"+code;
+                    throw;
+                }finally{
+                    delivery.LogVerification(v.group,v.source,i+1,timer.ElapsedMilliseconds,code);
                 }
             }
             throw new InvalidOperationException("no-receipt");
@@ -403,7 +437,7 @@ sealed partial class Observer {
                     ()=>ClearOwnDraft(editor,draft));
             }catch(InvalidOperationException){}
         }
-        string cause=failure is InvalidOperationException&&failure.Message.Length<=32?failure.Message:failure.GetType().Name;
+        string cause=verifyFailure??(failure is InvalidOperationException&&failure.Message.Length<=32?failure.Message:failure.GetType().Name);
         Audit(v,submitted?"uncertain":typed?"draft-stop":"defer",cause,submitted,cleared);
         if(failure is OperationCanceledException)throw failure;
 #if LAB22

@@ -44,7 +44,7 @@ sealed partial class Observer : StationDesktop {
     sealed class Frame {
         public string state,error,readState,sku,suggestion;
 #if LAB19
-        public string ticket,reply;
+        public string ticket,reply,vCode;
 #if LAB22
         public int matches,sweep,rescue,ambiguous;
         public string query,finger;
