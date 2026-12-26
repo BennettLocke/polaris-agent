@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import sqlite3
 import subprocess
+import sys
 import time
 from types import SimpleNamespace as NS
 from unittest.mock import Mock
@@ -278,6 +279,9 @@ def test_happy_path_reply_and_transfer_with_strong_receipt(tmp_path):
     assert not worker.engine.halted and worker.engine.failures == 0
     rows = read_receptions(tmp_path)
     assert len(rows) == 1 and rows[0][2] == "success" and rows[0][3] == 0
+    events = [json.loads(line) for line in (tmp_path / "qianniu-events.jsonl").read_text().splitlines()]
+    assert [e["event"] for e in events] == ["hit", "reply", "transfer"]
+    assert "茶沁茗苑" not in str(events) and before["message"] not in str(events)
 
 
 def test_human_idle_yield_and_multi_candidate_queuing(tmp_path):
@@ -641,3 +645,115 @@ def test_purchase_rooms_assigns_source_10_for_qianniu_job():
     assert v["dest"] == 4
     assert v["ticket"] == task["id"]
     assert v["reply"] == QIANNIU_TEXT["unknown"]
+
+
+@pytest.mark.parametrize("skip", [
+    {"skip_reason": "occluded"}, {"skip_reason": "focus"}, {"skip_reason": "lock_busy"},
+    {"blocked": True}, make_frame(layout="unknown"), make_frame(anyOverlap=True),
+])
+def test_transient_frames_preserve_edge_without_errors(tmp_path, skip):
+    frames = iter([make_frame(), *([skip] * 7), make_frame(["茶沁茗苑"])])
+    ops = []
+
+    def probe(op, **kw):
+        ops.append(op)
+        if op == "frame":
+            return next(frames)
+        if op == "chat":
+            return make_chat(served=True, last="right")
+        return {}
+
+    worker = Reception(tmp_path, active_config(), probe)
+    for _ in range(9):
+        worker.tick()
+    assert ops == ["frame"] * 9 + ["select", "chat"]
+    assert not worker.engine.halted and worker.engine.failures == 0
+    events = [json.loads(line) for line in (tmp_path / "qianniu-events.jsonl").read_text().splitlines()]
+    assert len(events) == 2 and events[-1]["skip_reason"] == "served"
+    assert all(e["at"] and e["event"] == "skip" for e in events)
+
+
+def test_frame_risk_wins_over_soft_skip(tmp_path):
+    worker = Reception(tmp_path, active_config(),
+                       lambda op: dict(skip_reason="focus", reason="slider", blocked=True))
+    worker.tick()
+    assert worker.engine.halted
+    event = json.loads((tmp_path / "qianniu-events.jsonl").read_text())
+    assert event["event"] == "halted" and event["reason"] == "slider"
+
+
+def test_live_reload_resets_edges_and_waits_for_valid_config(tmp_path, monkeypatch, capsys):
+    from desktop.qianniu import reception
+
+    (tmp_path / "armed").write_text("private-token")
+    path = tmp_path / "qianniu.json"
+    calls = []
+    frames = iter([make_frame(), make_frame(["茶沁茗苑"]), make_frame(), make_frame(["茶沁茗苑"])])
+
+    def run(*args, input, **kwargs):
+        op = json.loads(input)["op"]
+        calls.append(op)
+        if op == "select":
+            path.write_text('{"enabled":false}')
+            return NS(stdout=b"{}")
+        return NS(stdout=json.dumps(next(frames)).encode())
+
+    def ticks():
+        for content in (json.dumps(vars(active_config())), "{", '{"enabled":false}',
+                        json.dumps(vars(active_config(transfer_target="private-target")))):
+            path.write_text(content)
+            yield "tick"
+        yield "tick"
+        yield "tick"
+        yield "tick"
+
+    monkeypatch.setattr(sys, "stdin", ticks())
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0, raising=False)
+    monkeypatch.setattr(subprocess, "run", run)
+    reception.serve(tmp_path)
+    assert capsys.readouterr().out.splitlines() == ["done"] * 7
+    assert calls == ["frame"] * 4 + ["select"]
+    data = (tmp_path / "qianniu-events.jsonl").read_text()
+    events = [json.loads(line) for line in data.splitlines()]
+    assert [e["event"] for e in events] == [
+        "startup", "config_reload", "config_invalid", "config_reload",
+        "config_reload", "skip", "config_reload"]
+    assert events[-2]["skip_reason"] == "config_changed"
+    assert not events[-1]["enabled"]
+    assert "private" not in data and "茶沁茗苑" not in str(events)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows C# compiler required")
+def test_worker_captures_child_exception_without_secrets(tmp_path):
+    source = (ROOT / "desktop/lab18/Worker.cs").read_text("utf8")
+    start = source.index("    Process reception;")
+    end = source.index("#else", start)
+    driver = tmp_path / "Driver.cs"
+    driver.write_text(r"""
+using System;
+using System.IO;
+using System.Diagnostics;
+using System.Web.Script.Serialization;
+class Driver {
+    static string Home=Environment.CurrentDirectory, Modules=Home;
+    class HostLease { public static void Try(Action a){a();} }
+    class Lab {
+        public static string Run=Home;
+        public static void Terminate(Process p){p.Dispose();}
+        public static void Log(string name,object o){
+            File.WriteAllText(name+".jsonl",new JavaScriptSerializer().Serialize(o));
+        }
+    }
+    void Safe(){} bool Valid(){return true;} void Require(bool ok,string s){}
+    static void Main(){new Driver().ReceptionTurn();}
+""" + source[start:end].replace(r'Path.GetFullPath(Path.Combine(Home,@"..\runtime\python.exe"))',
+                                '@"' + sys.executable + '"') + "}", encoding="utf8")
+    (tmp_path / "qianniu.json").write_text("{}")
+    (tmp_path / "reception.py").write_text("input()\nraise RuntimeError('private-token')\n")
+    compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    subprocess.run([str(compiler), "/nologo", "/r:System.Web.Extensions.dll", "Driver.cs"],
+                   cwd=tmp_path, check=True)
+    subprocess.run([str(tmp_path / "Driver.exe")], cwd=tmp_path, check=True, timeout=10)
+    trace = json.loads((tmp_path / "trace.jsonl").read_text())
+    assert trace["at"] and trace["reason"] == "eof" and trace["exitCode"] == 1
+    assert trace["stderr"] == "RuntimeError" and "private-token" not in str(trace)

@@ -66,6 +66,15 @@ internal static partial class Probe {
         if(!ok) throw new InvalidOperationException("vision test");
     }
     static void VisualTests() {
+        var history=new List<Line>{
+            new Line{x=640,right=795,y=175,text="在的亲亲"},
+            new Line{x=320,right=420,y=480,text="你好在吗"}
+        };
+        Verify(!Served(history));
+        history.Add(new Line{x=650,right=795,y=525,text="您好"});
+        Verify(Served(history));
+        var skipped=Json.Serialize(SkipFrame("overlap","overlap",true,1,new Window{scale=1}));
+        Verify(skipped.Contains("skip_reason") && skipped.Contains("rect") && !skipped.Contains("blocked"));
         PopupTests();
         var win=new Window {cls="Qt5152QWindowIcon",title="",scale=1,
             rect=new Rect {left=0,top=750,right=1310,bottom=1427}};
