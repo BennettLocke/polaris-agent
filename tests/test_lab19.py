@@ -583,9 +583,9 @@ def test_uv_five_band_ocr_guard(uv, mode):
     uv.app.offer = (13, "ticket", EVENING_UV, 76.)
     uv.composer.return_value = ("draft", box, None)
     result = uv.app.action(uv.frame, 13, "D")
-    assert (result["state"] == "ready") == (mode in ("short", "weak", "watermark", "bottom"))
-    if mode in ("low", "low_first"):
-        assert result["vCode"] == ("ocr_low:5:b0=0.78" if mode == "low_first" else "ocr_low:5:b3=0.78")
+    assert (result["state"] == "ready") == (mode in ("short", "weak", "watermark", "bottom", "low_first"))
+    if mode == "low":
+        assert result["vCode"] == "ocr_low:5:b3=0.78"
     uv.watch.detect_scroll_thumb.assert_not_called()
 
 
@@ -599,3 +599,53 @@ def test_weak_uv_requires_two_lines_and_sixteen_chars(uv, parts):
         return [SimpleNamespace(text=parts[i], score=.89 if i == 0 else .99)]
     uv.app.ocr.read.side_effect = read
     assert not uv.scope["exact_lines"](uv.app.ocr, uv.px, ReceiptBox(0, 0, 350, 100), text, draft=True)
+
+
+@pytest.mark.parametrize("mode", ["tail", "head", "weak", "foreign", "high_foreign", "inset",
+                                  "wrong_edge", "short", "one", "empty", "both", "zero", "near"])
+def test_uv_scrolled_edge_048(uv, mode):
+    lines = EVENING_UV.splitlines()
+    assert len(lines) == 12
+    parts = ["残行", *lines[7:10], lines[-1]]
+    rows = [0, 22, 44, 66, 110]
+    if mode == "head":
+        parts = [*lines[:4], "残行"]
+        rows = [10, 32, 54, 76, 115]
+    if mode == "wrong_edge":
+        parts[1:] = lines[:4]
+    if mode == "foreign":
+        parts[2] += "他稿"
+    if mode == "near":
+        rows[0] = 3
+    if mode == "inset":
+        rows = [10, 32, 54, 76, 110]
+    if mode == "short":
+        parts, rows = ["残行", lines[-1][-12:-6], lines[-1][-6:]], rows[:3]
+    if mode == "one":
+        parts, rows = ["残行", lines[-1]], rows[:2]
+    if mode == "both":
+        rows[-1] = 115
+    if mode != "empty":
+        for y in rows:
+            uv.px[y:y+15, 4:280] = 0
+    current = [0]
+
+    def read(image, crop, **kwargs):
+        if image is uv.px:
+            current[0] = [max(0, y-3) for y in rows].index(crop.top)
+        i = current[0]
+        score = .99
+        if parts[i] == "残行" or (mode == "both" and i == 4):
+            score = {"high_foreign": .92, "zero": 0., "near": .91}.get(mode, .48)
+        if mode == "weak" and i == 2:
+            score = .91
+        return [SimpleNamespace(text=parts[i], score=score)]
+
+    uv.app.ocr.read.side_effect = read
+    uv.app.offer = (13, "ticket", EVENING_UV, 76.)
+    uv.composer.return_value = ("draft", ReceiptBox(0, 0, 490, 130), None)
+    result = uv.app.action(uv.frame, 13, "D")
+    assert (result["state"] == "ready") == (mode in ("tail", "head", "zero", "near")), result
+    if mode == "inset":
+        assert result["vCode"] == "ocr_low:5:b0=0.48"
+    uv.watch.detect_scroll_thumb.assert_not_called()
