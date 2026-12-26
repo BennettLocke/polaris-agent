@@ -45,6 +45,34 @@ def sample_task(**wr_overrides):
     return task
 
 
+def test_ocr_template_gate():
+    import re
+    from desktop.lab22 import contract22 as c
+
+    banned = re.compile(r"[\u2022\u25aa\u25e6\u25cf\u200b-\u200f\u2060\ufeff]")
+    for name in ("desktop/lab22/contract22.py","desktop/lab22/PurchaseFormat.cs",
+                 "website/reminder37.py"):
+        source=(ROOT/name).read_text("utf8")
+        decoded=re.sub(r"\\u([0-9a-fA-F]{4})",lambda m:chr(int(m[1],16)),source)
+        assert not banned.search(decoded), name
+    tasks=[sample_task(slot=slot,items=[] if slot=="evening" else sample_task()["work_reminder"]["items"])
+           for slot in ("morning","evening","night")]
+    tasks.append(dict(kind="进货",room=1,ref="2201",format="简短",items=[c.SAMPLES[0]],
+                      receipt=dict(title="礼盒",color="红",warehouse="一仓",vendor="厂家",
+                                   pack=0,template=c.DEFAULT_TEMPLATE,note="",arrival="")))
+    for result in c.QIANNIU_TEXT:
+        tasks.append(dict(room=4,kind="内部通知",qianniu=dict(eventId="a"*64,result=result)))
+    for task in tasks:
+        task.update(id="a"*32,text=render(task))
+        assert not banned.search(validate(task)["text"])
+        with pytest.raises(ValueError):
+            validate(dict(task,text=task["text"]+"错"))
+    for state,code in [("busy","busy"),("failed","draft_ocr_mismatch")]:
+        summary=c.watchdog_summary(state,code)
+        assert not banned.search(summary)
+        assert summary==("发送连续失败，请复核" if state=="failed" else "客户端持续停滞，请复核")
+
+
 def test_contract22_work_reminder_rendering_and_whitelist():
     t_night = sample_task()
     assert validate(t_night)["text"] == """【UV工单提醒 · 晚间清单】2026-12-25
@@ -57,15 +85,15 @@ def test_contract22_work_reminder_rendering_and_whitelist():
     eve = sample_task(slot="evening", items=[], unmade_total=4, cycle_made=0)
     assert validate(eve)["text"] == """【UV工单提醒 · 傍晚】2026-12-25
 当前累计未完成共 4 单（今日已完成 0 单）。
-• 如有礼盒还未配送过去，请及时联系我们跟进；
-• 如有已做好的订单，麻烦及时在「肆计包装」小程序更新完成状态，辛苦啦！"""
+1. 如有礼盒还未配送过去，请及时联系我们跟进；
+2. 如有已做好的订单，麻烦及时在「肆计包装」小程序更新完成状态，辛苦啦！"""
     morn = sample_task(slot="morning", items=t_night["work_reminder"]["items"][2:], unmade_total=1, cycle_made=3)
     assert validate(morn)["text"] == """【UV工单提醒 · 晨间排产】2026-12-25
 早上好！上一轮共已完成 3 单，当前累计还有 1 单未制作，前 15 条待制作明细：
 1. 示例客户｜礼盒×10套
 
-• 请核对一下之前未送过去的礼盒是否已配送到位，如有送到请及时安排制作；
-• 做好后麻烦及时在「肆计包装」小程序更新完成状态！"""
+请核对一下之前未送过去的礼盒是否已配送到位，如有送到请及时安排制作；
+做好后麻烦及时在「肆计包装」小程序更新完成状态！"""
     for slot in ("night", "morning"):
         zero = sample_task(slot=slot, items=[], unmade_total=0)["text"]
         assert "当前暂无待制作" in zero and "明细" not in zero and "其余" not in zero
@@ -186,7 +214,7 @@ def test_desktop_flow22_reminder37_and_editor36_and_scanner25():
     assert not app.reminder_allowed(task)
     app.finder.catalog[5] = ["UV制作群", "工作群", 2, False, []]
 
-    # sample() allows work_reminder into editor36 path (not excluded like duty/room 4)
+    # A pending reminder retains its same-room candidate.
     app.read_sample = Mock(return_value=({"state": "pending", "group": 5}, None))
     app.sample(None, 5)
     assert app.editor_candidate is task

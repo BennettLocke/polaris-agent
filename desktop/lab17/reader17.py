@@ -80,11 +80,13 @@ class Rooms:
         if len(names) != 1 or names[0].score < 0.93:
             return {"state": "title"}, None
         g = self.registry.find(names[0].text, names[0].score)
-        if g not in self.readers or (expected and expected != g):
+        if g not in self.readers:
             return {"state": "title"}, None
         state, entry, _ = composer(px, geo, self.ocr, "")
         if state != "empty":
-            return {"state": "busy"}, None
+            return {"state": "busy", "group": g}, None
+        if expected and expected != g:
+            return {"state": "title"}, None
         obs = self.readers[g]
         out = obs.sample(frame)
         if out["state"] == "sizing":

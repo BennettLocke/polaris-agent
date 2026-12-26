@@ -134,9 +134,9 @@ sealed partial class Observer : StationDesktop {
     const int LastRoom=3;
 #endif
     static string GroupName(int g){return g==4&&LastRoom>=4?"北极星通知中心":g>4?"已登记群聊":g<1||g>3?"等待测试群":"北极星测试群"+(g==1?"":g.ToString());}
-    void Update(string state,string note,string issue=""){
+    void Update(string state,string note,string issue="",int observed=0){
         phase=state;
-        var p=new Progress16{pid=Lab.ProcessId,at=Lab.Now,phase=state,issue=issue,target=active,dry=totals.reads,
+        var p=new Progress16{pid=Lab.ProcessId,at=Lab.Now,phase=state,issue=issue,target=observed>0?observed:active,dry=totals.reads,
             recoveries=totals.returns,events=new string[0],hint=GroupName(active)+"  ·  "+note+"\r\n"+
             (hold?"暂缓切群，保留读群进度":ModeLabel)+"    F10 停止",preview=preview};
         Lab.Put("progress.json",p);
@@ -274,7 +274,9 @@ sealed partial class Observer : StationDesktop {
             var gate=await Call('R',expected,0,frame);
 #if LAB22
             if(gate.state=="editor"){
+                if(bouncingEditor)return null;
                 composerRescueTries=0;
+                Update("standby","检测到输入框非空，准备清理","busy",gate.group);
                 await ResolveEditor(gate,frame,6);
                 preview="";
                 return null;
@@ -310,7 +312,7 @@ sealed partial class Observer : StationDesktop {
             if(gate.state!="pending"){
                 if(gate.state=="title")expected=0;
                 preview="";
-                Update("standby",gate.state=="busy"?"检测到输入框非空，准备清理":gate.state=="composer_not_visible"?"未检测到输入框，准备自动恢复":gate.state=="title"?"当前会话未确认，请切回通知中心或已确认群":"等待聊天画面稳定",gate.state);
+                Update("standby",gate.state=="busy"?"检测到输入框非空，准备清理":gate.state=="composer_not_visible"?"未检测到输入框，准备自动恢复":gate.state=="title"?"当前会话未确认，请切回通知中心或已确认群":"等待聊天画面稳定",gate.state,gate.group);
                 return null;
             }
 #if LAB22

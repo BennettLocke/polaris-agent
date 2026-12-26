@@ -326,7 +326,7 @@ def snapshot(db):
     condition=p.cfg(db,"condition33",{})
     latest=db.execute("""SELECT j.state,j.updated FROM reports33 r JOIN jobs j ON r.job=j.id
         WHERE r.code LIKE 'daily-%' ORDER BY r.created DESC LIMIT 1""").fetchone()
-    return dict(today=day_label(day),reports=records,daily=p.cfg(db,"daily33",True),
+    return dict(watchdog=p.cfg(db,"watchdog",[]),today=day_label(day),reports=records,daily=p.cfg(db,"daily33",True),
                 last=dict(latest) if latest else {},alert=condition.get("name","") if condition.get("raised") else "",
                 since=condition.get("since",0),retry=db.execute("""SELECT count(*) FROM retries33 t
                 JOIN jobs j ON t.id=j.id WHERE j.state='queued'""").fetchone()[0],

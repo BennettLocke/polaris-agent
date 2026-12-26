@@ -24,6 +24,21 @@ class Editor(unittest.TestCase):
             q("UPDATE polaris_device SET seen=?",now)
         self.b(editor36=True)
 
+    def test_watchdog_dedup_and_privacy(self):
+        event=dict(room=4,state="busy",code="busy",duration_sec=180,failures=0,
+                   summary="客户端持续停滞，请复核")
+        def poll(**kw):
+            return self.b(desk="busy",current=4,watchdog=dict(event,**kw))
+        for bad in (dict(room=0),dict(duration_sec=179),dict(summary="private"),dict(text="private")):
+            assert poll(**bad).status_code==409
+        assert poll().json["watchdogAck"] and poll().json["watchdogAck"]
+        assert poll(state="failed",code="draft_ocr_mismatch",failures=2,
+                    summary="发送连续失败，请复核").json["watchdogAck"]
+        with p.store(self.path+".orders") as db:
+            history=p.assurance.snapshot(db)["watchdog"]
+            assert [r["state"] for r in history]==["failed","busy"]
+            assert not db.execute("SELECT * FROM jobs").fetchall()
+
     def test_skip_deadline_and_privacy(self):
         job=self.queue()
         self.assertEqual(self.busy(job).status_code,409)

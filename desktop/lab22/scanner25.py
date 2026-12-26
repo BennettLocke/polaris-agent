@@ -594,9 +594,9 @@ class Finder:
 
     def dynamic(self,frame,geo,ocr,g,expected):
         px=frame.pixels
-        if expected and expected!=g:return {"state":"title"},None
         state,entry,_=composer(px,geo,ocr,"")
-        if state!="empty":return {"state":"busy"},None
+        if state!="empty":return {"state":"busy","group":g},None
+        if expected and expected!=g:return {"state":"title"},None
         confirmed=member_panel(px,geo,ocr)
         if not confirmed:
             self.report.event(self.names[g],"定位",False,"未确认群成员")
