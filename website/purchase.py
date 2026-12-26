@@ -563,7 +563,7 @@ def device(db, b, lookup):
             check(b["desk"] in duty.HEALTH and type(b.get("current")) is int and 0<=b["current"]<=204)
             put(db,"desk24",dict(status=b["desk"],room=b["current"],at=current))
         center.recovered(db)
-        put(db, "device", dict(version=b["worker"], at=current, station=b["station"],editor36=b.get("editor36") is True,ops33=b.get("ops33") is True,health33=assurance.telemetries(b),ops31=b.get("ops31") is True,supplier30=b.get("supplier30") is True,cards29=b.get("cards29") is True,reminder37=b.get("reminder37") is True,channel38=b.get("channel38") is True))
+        put(db, "device", dict(version=b["worker"], at=current, station=b["station"],editor36=b.get("editor36") is True,ops33=b.get("ops33") is True,health33=assurance.telemetries(b),ops31=b.get("ops31") is True,supplier30=b.get("supplier30") is True,cards29=b.get("cards29") is True,reminderCycle=b.get("reminderCycle") is True,channel38=b.get("channel38") is True))
         channel38.deliver_pending(db, current)
     else:
         row = db.execute("SELECT * FROM jobs WHERE id=?", (b["id"],)).fetchone()
@@ -629,7 +629,7 @@ def device(db, b, lookup):
             AND (json_type(data,'$.work_reminder') IS NULL OR ?)
             AND (json_type(data,'$.channel_reply') IS NULL OR ?)
             ORDER BY (json_type(data,'$.report33') IS NOT NULL OR json_type(data,'$.work_reminder') IS NOT NULL OR json_type(data,'$.channel_reply') IS NOT NULL), (created+COALESCE(json_extract(data,'$.priority'),2)*20),rowid LIMIT 1""",
-            (pilot.get("batch"),pilot.get("batch"),current,current,b.get("editor36") is True,b["station"],b.get("ops33") is True,b.get("reminder37") is True,b.get("channel38") is True)).fetchone()
+            (pilot.get("batch"),pilot.get("batch"),current,current,b.get("editor36") is True,b["station"],b.get("ops33") is True,b.get("reminderCycle") is True,b.get("channel38") is True)).fetchone()
         if not row:
             has_pending = bool(db.execute("SELECT 1 FROM jobs WHERE state IN ('queued','reserved','submitted')").fetchone())
             return dict(ok=True, job=None, hasPending=has_pending)
@@ -658,7 +658,7 @@ def device(db, b, lookup):
             if not cfg(db,"device",{}).get("ops31"):return dict(ok=False,reason="upgrade")
             check(task["center31"]==center.target(db),"内部群已更改")
         if "work_reminder" in task:
-            if not cfg(db,"device",{}).get("reminder37"):return dict(ok=False,reason="upgrade")
+            if not cfg(db,"device",{}).get("reminderCycle"):return dict(ok=False,reason="upgrade")
             reminder.verify(db,row,task)
         elif "channel_reply" in task:
             if not cfg(db,"device",{}).get("channel38"):return dict(ok=False,reason="upgrade")
@@ -811,8 +811,8 @@ def register(app, file, transaction, require):
                 else {"op","worker","station","scan","events"} if b["op"]=="scan25"
                 else {"op","worker","station","room","group","revision","token","sender","text","at"} if b["op"]=="channel38"
                 else ({"op","worker","station","room","anchor","window"}|({"revision"} if type(b.get("room")) is int and b["room"]>4 else set())) if b["op"].startswith("duty")
-                else ({"op","worker","station","desk","current"} | ({"editor36"} if b.get("editor36") is True else set()) | ({"cards29"} if b.get("cards29") is True else set()) | ({"supplier30"} if b.get("supplier30") is True and b.get("cards29") is True else set()) | ({"ops31"} if b.get("ops31") is True and b.get("supplier30") is True else set()) | ({"ops33","health33"} if b.get("ops33") is True and b.get("ops31") is True else set()) | ({"reminder37"} if b.get("reminder37") is True else set()) | ({"channel38"} if b.get("channel38") is True else set())) if b["op"]=="poll" and "desk" in b
-                else ({"op", "worker", "station"} | ({"editor36"} if b.get("editor36") is True else set()) | ({"reminder37"} if b.get("reminder37") is True else set()) | ({"channel38"} if b.get("channel38") is True else set())) if b["op"] == "poll"
+                else ({"op","worker","station","desk","current"} | ({"editor36"} if b.get("editor36") is True else set()) | ({"cards29"} if b.get("cards29") is True else set()) | ({"supplier30"} if b.get("supplier30") is True and b.get("cards29") is True else set()) | ({"ops31"} if b.get("ops31") is True and b.get("supplier30") is True else set()) | ({"ops33","health33"} if b.get("ops33") is True and b.get("ops31") is True else set()) | {k for k in ("reminder37", "reminderCycle") if b.get(k) is True} | ({"channel38"} if b.get("channel38") is True else set())) if b["op"]=="poll" and "desk" in b
+                else ({"op", "worker", "station"} | ({"editor36"} if b.get("editor36") is True else set()) | {k for k in ("reminder37", "reminderCycle") if b.get(k) is True} | ({"channel38"} if b.get("channel38") is True else set())) if b["op"] == "poll"
                 else {"op", "worker", "station", "room", "id", "tag"}
             )
         )
@@ -839,7 +839,7 @@ def register(app, file, transaction, require):
                 if b["op"]=="observe35":return jsonify(insights.receive(db,b))
                 result=device(db,b,lookup)
                 if b["op"]=="poll":
-                    result.update(editor36=True,reminder37=True,channel38=True,duty=duty.state(db,True,request.headers.get("X-Global-Staff")=="1"),cards29=True,supplier30=True,ops31=True,ops33=True,ops351=True,ops352=True,ops353=True)
+                    result.update(editor36=True,reminderCycle=True,channel38=True,duty=duty.state(db,True,request.headers.get("X-Global-Staff")=="1"),cards29=True,supplier30=True,ops31=True,ops33=True,ops351=True,ops352=True,ops353=True)
                     result["duty"]["learning35"]=insights.policy(db,result["duty"]["now"])
                     result["duty"]["channel38"]=channel38.policy(db)
                 return app.response_class(enc(result),mimetype="application/json")

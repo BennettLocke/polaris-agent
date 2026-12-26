@@ -205,6 +205,60 @@ def uv():
                            verify=lambda: app.action(frame, 1, "V"))
 
 
+@pytest.mark.parametrize("fault", ["", "missing", "wrong", "clipped"])
+def test_uv_15_detail_draft_and_receipt(uv, fault):
+    import numpy as np
+
+    from desktop.lab22.contract22 import ROOMS, render
+
+    item = {"customer": "示例客户", "goods": "春季礼盒", "color": "红金", "qty": "10.25"}
+    reminder = {
+        "group": ROOMS[0],
+        "formal": False,
+        "revision": 0,
+        "is_test": False,
+        "slot": "morning",
+        "date": "2026-12-25",
+        "unmade_total": 18,
+        "cycle_made": 3,
+        "items": [item] * 15,
+    }
+    text = render(
+        {"kind": "工作提醒", "room": 1, "ref": "2201", "items": [], "work_reminder": reminder}
+    )
+    assert len(text.splitlines()) == 21
+    uv.app.offer = (1, "ticket", text, 76.0)
+    parts = [line[i : i + 22] for line in text.splitlines() for i in range(0, len(line), 22)]
+    if fault == "missing":
+        del parts[5]
+    if fault == "wrong":
+        parts[-1] += "错"
+    px = np.full((1400, 650, 3), 255, dtype=np.uint8)
+    geo = SimpleNamespace(title=1, chat=ReceiptBox(0, 0, 650, 1200))
+    uv.app.guard = lambda *_: geo
+    uv.app.before_notice = ("ticket", uv.scope["outgoing_mask"](px, geo.chat))
+    px[40 : 40 + 23 * len(parts) + 8, 280:635] = (255, 221, 175)
+    for i, part in enumerate(parts):
+        y = 48 + i * 23
+        px[y : y + 14, 290 : 290 + 12 * len(part)] = 0
+
+    def read(image, box, **kwargs):
+        return [SimpleNamespace(text=parts[(box.top - 45) // 23], score=0.99)]
+
+    uv.app.ocr.read.side_effect = read
+    draft = ReceiptBox(280, 40, 635, 40 + 23 * len(parts) + 8)
+    exact = uv.scope["exact_lines"]
+    editor = px.copy()
+    editor[editor[:, :, 0] == 255] = 255
+    assert exact(uv.app.ocr, editor, draft, text, draft=True) == (fault in ("", "clipped"))
+    if not fault:
+        suffix = ReceiptBox(280, 40 + 23 * (len(parts) - 5), 635, draft.bottom)
+        assert exact(uv.app.ocr, editor, suffix, text, draft=True)
+    if fault == "clipped":
+        px[:100] = 255
+    uv.frame.pixels = px
+    assert (uv.verify()["state"] == "received") == (not fault)
+
 @pytest.mark.parametrize("bands", [7, 8])
 def test_uv_wrapped_receipt(uv, bands):
     if bands == 7:

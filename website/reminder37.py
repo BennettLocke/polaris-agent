@@ -24,7 +24,7 @@ RETRY_BACKOFFS = (60, 180)
 SCOPES = ("all", "exclude_screen_print", "uv_only")
 DAY_MODES = ("daily", "workdays")
 SLOTS = ("evening", "night", "morning")
-SLOT_LABELS = {"evening": "傍晚提醒", "night": "晚间清单", "morning": "零点/次日遗留"}
+SLOT_LABELS = {"evening": "傍晚提醒", "night": "晚间提醒", "morning": "晨间提醒"}
 TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
 DATE_RE = re.compile(r"^20[0-9]{2}-[01][0-9]-[0-3][0-9]$")
 UNSAFE_SUB = re.compile(r"(?:https?://\S+|www\.\S+|[0-9]{7,}|@)", re.I)
@@ -39,7 +39,7 @@ DEFAULT_CONFIG = {
     "room": 1,
     "room_revision": 0,
     "scope": "all",
-    "max_items": 6,
+    "max_items": 15,
     "day_mode": "daily",
     "skip": [],
     "slots": {
@@ -99,7 +99,6 @@ def settings(db):
         "room",
         "room_revision",
         "scope",
-        "max_items",
         "day_mode",
         "skip",
         "revision",
@@ -169,15 +168,19 @@ def env_status(env=None):
     }
 
 
-def _build_request_url(base_url, biz_date, scope, limit=20):
+def _build_request_url(base_url, biz_date, scope, limit, slot, morning_time, as_of):
     parts = urlsplit(base_url)
     check(parts.scheme in ("http", "https") and bool(parts.netloc), "ERP接口地址格式无效")
     query = dict(parse_qsl(parts.query, keep_blank_values=False))
-    query.update(date=biz_date, scope=scope, limit=str(limit))
+    for key in ("date", "as_of"):
+        query.pop(key, None)
+    query.update(scope=scope, limit=str(limit), slot=slot, morning_time=morning_time)
+    if as_of:
+        query.update(as_of=as_of, date=biz_date)
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ""))
 
 
-def fetch_summary(biz_date, scope="all", limit=20, env=None):
+def fetch_summary(biz_date, scope="all", limit=20, env=None, *, slot, morning_time, as_of=None):
     """Fetch read-only UV work-order summary from Polaris ERP (timeout <= 5s)."""
     source = os.environ if env is None else env
     base_url = resolve_erp_url(source)
@@ -186,7 +189,7 @@ def fetch_summary(biz_date, scope="all", limit=20, env=None):
         raise ValueError("未配置 ERP 工单汇总接口地址")
     if not token:
         raise ValueError("未配置 ERP 只读鉴权密钥")
-    url = _build_request_url(base_url, biz_date, scope, limit=limit)
+    url = _build_request_url(base_url, biz_date, scope, limit, slot, morning_time, as_of)
     req = Request(
         url,
         headers={
@@ -223,6 +226,15 @@ def fetch_summary(biz_date, scope="all", limit=20, env=None):
 
     if not isinstance(data, dict) or data.get("ok") is not True:
         raise ValueError("ERP返回 ok 非真")
+
+    if "reminder" in data:
+        r = data["reminder"]
+        check(isinstance(r, dict) and r.get("slot") == slot, "ERP提醒时段不匹配")
+        for key in ("unmade_total", "cycle_made"):
+            check(type(r.get(key)) is int and 0 <= r[key] <= 99999, "ERP提醒计数无效")
+        items = r.get("unmade_items")
+        check(isinstance(items, list) and all(isinstance(i, dict) for i in items), "ERP提醒明细无效")
+        return data
 
     counts = data.get("counts")
     if not isinstance(counts, dict):
@@ -262,64 +274,40 @@ def sanitize_text(raw, limit):
     return s[:limit].strip()
 
 
-def format_item(raw_item, index):
-    """Sanitize and fit one work-order item so the rendered line is strictly <= 36 chars."""
-    raw_qty = raw_item.get("quantity", 0)
-    try:
-        qty = max(0, min(999999, int(raw_qty)))
-    except (TypeError, ValueError):
-        qty = 0
-
-    customer = sanitize_text(raw_item.get("customer_name", ""), 10)
-    goods = sanitize_text(raw_item.get("goods_name", ""), 14) or "礼盒工单"
-    remark = sanitize_text(raw_item.get("remark", ""), 10)
-    color = sanitize_text(raw_item.get("color", ""), 8)
-    is_screen = bool(raw_item.get("is_screen_print"))
-
-    if is_screen:
-        if "丝印" in remark:
-            tag = remark
-        elif remark:
-            tag = f"丝印·{remark}"
-        else:
-            tag = "丝印"
-    else:
-        tag = remark or color
-    tag = sanitize_text(tag, 12)
-
-    prefix_len = len(f"{index}. ")
-    qty_len = len(f" {qty}套")
-
-    def line_len(c, g, t):
-        label_len = (len(c) + 1 + len(g)) if c else len(g)
-        tag_len = (len(t) + 2) if t else 0
-        return prefix_len + label_len + qty_len + tag_len
-
-    # Trim progressively to strictly stay within 36 chars without cutting numbers.
-    if line_len(customer, goods, tag) > 36 and tag:
-        avail = 36 - line_len(customer, goods, "") - 2
-        if avail >= 2:
-            tag = tag[:avail].strip()
-        else:
-            tag = ""
-    if line_len(customer, goods, tag) > 36 and customer:
-        avail = 36 - line_len("", goods, tag) - 1
-        customer = customer[: max(0, avail)].strip()
-    if line_len(customer, goods, tag) > 36:
-        avail = max(1, 36 - prefix_len - qty_len - ((len(tag) + 2) if tag else 0) - ((len(customer) + 1) if customer else 0))
-        goods = goods[:avail].strip() or "工单"
-    # Re-apply strict field caps after trimming.
-    customer = customer[:12].strip()
-    goods = (goods[:16].strip() or "工单")
-    tag = tag[:12].strip()
-    return {"customer": customer, "goods": goods, "qty": qty, "tag": tag}
+def format_item(item):
+    qty = str(item.get("quantity", 0)).strip()
+    check(bool(re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]+)?", qty)), "工单数量格式无效")
+    if "." in qty:
+        qty = qty.rstrip("0").rstrip(".")
+    return {
+        "customer": sanitize_text(item.get("customer_name"), 12) or "未命名客户",
+        "goods": sanitize_text(item.get("goods_name"), 16) or "礼盒工单",
+        "color": sanitize_text(item.get("color"), 12),
+        "qty": qty,
+    }
 
 
-def pending_count(slot, summary):
-    counts = summary["counts"]
-    if slot in ("evening", "night"):
-        return counts["today_unmade"]
-    return counts["yesterday_unmade"] + counts["older_unmade"]
+def reminder_data(summary):
+    if "reminder" in summary:
+        return summary["reminder"]
+    # Older ERP has calendar buckets only. Yesterday precedes today in its available details.
+    c = summary["counts"]
+    return {
+        "unmade_total": sum(c[k] for k in ("today_unmade", "yesterday_unmade", "older_unmade")),
+        "cycle_made": c["today_made"],
+        "unmade_items": summary["yesterday_unmade_items"] + summary["today_unmade_items"],
+    }
+
+
+def manual_cutoff(body, cfg, slot):
+    now = datetime.fromtimestamp(p.clock(), TZ)
+    date = body.get("date") or now.date().isoformat()
+    time = body.get("time") or (cfg["slots"][slot]["time"] if body.get("date") else now.strftime("%H:%M"))
+    check(isinstance(date, str) and DATE_RE.fullmatch(date), "业务日期无效")
+    check(isinstance(time, str) and TIME_RE.fullmatch(time), "业务时间无效")
+    cutoff = f"{date}T{time}:00" if body.get("date") or body.get("time") else now.strftime("%Y-%m-%dT%H:%M:%S")
+    datetime.fromisoformat(cutoff)
+    return date, cutoff
 
 
 def resolve_destination(db, cfg):
@@ -345,36 +333,9 @@ def resolve_destination(db, cfg):
     return {"room": dest["room"], "group": name, "formal": True, "revision": dest["revision"]}
 
 
-def build_payload(slot, biz_date, summary, dest, max_items, is_test=False):
-    counts = summary["counts"]
-    max_items = max(3, min(10, int(max_items)))
-    items = []
-    truncated_total = 0
-
-    if slot == "night" and counts["today_unmade"] > 0:
-        src = summary["today_unmade_items"]
-        # 1 header + up to 10 items + optional 1 fold line <= 12
-        cap = min(max_items, 10)
-        shown = src[:cap]
-        if counts["today_unmade"] > len(shown):
-            truncated_total = counts["today_unmade"]
-        items = [format_item(raw, idx) for idx, raw in enumerate(shown, 1)]
-    elif slot == "morning" and counts["yesterday_unmade"] > 0:
-        src = summary["yesterday_unmade_items"]
-        older_line = 1 if counts["older_unmade"] > 0 else 0
-        # Reserve 1 line for header, optional 1 for older backlog, optional 1 for fold line.
-        # First check if all yesterday_unmade fit without folding:
-        no_fold_cap = min(max_items, 12 - 1 - older_line)
-        if counts["yesterday_unmade"] <= len(src) and counts["yesterday_unmade"] <= no_fold_cap:
-            shown = src[: counts["yesterday_unmade"]]
-            truncated_total = 0
-        else:
-            fold_cap = min(max_items, 12 - 1 - older_line - 1)
-            shown = src[: max(1, fold_cap)]
-            if counts["yesterday_unmade"] > len(shown):
-                truncated_total = counts["yesterday_unmade"]
-        items = [format_item(raw, idx) for idx, raw in enumerate(shown, 1)]
-
+def build_payload(slot, biz_date, summary, dest, is_test=False):
+    r = reminder_data(summary)
+    shown = [] if slot == "evening" else r["unmade_items"][:min(15, r["unmade_total"])]
     return {
         "slot": slot,
         "date": biz_date,
@@ -382,13 +343,9 @@ def build_payload(slot, biz_date, summary, dest, max_items, is_test=False):
         "formal": bool(dest["formal"]),
         "revision": int(dest["revision"]),
         "is_test": bool(is_test),
-        "today_total": counts["today_total"],
-        "today_made": counts["today_made"],
-        "today_unmade": counts["today_unmade"],
-        "yesterday_unmade": counts["yesterday_unmade"],
-        "older_unmade": counts["older_unmade"],
-        "items": items,
-        "truncated_total": truncated_total,
+        "unmade_total": r["unmade_total"],
+        "cycle_made": r["cycle_made"],
+        "items": [format_item(item) for item in shown],
     }
 
 
@@ -449,7 +406,7 @@ def test_run_id(biz_date, slot, target_group, nonce=None):
 
 def _can_deliver(db, now):
     device = p.cfg(db, "device", {})
-    if not device.get("reminder37"):
+    if not device.get("reminderCycle"):
         return False
     if now - device.get("at", 0) > 22:
         return False
@@ -462,7 +419,7 @@ def _can_deliver(db, now):
 
 
 def deliver_pending(db, now):
-    """Promote one pending_enqueue reminder into `jobs` when queue is idle and B supports reminder37."""
+    """Promote one pending_enqueue reminder into `jobs` when queue is idle and B supports reminderCycle."""
     # Expire pending_enqueue items past their 30-minute grace window.
     for row in db.execute(
         "SELECT id, scheduled_at, created_at FROM work_reminder_runs WHERE status='pending_enqueue'"
@@ -671,7 +628,7 @@ def tick(path, now=None, fetcher=None):
     results = []
     for run_id, biz_date, slot, scope, sched_ts, prev_attempts in to_fetch:
         try:
-            summary = fetch_fn(biz_date, scope, 20)
+            summary = fetch_fn(biz_date, scope, 20, slot=slot, morning_time=cfg["slots"]["morning"]["time"])
             results.append((run_id, biz_date, slot, sched_ts, prev_attempts, summary, ""))
         except Exception as exc:
             msg = str(exc) if isinstance(exc, ValueError) else f"ERP拉取异常({type(exc).__name__})"
@@ -702,7 +659,7 @@ def tick(path, now=None, fetcher=None):
                 )
                 continue
 
-            count = pending_count(slot, summary)
+            count = reminder_data(summary)["unmade_total"]
             slot_cfg = cfg["slots"][slot]
             if count == 0 and slot_cfg.get("skip_zero", True):
                 db.execute(
@@ -716,7 +673,7 @@ def tick(path, now=None, fetcher=None):
 
             try:
                 dest = resolve_destination(db, cfg)
-                payload = build_payload(slot, biz_date, summary, dest, cfg["max_items"], is_test=False)
+                payload = build_payload(slot, biz_date, summary, dest, is_test=False)
                 text = render(make_task(payload, dest["room"], "0000"))
             except ValueError as exc:
                 db.execute(
@@ -792,8 +749,6 @@ def _validate_save(db, b):
     check(type(b.get("enabled")) is bool, "总开关格式错误")
     scope = b.get("scope")
     check(scope in SCOPES, "筛选口径无效")
-    max_items = b.get("max_items")
-    check(type(max_items) is int and 3 <= max_items <= 10, "折叠上限须为 3 至 10")
     day_mode = b.get("day_mode", "daily")
     check(day_mode in DAY_MODES, "生效日策略无效")
     skip = b.get("skip", [])
@@ -829,7 +784,6 @@ def _validate_save(db, b):
         enabled=b["enabled"],
         target_group=target_group,
         scope=scope,
-        max_items=max_items,
         day_mode=day_mode,
         skip=clean_skip,
         slots=clean_slots,
@@ -899,10 +853,7 @@ def admin(path, b, actor, fetcher=None):
             cfg = settings(db)
             scope = b.get("scope", cfg["scope"])
             check(scope in SCOPES, "筛选口径无效")
-            max_items = b.get("max_items", cfg["max_items"])
-            check(type(max_items) is int and 3 <= max_items <= 10, "折叠上限须为 3 至 10")
-            biz_date = b.get("date") or datetime.fromtimestamp(p.clock(), TZ).date().isoformat()
-            check(isinstance(biz_date, str) and bool(DATE_RE.fullmatch(biz_date)), "业务日期无效")
+            biz_date, as_of = manual_cutoff(b, cfg, slot)
             preview_dest = {
                 "room": 1,
                 "group": ROOMS[0],
@@ -925,9 +876,9 @@ def admin(path, b, actor, fetcher=None):
                 }
             skip_zero = bool(cfg["slots"][slot].get("skip_zero", True))
         # ERP fetch outside SQLite write lock.
-        summary = fetch_fn(biz_date, scope, 20)
-        count = pending_count(slot, summary)
-        payload = build_payload(slot, biz_date, summary, preview_dest, max_items, is_test=False)
+        summary = fetch_fn(biz_date, scope, 20, slot=slot, morning_time=cfg["slots"]["morning"]["time"], as_of=as_of)
+        count = reminder_data(summary)["unmade_total"]
+        payload = build_payload(slot, biz_date, summary, preview_dest, is_test=False)
         text = render(make_task(payload, preview_dest["room"], "0000"))
         return {
             "ok": True,
@@ -937,7 +888,7 @@ def admin(path, b, actor, fetcher=None):
             "itemCount": count,
             "wouldSkipZero": count == 0 and skip_zero,
             "text": text,
-            "counts": summary["counts"],
+            "counts": summary.get("counts", {}),
         }
 
     if op == "reminderTest":
@@ -951,16 +902,14 @@ def admin(path, b, actor, fetcher=None):
             if cfg.get("formal"):
                 check(b.get("confirmFormal") is True, "向正式群试发需要二次确认")
             dest = resolve_destination(db, cfg)
-            biz_date = b.get("date") or datetime.fromtimestamp(p.clock(), TZ).date().isoformat()
-            check(isinstance(biz_date, str) and bool(DATE_RE.fullmatch(biz_date)), "业务日期无效")
+            biz_date, as_of = manual_cutoff(b, cfg, slot)
             scope = cfg["scope"]
-            max_items = cfg["max_items"]
             target_group = cfg["target_group"]
 
         now = p.clock()
         run_id = test_run_id(biz_date, slot, target_group)
         try:
-            summary = fetch_fn(biz_date, scope, 20)
+            summary = fetch_fn(biz_date, scope, 20, slot=slot, morning_time=cfg["slots"]["morning"]["time"], as_of=as_of)
         except Exception as exc:
             err_msg = str(exc) if isinstance(exc, ValueError) else f"ERP拉取异常({type(exc).__name__})"
             with p.store(path) as db:
@@ -974,8 +923,8 @@ def admin(path, b, actor, fetcher=None):
                 )
             raise ValueError(err_msg[:80]) from None
 
-        count = pending_count(slot, summary)
-        payload = build_payload(slot, biz_date, summary, dest, max_items, is_test=True)
+        count = reminder_data(summary)["unmade_total"]
+        payload = build_payload(slot, biz_date, summary, dest, is_test=True)
         preview_text = render(make_task(payload, dest["room"], "0000"))
 
         with p.store(path) as db:

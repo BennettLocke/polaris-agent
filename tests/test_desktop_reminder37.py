@@ -23,16 +23,13 @@ def sample_task(**wr_overrides):
         "formal": False,
         "revision": 0,
         "is_test": False,
-        "today_total": 18,
-        "today_made": 11,
-        "today_unmade": 7,
-        "yesterday_unmade": 2,
-        "older_unmade": 1,
+        "unmade_total": 3,
+        "cycle_made": 1,
         "items": [
-            {"customer": "武夷某茶业", "goods": "半斤岩茶盒", "qty": 500, "tag": "局部UV+烫金"},
-            {"customer": "正岩茶厂", "goods": "一斤礼盒", "qty": 200, "tag": "丝印·特白"},
+            {"customer": "武夷某茶业", "goods": "半斤岩茶盒", "qty": "500", "color": "红金"},
+            {"customer": "正岩茶厂", "goods": "一斤礼盒", "qty": "10.25", "color": ""},
+            {"customer": "示例客户", "goods": "礼盒", "qty": "10", "color": ""},
         ],
-        "truncated_total": 7,
     }
     wr.update(wr_overrides)
     room = 5 if wr["formal"] else 1
@@ -49,29 +46,32 @@ def sample_task(**wr_overrides):
 
 
 def test_contract22_work_reminder_rendering_and_whitelist():
-    # Night with items and fold line
     t_night = sample_task()
-    assert validate(t_night)["text"].startswith("UV工单提醒·晚间 2026-12-25 待做7单\n1. 武夷某茶业 半斤岩茶盒 500套（局部UV+烫金）")
-    assert t_night["text"].endswith("……等共 7 单，其余请看北极星网站")
+    assert validate(t_night)["text"] == """【UV工单提醒 · 晚间清单】2026-12-25
+当前累计待制作共 3 单，以下为前 15 条未完成明细：
+1. 武夷某茶业｜半斤岩茶盒（红金）×500套
+2. 正岩茶厂｜一斤礼盒×10.25套
+3. 示例客户｜礼盒×10套
 
-    # Evening summary
-    t_eve = sample_task(slot="evening", items=[], truncated_total=0)
-    assert t_eve["text"] == "UV工单提醒·傍晚 2026-12-25\n今日共18单，已完成11单，待完成7单\n请安排进度，明细请看北极星网站"
+如有已完成制作的订单，记得及时去「肆计包装」小程序更新状态，感谢配合！"""
+    eve = sample_task(slot="evening", items=[], unmade_total=4, cycle_made=0)
+    assert validate(eve)["text"] == """【UV工单提醒 · 傍晚】2026-12-25
+当前累计未完成共 4 单（今日已完成 0 单）。
+• 如有礼盒还未配送过去，请及时联系我们跟进；
+• 如有已做好的订单，麻烦及时在「肆计包装」小程序更新完成状态，辛苦啦！"""
+    morn = sample_task(slot="morning", items=t_night["work_reminder"]["items"][2:], unmade_total=1, cycle_made=3)
+    assert validate(morn)["text"] == """【UV工单提醒 · 晨间排产】2026-12-25
+早上好！上一轮共已完成 3 单，当前累计还有 1 单未制作，前 15 条待制作明细：
+1. 示例客户｜礼盒×10套
 
-    # Morning with older backlog and test flag on formal group
-    t_morn = sample_task(
-        slot="morning",
-        formal=True,
-        group="UV制作群",
-        revision=2,
-        is_test=True,
-        yesterday_unmade=2,
-        older_unmade=4,
-        truncated_total=0,
-    )
-    lines = t_morn["text"].split("\n")
-    assert lines[0] == "UV工单提醒·遗留 2026-12-25 昨日2单（试发）"
-    assert lines[-1] == "另前日及更早积压 4 单"
+• 请核对一下之前未送过去的礼盒是否已配送到位，如有送到请及时安排制作；
+• 做好后麻烦及时在「肆计包装」小程序更新完成状态！"""
+    for slot in ("night", "morning"):
+        zero = sample_task(slot=slot, items=[], unmade_total=0)["text"]
+        assert "当前暂无待制作" in zero and "明细" not in zero and "其余" not in zero
+        for text in (zero, eve["text"], morn["text"], t_night["text"]):
+            assert "「肆计包装」小程序" in text
+            assert not any(bad in text for bad in ("北极星", "已配送〕", "待配送", "（）", "〔"))
 
     # Rejects free text / tampered text / injection / room 4 / over-limit
     with pytest.raises(ValueError):
@@ -79,10 +79,10 @@ def test_contract22_work_reminder_rendering_and_whitelist():
     with pytest.raises(ValueError):
         render(t_night | {"room": 4})
     for bad in (
-        {"items": [{"customer": "@所有人", "goods": "茶盒", "qty": 10, "tag": ""}]},
-        {"items": [{"customer": "13800138000", "goods": "茶盒", "qty": 10, "tag": ""}]},
-        {"items": [{"customer": "a\nb", "goods": "茶盒", "qty": 10, "tag": ""}]},
-        {"items": [{"customer": "茶业", "goods": "https://x.cn", "qty": 10, "tag": ""}]},
+        {"items": [{"customer": "@所有人", "goods": "茶盒", "qty": "10", "color": ""}]},
+        {"items": [{"customer": "13800138000", "goods": "茶盒", "qty": "10", "color": ""}]},
+        {"items": [{"customer": "a\nb", "goods": "茶盒", "qty": "10", "color": ""}]},
+        {"items": [{"customer": "茶业", "goods": "https://x.cn", "qty": "10", "color": ""}]},
         {"date": "2026/12/25"},
         {"slot": "noon"},
     ):
@@ -92,7 +92,7 @@ def test_contract22_work_reminder_rendering_and_whitelist():
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows C# compiler required")
 def test_csharp_purchase_format_work_reminder_whitelist(tmp_path):
-    t_eve = sample_task(slot="evening", items=[], truncated_total=0)["text"]
+    t_eve = sample_task(slot="evening", items=[])["text"]
     t_night = sample_task()["text"]
     t_morn = sample_task(
         slot="morning",
@@ -100,11 +100,12 @@ def test_csharp_purchase_format_work_reminder_whitelist(tmp_path):
         group="UV制作群",
         revision=2,
         is_test=True,
-        yesterday_unmade=2,
-        older_unmade=3,
-        truncated_total=0,
+        items=[{"customer": "茶" * 12, "goods": "盒" * 16, "color": "红" * 12, "qty": "999999.123456"}]
+        * 15,
+        unmade_total=19,
     )["text"]
-    t_zero = sample_task(slot="morning", yesterday_unmade=0, older_unmade=0, items=[], truncated_total=0)["text"]
+    assert len(t_morn) > 600 and "其余 4 单" in t_morn
+    t_zero = sample_task(slot="morning", unmade_total=0, items=[])["text"]
 
     driver = tmp_path / "CheckReminderFormat.cs"
     driver.write_text(
@@ -122,13 +123,15 @@ class CheckReminderFormat {
         Require(!PurchaseFormat.WorkReminder(eve, 4), "room 4 blocked");
         Require(!PurchaseFormat.WorkReminder(eve, 0), "room 0 blocked");
         Require(!PurchaseFormat.WorkReminder(eve, 205), "room 205 blocked");
-        // Reject free text, @mention, phone number, URL, >36 chars, >12 lines
+        // Reject free text, @mention, phone number, URL, wrong count, wrong sequence
         Require(!PurchaseFormat.WorkReminder("自由发送一条消息\n第二行", 1), "free text");
         Require(!PurchaseFormat.WorkReminder(night + "\n额外自由行", 1), "extra line");
         Require(!PurchaseFormat.WorkReminder(night.Replace("武夷某茶业", "@所有人"), 1), "mention");
         Require(!PurchaseFormat.WorkReminder(night.Replace("武夷某茶业", "13800138000"), 1), "phone");
         Require(!PurchaseFormat.WorkReminder(night.Replace("半斤岩茶盒", "http://a.cn"), 1), "url");
         Require(!PurchaseFormat.WorkReminder("UV工单提醒·傍晚 2026-12-25\n" + new string('盒', 37), 1), "line > 36");
+        Require(!PurchaseFormat.WorkReminder(morn.Replace("其余 4 单","其余 3 单"), 1), "wrong count");
+        Require(!PurchaseFormat.WorkReminder(morn.Replace("15. ","16. "), 1), "wrong sequence");
         string many = "UV工单提醒·晚间 2026-12-25 待做15单";
         for(int i=1;i<=12;i++) many += "\n" + i + ". 茶盒 10套";
         Require(!PurchaseFormat.WorkReminder(many, 1), ">12 lines");
@@ -171,7 +174,7 @@ def test_desktop_flow22_reminder37_and_editor36_and_scanner25():
 
     app = object.__new__(rooms_cls)
     task = sample_task(formal=True, group="UV制作群", revision=2)
-    app.outbox = Mock(editor36=True, reminder37=True)
+    app.outbox = Mock(editor36=True, reminderCycle=True)
     app.outbox.current.return_value = task
     app.finder = NS(
         sync=lambda: {"monitor": True},
