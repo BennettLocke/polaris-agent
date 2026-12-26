@@ -204,11 +204,17 @@ sealed partial class Observer {
     }
     async Task<bool> ClearOwnDraft(IntPtr editor,byte[] snapshot){
         if(snapshot==null)return false;
+        if(await TryClearOwnDraft(editor,snapshot))return true;
+        // Recheck focus, title and the original pixels before any retry.
+        await Task.Delay(160);
+        return await TryClearOwnDraft(editor,snapshot);
+    }
+    async Task<bool> TryClearOwnDraft(IntPtr editor,byte[] snapshot){
         EditorReady(editor);
         using(var b=bound.Paint(3)){
+            if(Same(b,false))return true;
             if(b==null||!title.SequenceEqual(Pixels(b,head))||
                 !SameEntry(snapshot,Pixels(b,entry),entry.Width))return false;
-            if(SameEntry(blank,snapshot,entry.Width))return true;
         }
         uint before=Lab.Tick(),when=unchecked((uint)Environment.TickCount);
         var pos=Cursor.Position;
@@ -550,7 +556,7 @@ sealed partial class Observer {
         Audit(v,submitted?"uncertain":typed?"draft-stop":"defer",cause,submitted,cleared);
         if(failure is OperationCanceledException)throw failure;
 #if LAB22
-        if(!submitted&&typed)await ReportFault(5);
+        if(!submitted&&typed)await ReportFault(cleared?5:6);
         if(submitted&&recovery!=null&&!recovery.Interrupted&&(v.source==5||v.source==8||v.source==9))await ReportFault(4);
 #endif
         if(!submitted&&failure is InvalidOperationException&&
@@ -560,7 +566,7 @@ sealed partial class Observer {
             return true;
         }
         Update("guarded",submitted?"未确认发送，请核对通知记录":typed?
-            (cleared?"草稿已清空，等待重试":"草稿未清空，等待输入框复查"):"画面变化，暂缓发送");
+            (cleared?"草稿已清空，继续处理队列":"草稿未清空，等待输入框复查"):"画面变化，暂缓发送");
         if(submitted)throw new OperationCanceledException();
         if(!(failure is InvalidOperationException))throw failure;
         await Task.Delay(1400);

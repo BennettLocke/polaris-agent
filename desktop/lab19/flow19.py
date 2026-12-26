@@ -114,15 +114,15 @@ def receipt_band(reader, px, crop, diag):
 
 
 def exact_lines(reader, px, box, text, *, draft=False, diag=None):
-    """Only a scrolled draft can omit a prefix. Receipts always need every line."""
+    """Drafts may show either edge. Receipts always need every line."""
     lines = text.split("\n")
     uv = text.startswith("【UV工单提醒 · ")
-    if not (2 <= len(lines) <= (21 if uv else 12)):
+    if not ((1 if draft else 2) <= len(lines) <= (21 if uv else 12)):
         return False
     # The separator before the UV footer has no ink band.
     if uv:
         lines = [line for line in lines if line]
-    if len(lines) < 2:
+    if not draft and len(lines) < 2:
         return False
     ink = box.crop(px).min(2) < (232 if draft else 163)
     rows = np.flatnonzero(ink.any(axis=1))
@@ -130,20 +130,17 @@ def exact_lines(reader, px, box, text, *, draft=False, diag=None):
         return False
     bands = np.split(rows, np.flatnonzero(np.diff(rows) > 3) + 1)
     if diag is not None: diag["bands"] = len(bands)
-    if draft and not uv and len(bands) > len(lines):
-        return False
-    if draft and rows[0] == 0:
-        # Ignore only the top fragment, never the last line.
-        bands = bands[1:]
-    if uv and draft:
-        # Read from the end so soft wraps never borrow text from another logical row.
-        # A scrolled editor may show only a suffix. Require at least three complete bands.
-        expected = [w.clean(line) for line in lines]
-        matched = 0
-        for band in reversed(bands):
-            if not expected or not 9 <= band[-1] - band[0] + 1 <= 27:
-                return False
+    if draft:
+        # Read the current frame only. A clipped first band is not an OCR line.
+        if rows[0] == 0 and bands[0][-1] < 8:
+            bands = bands[1:]
+        def feature(value):
+            return w.clean(value).translate(str.maketrans("｜×X*", "|xxx"))
+        visible = []
+        for band in bands:
             top, bottom = int(band[0]), int(band[-1]) + 1
+            if not 9 <= bottom - top <= 27:
+                return False
             cols = np.flatnonzero(ink[top:bottom].any(axis=0))
             x, end = int(cols[0]), int(cols[-1]) + 1
             if x > 24 or end >= box.width:
@@ -154,37 +151,22 @@ def exact_lines(reader, px, box, text, *, draft=False, diag=None):
                 return Box(box.left + max(0,x-pad), box.top + max(0,top-3),
                            box.left + min(box.width,end+pad), min(box.bottom,box.top+bottom+3))
             part = receipt_band(reader, px, draft_crop, diag)
-            if not part or not expected[-1].endswith(part):
+            if not part:
                 return False
-            expected[-1] = expected[-1][:-len(part)]
-            if not expected[-1]:
-                expected.pop()
-            matched += 1
-        if not expected:
+            visible.append(feature(part))
+        # Every readable character must belong to the same contiguous edge.
+        # Blank separators and visual wraps have no semantic width.
+        seen, expected = "".join(visible), feature(text)
+        if not seen:
+            return False
+        if seen == expected:
             return True
-        if matched < 3 or len(expected) == len(lines):
+        if len(seen) < 8:
             return False
-        gaps = np.diff([b[0] for b in bands])
-        pitch = np.median(gaps)
-        # A single double gap is the blank separator above the footer.
-        regular = abs(gaps - pitch) <= 5
-        if sum(~regular) > 1 or any(abs(gaps[~regular] - 2*pitch) > 5):
-            return False
-        return bool(15 <= pitch <= 35 and bands[0][0] <= pitch + 4
-                    and ink.shape[0] - rows[-1] <= pitch and pitch * len(lines) > ink.shape[0] - 8)
-    if draft and 3 <= len(bands) < len(lines):
-        gaps = np.diff([b[0] for b in bands])
-        pitch = np.median(gaps)
-        if not (15 <= pitch <= 35 and max(abs(gaps - pitch)) <= 5 and bands[0][0] <= pitch + 4
-                and ink.shape[0] - rows[-1] <= pitch and pitch * len(lines) > ink.shape[0] - 8):
-            return False
-        lines = lines[-len(bands):]
-    if len(bands) < len(lines) or (draft and len(bands) != len(lines)):
+        return expected.startswith(seen) or expected.endswith(seen)
+    lines = [w.clean(line) for line in lines]
+    if not all(lines):
         return False
-    if not draft:
-        lines = [w.clean(line) for line in lines]
-        if not all(lines):
-            return False
     line, merged = 0, ""
     for band in bands:
         if line >= len(lines):
@@ -197,25 +179,19 @@ def exact_lines(reader, px, box, text, *, draft=False, diag=None):
         x, end = int(cols[0]), int(cols[-1]) + 1
         if x > 24 or end >= box.width - (0 if uv else 2) or end - x > len(expected) * 21 + 10:
             return False
-        if draft and ink[top:bottom, end-1].sum() >= 19 and not ink[top:bottom, end-2].any():
-            end -= 1
         def crop(pad):
             return Box(box.left + max(0,x-pad), box.top + max(0,top-3),
                        box.left + min(box.width,end+pad), min(box.bottom,box.top+bottom+3))
-        if draft:
-            if not (exact(reader, px, crop(4), expected) or exact(reader, px, crop(1), expected)):
-                return False
-        else:
-            part = receipt_band(reader, px, crop, diag)
-            if not part:
-                return False
-            # Nonempty bands and fixed logical lengths leave only one possible
-            # partition. Never carry surplus characters to the next line.
-            merged += part
-            if len(merged) < len(expected) and len(bands) > len(lines):
-                continue
-            if merged != expected:
-                return False
+        part = receipt_band(reader, px, crop, diag)
+        if not part:
+            return False
+        # Nonempty bands and fixed logical lengths leave only one possible
+        # partition. Never carry surplus characters to the next line.
+        merged += part
+        if len(merged) < len(expected) and len(bands) > len(lines):
+            continue
+        if merged != expected:
+            return False
         line += 1
         merged = ""
         if diag is not None:
@@ -313,12 +289,12 @@ def draft_matches(reader, px, entry, text):
     if (
         not len(xx)
         or xx.min() > 24
-        or yy.max() > 43
-        or yy.max() - yy.min() > 28
         or xx.max() > entry.width - 4
         or xx.max() - xx.min() > len(text) * 21 + 10
     ):
         return False
+    if yy.max() > 43 or yy.max() - yy.min() > 28:
+        return exact_lines(reader, px, entry, text, draft=True)
     x = int(xx.max())
     end = x + 1
     # Only trim an isolated end caret, never a glyph or another line.
@@ -331,9 +307,8 @@ def draft_matches(reader, px, entry, text):
         entry.top + int(yy.max()) + 6,
     )
     full = Box(entry.left, line.top, min(entry.right, entry.left + end + 6), line.bottom)
-    if not (exact(reader, px, line, text) or exact(reader, px, full, text)):
-        return False
-    return True
+    return (exact(reader, px, line, text) or exact(reader, px, full, text)
+            or exact_lines(reader, px, entry, text, draft=True))
 
 
 class ReplyRooms(Live):
@@ -454,7 +429,7 @@ class ReplyRooms(Live):
         lines = text.split("\n")
         width = max(sum(10 if ch.isdigit() else 17 for ch in line) for line in lines)
         if text.startswith("【UV工单提醒 · "):
-            width = min(width, 350)  # Long UV lines can wrap in the editor and bubble.
+            width = min(width, 310)  # The narrowest composer is 348 px after insets.
         if entry is None or entry.width < width + 35 or (len(lines)>1 and entry.bottom-entry.top<100):
             return {"state": "size"}
         common = {

@@ -23,9 +23,12 @@ def init(db):
         pass
     db.execute("""CREATE TABLE IF NOT EXISTS editor_events36(
         event TEXT PRIMARY KEY, job TEXT, kind TEXT, phase TEXT, at INTEGER)""")
+    db.execute("CREATE INDEX IF NOT EXISTS editor_events36_job ON editor_events36(job)")
 
 
 KINDS = {
+    "draft_ocr_mismatch": "草稿核验未通过",
+    "send_failed": "发送前检查未通过",
     "editor_busy": "输入框有未发送内容（占用）",
     "wecom_restore_failed": "企微窗口恢复失败（最小化/后台/遮挡）",
     "composer_not_visible": "企微窗口可见但未检测到输入框",

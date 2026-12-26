@@ -280,7 +280,7 @@ def recover_route_cases(db):
 
 def cases(db,offset=0):
     items=[]
-    for r in db.execute("""SELECT f.*,j.state js,j.grant_at,j.data body,j.reason job_reason,a.state delivery,r.reason held
+    for r in db.execute("""SELECT f.*,j.state js,j.grant_at,j.until,j.data body,j.reason job_reason,a.state delivery,r.reason held
         FROM fault232 f LEFT JOIN jobs j ON j.id=f.job LEFT JOIN jobs a ON a.id=f.alert
         LEFT JOIN parallel_run r ON r.item=json_extract(f.detail,'$.id') AND f.code='item-'||r.item
         ORDER BY (f.state='待处理') DESC,f.updated DESC,f.rowid DESC LIMIT 100 OFFSET ?""",(offset,)):
@@ -288,6 +288,9 @@ def cases(db,offset=0):
         retry=bool(d.get("id") and not d.get("demo") and r["state"]=="待处理"
             and r["code"].startswith(("item-","task-")) and (not r["job"] or
             (not r["grant_at"] and r["js"] in ("unsent","lookup_failed","expired","cancelled"))))
+        if (r["reason"] == p.DRAFT_SKIPPED and r["state"] == "待处理" and r["js"] == "review"
+                and not r["grant_at"] and r["until"] > p.clock() + 25 and "work_reminder" in json.loads(r["body"])):
+            retry = True
         history=bool(r["state"]=="已处理" and r["job_reason"]=="已人工结单"
                      and d.get("id") and not r["grant_at"] and not d.get("demo"))
         reason=r["held"] if r["reason"]=="商品资料异常" and r["held"]=="厂家群待核实" else r["reason"]
@@ -402,7 +405,14 @@ def after_state(db,row,state):
         reason={"review":"发送待核对","unsent":"确认未发送","expired":"通知已过期"}.get(state)
         if not reason:
             reason=db.execute("SELECT reason FROM jobs WHERE id=?",(row["id"],)).fetchone()[0]
-        register(db,"task-"+row["id"],reason,job_detail(task),job=row["id"],
+        detail = job_detail(task)
+        if state == "review" and db.execute("SELECT reason FROM jobs WHERE id=?", (row["id"],)).fetchone()[0] == p.DRAFT_SKIPPED:
+            reason = p.DRAFT_SKIPPED
+            group = next((task[k]["group"] for k in ("work_reminder", "channel_reply", "supplier", "center31")
+                          if k in task), None)
+            group = group or (TARGETS[task["room"]-1] if 1 <= task["room"] <= len(TARGETS) else str(task["room"]))
+            detail.update(title=group + " · " + task["text"].splitlines()[0][:80], group=group)
+        register(db,"task-"+row["id"],reason,detail,job=row["id"],
                  alert=state=="lookup_failed" and task["room"]!=4 and not task.get("trial"))
         if task.get("trial") and session(db).get("batch")==row["batch"]:
             stop(db)
@@ -523,6 +533,31 @@ def handle(path,tr,b,actor):
             check(not old or old["state"]!="review","先在通知记录核实发送结果")
             close_case(db,r,b["state"],actor)
             return dict(ok=True)
+        if old and r["reason"] == p.DRAFT_SKIPPED and "work_reminder" in json.loads(old["data"]):
+            task = json.loads(old["data"])
+            now = p.clock()
+            check(old["state"] == "review" and not old["grant_at"] and old["until"] > now + 25,
+                  "提醒已过期或已有提交记录")
+            check(not session(db) and not p.cfg(db, "paused", False), "请先恢复普通队列")
+            p.check_binding(db, task)
+            p.reminder.verify(db, old, task)
+            token = p.digest([task, r["code"], r["revision"]])
+            if op == "casePreview":
+                return dict(token=token, parts=[task])
+            check(op == "caseRetry" and token == b.get("token"), "请重新预览提醒")
+            close_case(db, r, "已重新提交", actor)
+            p.transition(db, old, "cancelled", "已重新提交")
+            key = p.secrets.token_hex(16)
+            db.execute("""INSERT INTO jobs(id,batch,ord,rev,state,created,until,updated,data,actor)
+                          VALUES(?,?,?,1,'queued',?,?,?,?,?)""",
+                       (key, p.secrets.token_hex(8), old["ord"], now, old["until"], now,
+                        p.enc(dict(task, id=key)), actor))
+            db.execute("""UPDATE work_reminder_runs SET job_id=?,status='queued',error='',updated_at=?
+                          WHERE job_id=?""", (key, now, old["id"]))
+            db.execute("INSERT INTO resend VALUES(?,?,?,?,?,?,?,?)",
+                       (key, None, old["id"], r["code"], None, "{}", actor, now))
+            p.log(db, key, "resend-" + r["code"], actor)
+            return dict(ok=True, job=key)
         data=json.loads(r["detail"])
         check(r["code"].startswith(("item-","task-")) and data.get("id") and not data.get("demo"),"请先在进货对照中确认原记录")
         check(not old or old["reason"] != "已人工发送", "已人工发送")

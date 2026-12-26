@@ -81,7 +81,8 @@ def test_scrolled_draft_requires_exact_visible_tail_and_full_receipt():
     source = (Path(__file__).resolve().parents[1] / "desktop/lab19/flow19.py").read_text("utf8")
     tree = ast.parse(source)
     tree.body = [n for n in tree.body if getattr(n, "name", "") in ("draft_matches", "exact_lines")]
-    scope = dict(np=np, Box=lambda *args: args, exact=lambda reader, px, box, text: reader[box[1]] == text)
+    scope = dict(np=np, Box=lambda *args: args, w=SimpleNamespace(clean=lambda s: "".join(s.split())),
+                 receipt_band=lambda reader, px, crop, diag: reader[crop(1)[1]])
     exec(compile(tree, "flow19.py", "exec"), scope)
     entry = SimpleNamespace(width=460, left=0, top=0, bottom=104, crop=lambda px: px)
     px = np.full((104, 460, 3), 255, dtype=np.uint8)
@@ -113,7 +114,7 @@ def test_hotkey_submission_boundary_and_receipt_guards():
     assert worker.index("await Inspect(v,'D')") < worker.index("await Call('G'") < worker.index("delivery.Arm()")
     assert worker.index("delivery.Arm()") < worker.rindex("EditorReady(editor)") < worker.index("uint sent=SendInput(")
     assert worker.index("delivery.Record(sent") < worker.index("await Call('V'") < worker.index("delivery.Confirm()")
-    assert 'if(!submitted&&typed)await ReportFault(5)' in worker
+    assert 'if(!submitted&&typed)await ReportFault(cleared?5:6)' in worker
     assert 'if(submitted)throw new OperationCanceledException()' in worker
     assert 'File.Exists(Service28.Pending)' in (root / "lab18/Worker.cs").read_text("utf8")
     assert '!Retry(++faults,File.Exists(Pending))' in (root / "app/Service.cs").read_text("utf8")
@@ -169,7 +170,7 @@ def uv():
     source = (Path(__file__).resolve().parents[1] / "desktop/lab19/flow19.py").read_text("utf8")
     tree = ast.parse(source)
     tree.body = [n for n in tree.body if getattr(n, "name", "") in (
-        "outgoing_mask", "ReplyRooms", "FrameOCR", "receipt_band", "exact_lines", "card_echo", "old_bubble")]
+        "outgoing_mask", "ReplyRooms", "FrameOCR", "receipt_band", "draft_matches", "exact_lines", "card_echo", "old_bubble")]
     geo = SimpleNamespace(title=1, chat=ReceiptBox(10, 10, 510, 310))
     entry = ReceiptBox(10, 350, 500, 480)
     clock = Mock(return_value=100.)
@@ -458,3 +459,47 @@ def test_center_four_identical_cards(uv, case):
                     "not_outbound": "blue_candidate_rejected"}
         assert result["vCode"] == expected[case] and not uv.app.receipts
     assert uv.watch.read_chat.call_count == int(width == 90)
+
+# 2026-12-26 23:30 百鑫uv-肆计包装对接群, g=13, 342c9c2c7dcc
+EVENING_UV = """【UV工单提醒 · 晚间清单】2026-12-26
+当前累计待制作共 8 单，以下为前 15 条未完成明细：
+1. 天佑｜新一凡3小盒（紫色）×10套
+2. 天佑｜新一凡3小盒（灰色）×10套
+3. 岩润｜见喜半斤（橙色）×12套
+4. 宴袍｜喜悦六小盒（咖色）×4套
+5. 散客｜华礼三小盒 宽版通用（黄色）×5套
+6. 散客｜非凡三小盒（红色）×5套
+7. 谢总｜吉福二三两（红色）×15套
+8. 幸福岩｜茶礼半斤（红色）×10套
+
+如有已完成制作的订单，记得及时去「肆计包装」小程序更新状态，感谢配合！"""
+
+
+@pytest.mark.parametrize("mode", ["tail", "head", "foreign", "middle", "empty"])
+def test_visible_draft_edges(uv, mode):
+    lines = EVENING_UV.splitlines()
+    assert len(lines) == 12
+    parts = [lines[8].replace("×", "x"), lines[9].replace("×", "*"), "",
+             lines[-1][:16], lines[-1][16:32], lines[-1][32:]]
+    if mode == "head":
+        parts = [lines[0], lines[1][:12]]
+    if mode == "foreign":
+        parts[0] = "别的草稿" + parts[0]
+    if mode == "middle":
+        parts = lines[4:7]
+    if mode == "empty":
+        parts = [""]
+    box = ReceiptBox(0, 0, 350, max(100, len(parts)*23+8))
+    for i, part in enumerate(parts):
+        if part:
+            uv.px[7+i*23:21+i*23, 7:7+12*len(part)] = 0
+    def read(image, crop, **kw):
+        part = parts[(crop.top-4)//23].replace("｜", "|")
+        return [SimpleNamespace(text=part, score=.99)]
+    uv.app.ocr.read.side_effect = read
+    uv.app.offer = (13, "342c9c2c7dcc", EVENING_UV, 76.)
+    uv.composer.return_value = ("draft", box, None)
+    result = uv.app.action(uv.frame, 13, "D")
+    assert result["state"] == ("ready" if mode in ("head", "tail") else "draft")
+    uv.composer.assert_called_once()
+    uv.watch.detect_scroll_thumb.assert_not_called()

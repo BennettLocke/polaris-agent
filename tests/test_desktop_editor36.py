@@ -587,7 +587,8 @@ class TestDriver {
     assert "CSHARP_OK" in res.stdout
 
 
-def test_draft_stop_retries_original_queued_ticket_before_any_grant():
+@pytest.mark.parametrize("fault,kind", [(5, "draft_ocr_mismatch"), (6, "editor_clear_failed")])
+def test_draft_stop_retries_original_queued_ticket_before_any_grant(fault, kind):
     reply = Mock(side_effect=[{"state": "blank"}, {"state": "draft"}])
     unit = load_unit("PurchaseRooms", extra_scope={"ReplyRooms": NS(action=reply), "validate": lambda j: j})
     app = object.__new__(unit.PurchaseRooms)
@@ -600,8 +601,9 @@ def test_draft_stop_retries_original_queued_ticket_before_any_grant():
     assert app.action(None, 2, "D")["state"] == "draft"
     assert app.authorize(2)["state"] == "expired"
     app.outbox.grant.assert_called_once_with(task, "checkTake")
-    assert app.report_fault(2, 5)["state"] == "reported"
-    app.outbox.editor_event.assert_called_once_with(task, "editor_busy", "E")
+    assert app.report_fault(2, fault)["state"] == "reported"
+    app.outbox.editor_event.assert_called_once_with(task, kind, "E")
+    app.outbox.health.outcome.assert_called_once_with(task, "draft_ocr_mismatch")
     app.outbox.current.assert_not_called()
     assert app.report_fault(2, 5)["state"] == "idle"
     assert app.purchase is app.offer is None
