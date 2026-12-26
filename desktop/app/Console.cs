@@ -160,13 +160,19 @@ sealed partial class Console28 : Form {
         TextAt(updates,"设置与更新",32,24,840,55,20,Ink,true);
         var p=Card(updates,32,98,914,280);
         TextAt(p,Host.Name+"    v"+Build.Number,24,18,860,38,15,Ink,true);
-        TextAt(p,"来源  Gitee     /     "+Build.Channel+"     /     "+Build.Commit.Substring(0,10),24,61,820,30,10,Slate);
-        ActionAt(p,"检查更新",24,111,150,()=>Upgrade(false,false),true);
+        TextAt(p,"更新通道     /     "+Build.Channel+"     /     "+Build.Commit.Substring(0,10),24,61,820,30,10,Slate);
+        install=ActionAt(p,"检查更新",24,111,150,()=>Upgrade(false,false),true);
         ActionAt(p,"导入签名包",188,111,150,()=>Upgrade(true,false));
         undo=ActionAt(p,"回退上一版",352,111,150,()=>Upgrade(false,true));undo.Enabled=false;
         ActionAt(p,"选择更新目录",516,111,160,ChooseFolder);
         ActionAt(p,"使用 Gitee",690,111,154,delegate{
-            if(!transition){new Slots(Host.Root).Write("source","");info.Text="已选 Gitee。私有仓库需要本机 Git 已登录。";}
+            if(transition||checking)return;
+            try{
+                var slots=new Slots(Host.Root);
+                slots.Write("source","");slots.Write("https","");
+                url.Clear();pending=null;install.Text="检查更新";
+                info.Text="已选 Gitee。私有仓库需要本机 Git 已登录。";
+            }catch{info.Text="更新源配置保存失败。";}
         });
         info=TextAt(p,"仅确认安装后才切换。可选择局域网目录，或使用本机已登录的 Git 检查更新。",24,170,858,85,11,Slate);
         var log=Card(updates,32,397,914,226);
@@ -176,17 +182,20 @@ sealed partial class Console28 : Form {
         startup=new CheckBox{Text="登录 Windows 后启动北极星并收进托盘",Bounds=new Rectangle(25,14,820,37)};
         log.Controls.Add(startup);
 #endif
-        history=TextAt(log,"",24,61,862,147,10,Slate);
+        ControlsCard(log);
+        history=TextAt(log,"",24,155,862,65,10,Slate);
     }
     void RefreshHistory(bool showSource=true){
         var slots=new Slots(Host.Root);
-        if(showSource&&!transition&&File.Exists(slots.FileAt("source"))){
+        if(showSource&&!transition&&pending!=null)info.Text="已验证 v"+pending.version+"，点击安装并重启。";
+        else if(showSource&&!transition&&url.Text!="")info.Text="HTTPS 优先，连接失败时尝试已选目录。清空地址并保存可关闭在线检查。";
+        else if(showSource&&!transition&&File.Exists(slots.FileAt("source"))){
             string source=File.ReadAllText(slots.FileAt("source"));
             if(source!="")info.Text="当前更新目录  "+source;
         }
         undo.Enabled=slots.state.previous!=""&&!transition;
         string f=slots.FileAt("events.log");
-        try{history.Text=File.Exists(f)?String.Join("\r\n",File.ReadLines(f).Reverse().Take(5)):"还没有更新或恢复记录。";}
+        try{history.Text=File.Exists(f)?String.Join("\r\n",File.ReadLines(f).Reverse().Take(2)):"还没有更新或恢复记录。";}
         catch(IOException){history.Text="运行记录正在写入。";}
     }
     bool Confirm(string message){return MessageBox.Show(this,message,Host.Name,MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes;}
@@ -197,7 +206,7 @@ sealed partial class Console28 : Form {
             if(picker.ShowDialog(this)!=DialogResult.OK)return;
             try{
                 new Slots(Host.Root).Write("source",picker.SelectedPath);
-                info.Text="已选择更新目录。点击检查更新读取此目录内的签名包。";
+                info.Text=Setting("https","")==""?"已选择更新目录。点击检查更新读取此目录内的签名包。":"已选择 HTTPS 连接失败时使用的目录。";
             }catch{info.Text="未能保存目录。";}
         }
     }
@@ -207,6 +216,7 @@ sealed partial class Console28 : Form {
     }
     async void Upgrade(bool local,bool back){
         if(transition||service.Stopping||migrating)return;
+        if(checking){info.Text="后台正在检查更新，请稍候。";return;}
         if(desk.Editing){info.Text="请先完成当前操作并保存修改。";return;}
         transition=true;
         try{
@@ -227,12 +237,15 @@ sealed partial class Console28 : Form {
                     string saved=File.ReadAllText(slots.FileAt("source"));
                     if(saved!="")dir=saved;
                 }
-                var p=await Task.Run(()=>dir==null&&Gitee.Installed?Gitee.Download(slots):Feed.Download(slots,dir));
+                string endpoint=local?"":Setting("https","");
+                var p=(!local?pending:null)??await Task.Run(()=>endpoint!=""?Feed.Online(slots,endpoint,dir):
+                    dir==null&&Gitee.Installed?Gitee.Download(slots):Feed.Download(slots,dir));
                 if(!await Task.Run(()=>Host.StartAndWait(slots.PathFor(p.sha,Host.StartPath),"--self-test",30000)))
                     throw new InvalidDataException("新版预检未通过");
                 id=p.sha;description="安装 v"+p.version;
             }
-            if(!Confirm(description+" 并重启北极星？将保留本机记录，网站账号需重新登录。")){info.Text="已取消切换。";return;}
+            bool oneClick=!local&&!back&&pending!=null&&id==pending.sha;
+            if(!oneClick&&!Confirm(description+" 并重启北极星？将保留本机记录，网站账号需重新登录。")){info.Text="已取消切换。";return;}
             if(desk.Editing){info.Text="有操作尚未完成，暂不更新。";return;}
             if(service.Stopping){info.Text="请等当前操作完成后再更新。";return;}
             Navigate(6);
@@ -260,7 +273,6 @@ sealed partial class Console28 : Form {
             Error("无法更改自启。请确认旧版登录自启已关闭，并检查权限。");
         }
     }
-    void BringBack(){Show();WindowState=FormWindowState.Normal;Activate();}
     async void Exit(){
         if(transition||service.Stopping||migrating)return;
         if(desk.Editing){
@@ -290,6 +302,7 @@ sealed partial class Console28 : Form {
         finally{PaintState();}
     }
     protected override void WndProc(ref Message m){
+        if(m.Msg==0x312&&recallId!=0&&m.WParam.ToInt32()==recallId){BringBack();return;}
         if(m.Msg==0x312&&m.WParam.ToInt32()==10&&hotkey){
             service.Stop(true);PaintState();return;
         }
@@ -316,7 +329,7 @@ sealed partial class Console28 : Form {
             try{EnsureStopKey();service.Start(true);}
             catch(Exception ex){new Slots(Host.Root).Log(ex is InvalidOperationException?ex.Message:"执行器未恢复，请核实工位环境");}
         }
-        PaintState();pulse.Start();Host.Ready(run);
+        PaintState();pulse.Start();Host.Ready(run);StartControls();
     }
     string lastAlarm="";
     void Tick(object sender,EventArgs e){
@@ -324,7 +337,7 @@ sealed partial class Console28 : Form {
 #if !PREVIEW && !QA28
         if(service.Available)StationTick();
 #endif
-        service.Pulse();PaintState();
+        service.Pulse();PaintState();CheckOnline();
         var warning=service.Alarm;
         if(!String.IsNullOrEmpty(warning)&&lastAlarm!=warning&&tray!=null)
             tray.ShowBalloonTip(10000,"北极星 · 工位提醒",warning,ToolTipIcon.Warning);
@@ -333,7 +346,9 @@ sealed partial class Console28 : Form {
     }
     protected override void Dispose(bool disposing){
         if(disposing&&!IsDisposed){
-            pulse.Dispose();
+            pulse.Dispose();guardTimer.Dispose();
+            Application.RemoveMessageFilter(this);
+            if(recallId!=0)UnregisterHotKey(Handle,recallId);
             if(hotkey){UnregisterHotKey(Handle,10);hotkey=false;}
             if(tray!=null){tray.Visible=false;tray.Dispose();}
             if(opener!=null)opener.Dispose();

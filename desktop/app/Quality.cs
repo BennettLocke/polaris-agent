@@ -22,7 +22,8 @@ static class Quality {
                 var timer=new System.Windows.Forms.Timer{Interval=1300};
                 timer.Tick+=delegate{
                     timer.Stop();
-                    if(!ui.Visible&&File.Exists(At(run+".ready")))File.WriteAllText(At("tray-ok"),"yes");
+                    if(!ui.Visible&&File.Exists(At(run+".ready")))
+                        File.WriteAllText(At("tray-ok"),ui.RecallCheck().ToString());
                     System.Windows.Forms.Application.Exit();
                 };
                 timer.Start();
@@ -85,12 +86,72 @@ static class Quality {
         }catch(Exception e){File.WriteAllText(At("service-report"),e.ToString());return 8;}
     }
 #endif
+    static void DesktopRules(){
+        var clock=new IdleClock();
+        Assert(!clock.Due(0,false,false)&&!clock.Due(30000,false,false));
+        Assert(!clock.Due(30001,true,false)&&!clock.Due(45000,true,false));
+        clock.Touch(45000);
+        Assert(!clock.Due(59999,true,false)&&clock.Due(60000,true,false));
+        Assert(!clock.Due(80000,true,true)&&!clock.Due(100000,true,false));
+        Assert(!clock.Due(130000,false,false));
+        Assert(Console28.RegisterRecall("Ctrl + Alt + P",(mods,k)=>mods==0x4003&&k=='P'));
+        Assert(Console28.RegisterRecall("shift+x",(mods,k)=>mods==0x4004&&k=='X'));
+        Assert(!Console28.RegisterRecall("ctrl+alt+p",(mods,k)=>false));
+        foreach(string bad in new[]{"F10","Ctrl+Ctrl+A","Ctrl+","Alt+11","Foo+P"})
+            Assert(!Console28.RegisterRecall(bad,(mods,k)=>true));
+
+        var guard=new WindowGuard();
+        guard.Pause(0,1);
+        Assert(guard.Waiting(299999,1)&&guard.Waiting(300000,2));
+        Assert(guard.Waiting(599999,2)&&!guard.Waiting(600000,2));
+        var screen=new System.Drawing.Rectangle(0,0,2560,1440);
+        var zone=new System.Drawing.Rectangle(1325,0,1235,1400);
+        var work=new WindowGuard.Window{process="AliWorkbench",cls="Qt5152QWindowIcon",title="千牛工作台",
+            box=new System.Drawing.Rectangle(17,6,1319,680)};
+        var chat=new WindowGuard.Window{process="AliWorkbench",cls=work.cls,title="",
+            box=new System.Drawing.Rectangle(16,687,1310,677)};
+        var main=new WindowGuard.Window{process="WXWork",cls="WeWorkWindow",title="企业微信",box=zone};
+        var bar=new WindowGuard.Window{process="AliWorkbench",cls="Qt5152QWindowToolSaveBits",title="",
+            box=new System.Drawing.Rectangle(1735,20,370,127)};
+        var ime=new WindowGuard.Window{process="ctfmon",cls="CiceroUIWndFrame",title="",
+            box=new System.Drawing.Rectangle(1500,30,180,36)};
+        var group=new WindowGuard.Window{process="WXWork",cls="WeWorkConversationWindow",box=zone};
+        var frame=new System.Collections.Generic.List<WindowGuard.Window>{work,chat,main,group,bar,ime};
+        var layout=WindowGuard.Capture(frame);
+        Assert(layout.Length==3&&layout[2].Bounds==zone);
+        frame.Add(chat);Deny(()=>WindowGuard.Capture(frame));frame.RemoveAt(frame.Count-1);
+        main.box.Offset(25,14);chat.box.Offset(-10,0);work.box.Offset(0,20);
+        int moved=0;
+        WindowGuard.Restore(layout,frame,b=>screen,(w,dest)=>{
+            Assert(w!=group);
+            if(w==ime||w==bar)Assert(!dest.IntersectsWith(zone)&&screen.Contains(dest));
+            else Assert(dest==layout[w==main?2:w==chat?1:0].Bounds);
+            w.box=dest;moved++;
+        });
+        Assert(moved==5);
+        WindowGuard.Restore(layout,frame,b=>screen,(w,dest)=>Assert(false));
+        bar.title="登录验证";bar.box.Offset(600,0);
+        Assert(!WindowGuard.Escape(bar,zone,screen).HasValue);
+    }
     internal static int Verify(){
         try{
             string dir=Environment.GetEnvironmentVariable("POLARIS_QA_PATH");
             string source=Path.Combine(dir,"dist","preview");
             string json=File.ReadAllText(Path.Combine(source,"latest.json"));
+            DesktopRules();
             var p=Package.Parse(json);
+            var uri=Feed.Endpoint("https://example.invalid/stable/latest.json");
+            Assert(new Uri(uri,p.sha+".exe").AbsolutePath=="/stable/"+p.sha+".exe");
+            foreach(string bad in new[]{"http://example.invalid/latest.json","file:///latest.json",
+                "https://example.invalid/file","https://user@example.invalid/latest.json","https://example.invalid/latest.json?q"})
+                Deny(()=>Feed.Endpoint(bad));
+            Deny(()=>Package.Parse(json.Replace("signature","missing")));
+            Deny(()=>Package.Parse(json.Replace(p.commit,new string('a',40))));
+            bool fallback=false;
+            Deny(()=>Feed.WithFallback(()=>{throw new InvalidDataException();},()=>{fallback=true;return p;},true));
+            Deny(()=>Feed.WithFallback(()=>{throw new System.Net.WebException("TLS",System.Net.WebExceptionStatus.TrustFailure);},
+                ()=>{fallback=true;return p;},true));
+            Assert(!fallback);
             Assert(p.version=="0.29.1");
             var slots=new Slots(At("checks"));
             var stable=new Slots(Path.Combine(dir,"stable"));
@@ -114,6 +175,8 @@ static class Quality {
             Assert(Service28.Retry(2,false)&&!Service28.Retry(3,false)&&!Service28.Retry(1,true));
             Assert(Feed.Download(slots,null).sha==p.sha);
             Assert(Gitee.Installed&&Gitee.Download(slots).sha==p.sha);
+            Assert(Feed.WithFallback(()=>{throw new System.Net.WebException("offline",System.Net.WebExceptionStatus.Timeout);},
+                ()=>Feed.Download(slots,source),true).sha==p.sha);
             Assert(Feed.Download(slots,source).sha==p.sha);
             Assert(slots.state.current=="base");
             slots.Begin(p.sha,baseline);slots.BeforeLaunch();

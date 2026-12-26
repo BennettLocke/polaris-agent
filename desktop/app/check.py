@@ -11,6 +11,7 @@ from threading import Thread
 
 from build import build, HERE
 from publish import upload,git
+from https_release import inventory
 
 
 def main():
@@ -29,6 +30,9 @@ def main():
         source = root/"dist/preview"
         package = json.loads((source/"latest.json").read_text("utf8"))
         sha = package["sha"]
+        files = inventory(source, "preview", rev)
+        assert [f.name for f in files] == [sha+".exe", "latest.json"]
+        assert (source/"SHA256SUMS").read_text("ascii").startswith(sha+"  ")
         data = root/"preview"
         data.mkdir()
         bare=root/"qa.git"
@@ -80,8 +84,10 @@ def main():
         pointer=data/"versions.json"
         old,up="0.29.0","0.29.1"
         (data/"scenario").write_text("tray")
-        assert run()==0 and (data/"tray-ok").read_text()=="yes"
-        print("tray OK",flush=True)
+        assert run()==0
+        recall_ms = int((data/"tray-ok").read_text())
+        print("tray OK, WM_HOTKEY recall", recall_ms, "ms", flush=True)
+        assert recall_ms < 100
         for scenario,expected in (("success",[up]),("manual",[up,old]),
                                   ("bad-start",[up,old]),("crash",[up,up,up,old])):
             (data/"scenario").write_text(scenario)
