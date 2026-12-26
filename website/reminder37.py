@@ -736,7 +736,13 @@ def snapshot(db):
                 "updatedAt": r["updated_at"],
             }
         )
+    try:
+        resolve_destination(db, cfg)
+        binding = "verified" if cfg["formal"] else "test"
+    except ValueError:
+        binding = "pending" if cfg["pending"] else "invalid"
     return {
+        "binding": binding,
         "config": cfg,
         "env": env_status(),
         "runs": runs,

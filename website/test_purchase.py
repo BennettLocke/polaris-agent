@@ -104,6 +104,77 @@ class Purchases(unittest.TestCase):
         self.assertEqual(self.b("scan25",**self.rScan).status_code,200)
         self.body25=dict(self.body24,room=5,revision=1)
 
+    def test_notify_watchdog(self):
+        event=dict(room=4,state="failed",code="draft_ocr_mismatch",duration_sec=30,
+                   failures=2,summary="发送连续失败，请复核")
+        self.assertTrue(self.b(desk="ready",current=4,watchdog=event).json["watchdogAck"])
+        data=self.c.get(self.api+"?view=device").json["device"]
+        self.assertEqual(data["incidents"][0]["problem"]["title"],"草稿回读校验未通过")
+        self.assertEqual(p.watch_problem(dict(event,state="missing",code="missing"))["title"],"未找到企微窗口")
+
+    def test_notify_versions_rules(self):
+        with console.transaction(self.path) as q:
+            q("UPDATE polaris_device SET version='0.37.0'")
+        self.c.application.config["RELEASES"] = lambda: {"a":dict(version="0.9.0"), "b":dict(version="0.37.1")}
+        with patch.dict(os.environ, POLARIS_STABLE_MANIFEST=self.path+".manifest"):
+            self.assertEqual(self.get()["device"]["client_version"],"0.37.0")
+            for version in ("0.37.1","0.38.2"):
+                res = self.c.post("/api/polaris-agent/purchase",
+                    json=dict(op="poll", worker="0.25.1", station=self.sid, editor36=True, qianniu=True),
+                    headers={"Authorization":"Bearer "+self.key, "X-Polaris-Client":version})
+                self.assertEqual(res.status_code,200)
+                d = self.get()["device"]
+                self.assertEqual(d["client_version"],version)
+                self.assertEqual(d["latest_release_version"],"0.37.1")
+                self.assertEqual(d["online_status"],"online")
+                self.assertTrue(any(r["name"]=="千牛转接提醒" and r["state"]=="已开启" for r in d["active_rules"]))
+            with open(self.path+".manifest","w") as f:
+                f.write(p.enc(dict(channel="stable",version="0.40.0")))
+            with console.transaction(self.path) as q:
+                q("UPDATE polaris_device SET seen=1")
+            d = self.get()["device"]
+            self.assertEqual((d["online_status"],d["latest_release_version"]),("offline","0.40.0"))
+
+    def test_notify_close_without_job(self):
+        with p.store(self.path+".orders") as db:
+            p.center.register(db,"item-88","厂家未绑定群",dict(id=88,vendor=5),alert=False)
+        body=dict(job_ids=[],case_ids=["item-88","missing"])
+        self.assertEqual(self.post("batchComplete",**body).json,dict(ok=True,completed=1,skipped=1))
+        self.assertEqual(self.post("batchComplete",**body).json["completed"],0)
+        self.assertEqual(self.get()["center"]["openCount"],0)
+
+    def test_notify_close_and_history(self):
+        self.setup_pilot()
+        self.rows=self.rows[:1]
+        self.run_scan()
+        job=self.b().json["job"]
+        self.assertTrue(self.b("unresolved",job).json["ok"])
+        ids=[job["id"],job["id"],"missing"]
+        self.assertEqual(self.post("batchComplete",job_ids=ids).json,dict(ok=True,completed=1,skipped=2))
+        self.assertEqual(self.post("batchComplete",job_ids=ids).json["completed"],0)
+        self.assertEqual(self.post("batchComplete",job_ids=[]).status_code,400)
+        case=self.get()["center"]["cases"][0]
+        self.assertTrue(case["history"])
+        key=dict(id=case["id"],revision=case["revision"],history=True)
+        token=self.post("casePreview",**key).json["token"]
+        self.assertTrue(self.post("caseRetry",token=token,**key).json["ok"])
+        self.assertEqual(self.post("caseRetry",token=token,**key).status_code,400)
+        self.assertEqual(self.get()["today"]["sent"],0)
+
+    def test_notify_complete_skips_active(self):
+        self.queue()
+        jobs=self.get()["jobs"]
+        with p.store(self.path+".orders") as db:
+            for j,code in zip(jobs,["draft_ocr_mismatch","editor_busy"]):
+                p.transition(db,dict(j,data=p.enc(j["data"])),"review",code)
+        jobs=self.get()["jobs"]
+        self.assertEqual(jobs[0]["problem"]["title"],"草稿回读校验未通过")
+        self.assertEqual(self.post("batchComplete",job_ids=[j["id"] for j in jobs]).json,
+                         dict(ok=True,completed=2,skipped=1))
+        for code in p.ERRORS:
+            detail=p.explain(code)
+            self.assertTrue(detail["title"] and detail["reason"] and detail["action"])
+
     def test351_scan_retries_are_diagnostics_only(self):
         self.discover25()
         self.assertTrue(self.poll33(v="0.35.1")["ops351"])
@@ -946,6 +1017,7 @@ class Purchases(unittest.TestCase):
         for op in ("take","submit","uncertain"):self.assertTrue(self.b(op,job).json["ok"])
         c=self.get()["center"]["cases"][0]
         self.assertFalse(c["retry"])
+        self.assertEqual(self.post("batchComplete",job_ids=[job["id"]]).json["skipped"],1)
         self.assertEqual(self.post("casePreview",id=c["id"],revision=c["revision"]).status_code,400)
         self.assertEqual(self.post("caseAction",id=c["id"],revision=c["revision"],state="已忽略").status_code,400)
 

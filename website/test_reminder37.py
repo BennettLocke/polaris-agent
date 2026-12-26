@@ -268,6 +268,8 @@ class Reminder37Tests(unittest.TestCase):
             wr_cfg = res.json["workReminder"]["config"]
             self.assertTrue(wr_cfg["formal"])
             self.assertFalse(wr_cfg["proved"])
+            self.assertEqual(self.get()["workReminder"]["binding"],"pending")
+            self.assertEqual(self.get()["workReminder"]["config"]["target_group"],"UV制作群")
             token = wr_cfg["pending"]
             self.assertEqual(len(token), 16)
 
@@ -312,6 +314,7 @@ class Reminder37Tests(unittest.TestCase):
             )
             wr_cfg = self.get()["workReminder"]["config"]
             self.assertTrue(wr_cfg["proved"])
+            self.assertEqual(self.get()["workReminder"]["binding"],"verified")
             self.assertEqual(wr_cfg["pending"], "")
             self.assertEqual(wr_cfg["room"], uv["room"])
 
