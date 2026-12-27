@@ -135,6 +135,13 @@ def test_csharp_purchase_format_work_reminder_whitelist(tmp_path):
     assert len(t_morn) > 600 and "其余 4 单" in t_morn
     t_zero = sample_task(slot="morning", unmade_total=0, items=[])["text"]
 
+    bag_items = [dict(customer="示例茶庄", color="墨绿", qty="120个"),
+                 dict(customer="山水茶行", color="", qty="60只")]
+    bag_texts = [
+        sample_task(bag_silkscreen=True, slot=slot, items=items, unmade_total=total, is_test=True)["text"]
+        for slot, items, total in (("evening", [], 2), ("night", bag_items, 2),
+                                   ("morning", (bag_items * 8)[:15], 18), ("night", [], 0))
+    ]
     driver = tmp_path / "CheckReminderFormat.cs"
     driver.write_text(
         r'''
@@ -143,6 +150,12 @@ class CheckReminderFormat {
     static void Require(bool ok, string msg){ if(!ok) throw new Exception(msg); }
     public static void Main(string[] args){
         string eve = args[0], night = args[1], morn = args[2], zero = args[3];
+        for(int i=4;i<8;i++) Require(PurchaseFormat.WorkReminder(args[i],1),"bag "+i);
+        Require(!PurchaseFormat.WorkReminder(args[5].Replace("120个","120"),1),"missing unit");
+        Require(!PurchaseFormat.WorkReminder(args[5].Replace("墨绿","@所有人"),1),"bag injection");
+        Require(!PurchaseFormat.WorkReminder(args[5].Replace("茶庄","茶庄｜礼盒"),1),"bag goods");
+        Require(!PurchaseFormat.WorkReminder(args[6].Replace("其余 3 单","其余 4 单"),1),"bag count");
+        Require(!PurchaseFormat.WorkReminder(args[5],4),"bag room");
         Require(PurchaseFormat.WorkReminder(eve, 1), "eve room 1");
         Require(PurchaseFormat.WorkReminder(night, 2), "night room 2");
         Require(PurchaseFormat.WorkReminder(morn, 5), "morn room 5");
@@ -184,7 +197,7 @@ class CheckReminderFormat {
         check=True,
     )
     res = subprocess.run(
-        [str(exe), t_eve, t_night, t_morn, t_zero],
+        [str(exe), t_eve, t_night, t_morn, t_zero, *bag_texts],
         cwd=tmp_path,
         check=True,
         capture_output=True,
@@ -227,3 +240,34 @@ def test_desktop_flow22_reminder37_and_editor36_and_scanner25():
     assert "if(v.source==8)return PurchaseFormat.WorkReminder(v.reply,v.group);" in auto
     assert "v.source==5||v.source==8" in auto
     assert '"工作群"' in scanner
+
+
+def test_bag_structured_whitelist_and_client_poll(tmp_path):
+    from io import BytesIO
+    import json
+    import threading
+    import time
+
+    item = dict(customer="示例茶庄", color="墨绿", qty="120个")
+    for malformed in (dict(item, goods="礼盒"), dict(item, qty="120"),
+                      dict(item, qty="120个\n自由文本"), dict(item, color="@所有人")):
+        with pytest.raises(ValueError):
+            sample_task(bag_silkscreen=True, items=[malformed])
+    with pytest.raises(ValueError):
+        sample_task(bag_silkscreen=1, items=[])
+
+    tree = ast.parse(FLOW_SOURCE)
+    tree.body = [n for n in tree.body if getattr(n, "name", "") == "Outbox"]
+    scope = dict(json=json, time=time)
+    exec(compile(tree, "flow22.py", "exec"), scope)
+    outbox = object.__new__(scope["Outbox"])
+    outbox.folder, outbox.lock = tmp_path, threading.Lock()
+    outbox.watch_enabled = False
+    outbox.reminderCycle = True
+    outbox.proc = NS(stdin=BytesIO(), stdout=BytesIO(b'{"bagSilkscreenReminder":true}\n{}\n'))
+    reply = outbox.call("poll")
+    outbox.bagSilkscreenReminder = reply["bagSilkscreenReminder"]
+    outbox.call("poll")
+    first, second = map(json.loads, outbox.proc.stdin.getvalue().splitlines())
+    assert "bagSilkscreenReminder" not in first and first["reminderCycle"]
+    assert second["bagSilkscreenReminder"] and second["reminderCycle"]

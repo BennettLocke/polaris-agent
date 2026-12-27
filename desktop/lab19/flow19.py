@@ -121,11 +121,11 @@ def receipt_band(reader, px, crop, diag):
 def exact_lines(reader, px, box, text, *, draft=False, diag=None):
     """Drafts use readable evidence anywhere in the visible frame. Receipts always need every line."""
     lines = text.split("\n")
-    uv = text.startswith("【UV工单提醒 · ")
-    if not draft and not 2 <= len(lines) <= (21 if uv else 12):
+    reminder = text.startswith(("【UV工单提醒 · ", "【提袋丝印工单提醒 · "))
+    if not draft and not 2 <= len(lines) <= (21 if reminder else 12):
         return False
-    # The separator before the UV footer has no ink band.
-    if uv:
+    # The separator before the reminder footer has no ink band.
+    if reminder:
         lines = [line for line in lines if line]
     if not draft and len(lines) < 2:
         return False
@@ -230,7 +230,7 @@ def exact_lines(reader, px, box, text, *, draft=False, diag=None):
             return False
         cols = np.flatnonzero(ink[top:bottom].any(axis=0))
         x, end = int(cols[0]), int(cols[-1]) + 1
-        if x > 24 or end >= box.width - (0 if uv else 2) or end - x > len(expected) * 21 + 10:
+        if x > 24 or end >= box.width - (0 if reminder else 2) or end - x > len(expected) * 21 + 10:
             return False
         def crop(pad):
             return Box(box.left + max(0,x-pad), box.top + max(0,top-3),
@@ -243,7 +243,7 @@ def exact_lines(reader, px, box, text, *, draft=False, diag=None):
         merged += part
         if len(merged) < len(expected) and len(bands) > len(lines):
             continue
-        if merged != expected and not (uv and merged.replace("丨", "|") == expected):
+        if merged != expected and not (text.startswith("【UV工单提醒 · ") and merged.replace("丨", "|") == expected):
             return False
         line += 1
         merged = ""
@@ -300,7 +300,7 @@ def card_echo(reader, px, geo, text, diag=None, *, prior=None, current=None):
     line_count=len(text.split("\n"))
     if diag is None:
         diag = {}
-    if not (2<=line_count<=(21 if text.startswith("【UV工单提醒 · ") else 12)):
+    if not (2<=line_count<=(21 if text.startswith(("【UV工单提醒 · ", "【提袋丝印工单提醒 · ")) else 12)):
         diag["code"] = "wrap_mismatch"
         return False
     diag["code"] = "blue_candidate_rejected"
@@ -454,7 +454,7 @@ class ReplyRooms(Live):
         state, entry, _ = composer(px, geo, reader, "",notice_draft=(op=="D" or recovering) and "\n" in text)
         lines = text.split("\n")
         width = max(sum(10 if ch.isdigit() else 17 for ch in line) for line in lines)
-        if text.startswith("【UV工单提醒 · "):
+        if text.startswith(("【UV工单提醒 · ", "【提袋丝印工单提醒 · ")):
             width = min(width, 310)  # The narrowest composer is 348 px after insets.
         if entry is None or entry.width < width + 35 or (len(lines)>1 and entry.bottom-entry.top<100):
             return {"state": "size"}

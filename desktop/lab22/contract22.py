@@ -145,7 +145,7 @@ def _reminder_field(value, limit, optional=False):
 
 
 def work_reminder_text(task):
-    """Structured UV work reminder. Server and B independently render and verify."""
+    """Structured UV or bag silkscreen work reminder. Server and B independently render and verify."""
     x = task["work_reminder"]
     keys = {
         "slot",
@@ -158,6 +158,9 @@ def work_reminder_text(task):
         "cycle_made",
         "items",
     }
+    bag = type(x) is dict and x.get("bag_silkscreen") is True
+    if bag:
+        keys.add("bag_silkscreen")
     check(type(x) is dict and set(x) == keys, "工作提醒结构不完整")
     check(task.get("kind") == "工作提醒" and task.get("items") == [], "工作提醒任务类型错误")
     check(type(task.get("ref")) is str and bool(re.fullmatch(r"[0-9]{4}", task["ref"])), "工作提醒编号无效")
@@ -212,9 +215,16 @@ def work_reminder_text(task):
     check(type(items) is list and len(items) <= min(15, total), "工作提醒清单条数超限")
     title = {"evening": "傍晚", "night": "晚间清单", "morning": "晨间排产"}[slot]
     suffix = "（试发）" if x["is_test"] else ""
-    rows = [f"【UV工单提醒 · {title}】{date}{suffix}"]
+    business = "提袋丝印" if bag else "UV"
+    rows = [f"【{business}工单提醒 · {title}】{date}{suffix}"]
     if slot == "evening":
         check(not items, "傍晚提醒不含明细清单")
+        if bag:
+            rows.extend([
+                f"当前累计未完成共 {total} 单（本轮已完成 {made} 单）。",
+                "如有已做好的订单，麻烦及时在「肆计包装」小程序更新完成状态，辛苦啦！",
+            ])
+            return "\n".join(rows)
         rows.extend([
             f"当前累计未完成共 {total} 单（今日已完成 {made} 单）。",
             "1. 如有礼盒还未配送过去，请及时联系我们跟进；",
@@ -227,14 +237,19 @@ def work_reminder_text(task):
         else:
             status = f"当前累计还有 {total} 单未制作，前 15 条待制作明细：" if total else "当前暂无待制作积压单。"
             rows.append(f"早上好！上一轮共已完成 {made} 单，{status}")
+        fields = {"customer", "color", "qty"} if bag else {"customer", "goods", "color", "qty"}
         for i, item in enumerate(items, 1):
-            check(type(item) is dict and set(item) == {"customer", "goods", "color", "qty"}, "提醒明细无效")
+            check(type(item) is dict and set(item) == fields, "提醒明细无效")
             customer = _reminder_field(item["customer"], 12)
-            goods = _reminder_field(item["goods"], 16)
             color = _reminder_field(item["color"], 12, True)
             qty = item["qty"]
-            check(type(qty) is str and re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{0,5}[1-9])?", qty), "数量无效")
             tag = f"（{color}）" if color else ""
+            if bag:
+                check(type(qty) is str and re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{0,5}[1-9])?(?:[\u3400-\u9fff]{1,4}|[Pp][Cc][Ss]?)", qty), "数量无效")
+                rows.append(f"{i}. {customer}{tag}×{qty}")
+                continue
+            goods = _reminder_field(item["goods"], 16)
+            check(type(qty) is str and re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{0,5}[1-9])?", qty), "数量无效")
             rows.append(f"{i}. {customer}｜{goods}{tag}×{qty}套")
         if total > len(items):
             rows.append(f"其余 {total - len(items)} 单请在「肆计包装」小程序查看")
@@ -242,7 +257,9 @@ def work_reminder_text(task):
         if slot == "night":
             rows.append("如有已完成制作的订单，记得及时去「肆计包装」小程序更新状态，感谢配合！")
         else:
-            if total:
+            if bag and total:
+                rows.append("请按排期安排提袋丝印，辛苦啦！")
+            elif total:
                 rows.append("请核对一下之前未送过去的礼盒是否已配送到位，如有送到请及时安排制作；")
             rows.append("做好后麻烦及时在「肆计包装」小程序更新完成状态！")
     return "\n".join(rows)

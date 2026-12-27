@@ -209,7 +209,8 @@ def uv():
 
 
 @pytest.mark.parametrize("fault", ["", "missing", "wrong", "clipped"])
-def test_uv_15_detail_draft_and_receipt(uv, fault):
+@pytest.mark.parametrize("bag", [False, True])
+def test_uv_15_detail_draft_and_receipt(uv, fault, bag):
     import numpy as np
 
     from desktop.lab22.contract22 import ROOMS, render
@@ -226,6 +227,9 @@ def test_uv_15_detail_draft_and_receipt(uv, fault):
         "cycle_made": 3,
         "items": [item] * 15,
     }
+    if bag:
+        reminder["bag_silkscreen"] = True
+        reminder["items"] = [dict(customer="示例客户", color="红金", qty="120个")] * 15
     text = render(
         {"kind": "工作提醒", "room": 1, "ref": "2201", "items": [], "work_reminder": reminder}
     )

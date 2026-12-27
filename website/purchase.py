@@ -28,6 +28,7 @@ import discovery25 as discovery
 import assurance33 as assurance
 import insights35 as insights
 import reminder37 as reminder
+import bag_reminder
 import channel38 as channel38
 
 
@@ -87,6 +88,7 @@ def store(path):
             insights.migrate_staff(db)
             alerts.init(db)
             reminder.init(db)
+            bag_reminder.init(db)
             channel38.init(db)
             center.recover_route_cases(db)
             for old in db.execute("""SELECT j.*, e.kind ekind FROM jobs j JOIN editor36 e ON j.id=e.job
@@ -493,6 +495,7 @@ def snapshot(db):
         duty=duty.state(db),
         discovery=discovery.state(db),
         workReminder=reminder.snapshot(db),
+        bagReminder=bag_reminder.snapshot(db),
         channel38=channel38.snapshot(db),
         rooms=[dict(r,staff=insights.staff(db)) for r in rooms(db)],
         base=cfg(db, "revision", 1),
@@ -508,6 +511,10 @@ def snapshot(db):
     )
 
 
+def reminder_module(task):
+    return bag_reminder if task.get("work_reminder", {}).get("bag_silkscreen") is True else reminder
+
+
 def check_binding(db, task):
     check(task["config"] == cfg(db, "revision", 1), "群配置已变化")
     if task.get("supplier"):
@@ -515,7 +522,8 @@ def check_binding(db, task):
         check(dest["room"] == task["room"] and dest["name"] == task["supplier"]["group"])
         check(0 < task["supplier"]["revision"] <= dest["revision"], "厂家群待核实")
     if task.get("work_reminder"):
-        dest = reminder.resolve_destination(db, reminder.settings(db))
+        module = reminder_module(task)
+        dest = module.resolve_destination(db, module.settings(db))
         wr = task["work_reminder"]
         check(dest["room"] == task["room"] and dest["group"] == wr["group"]
               and dest["formal"] == wr["formal"] and dest["revision"] == wr["revision"])
@@ -590,7 +598,7 @@ def manage(db, b, user):
         log(db, key, action, user)
         updated_row = db.execute("SELECT * FROM jobs WHERE id=?", (key,)).fetchone()
         center.transition(db, updated_row, new)
-        reminder.on_job_transition(db, updated_row, new, "人工核实")
+        reminder_module(json.loads(updated_row["data"])).on_job_transition(db, updated_row, new, "人工核实")
         channel38.on_job_transition(db, updated_row, new, "人工核实")
     return snapshot(db)
 
@@ -603,7 +611,7 @@ def transition(db, row, state, reason=""):
         alerts.close(db, row["id"], clock())
     log(db, row["id"], state)
     center.transition(db,row,state)
-    reminder.on_job_transition(db, row, state, reason)
+    reminder_module(json.loads(row["data"])).on_job_transition(db, row, state, reason)
     channel38.on_job_transition(db, row, state, reason)
 
 
@@ -712,7 +720,7 @@ def device(db, b, lookup):
             check(b["desk"] in duty.HEALTH and type(b.get("current")) is int and 0<=b["current"]<=204)
             put(db,"desk24",dict(status=b["desk"],room=b["current"],at=current))
         center.recovered(db)
-        put(db, "device", dict(version=b["worker"], client_version=b.get("client_version",""), at=current, station=b["station"],editor36=b.get("editor36") is True,ops33=b.get("ops33") is True,health33=assurance.telemetries(b),ops31=b.get("ops31") is True,supplier30=b.get("supplier30") is True,cards29=b.get("cards29") is True,reminderCycle=b.get("reminderCycle") is True,qianniu=b.get("qianniu") is True,channel38=b.get("channel38") is True))
+        put(db, "device", dict(version=b["worker"], client_version=b.get("client_version",""), at=current, station=b["station"],editor36=b.get("editor36") is True,ops33=b.get("ops33") is True,health33=assurance.telemetries(b),ops31=b.get("ops31") is True,supplier30=b.get("supplier30") is True,cards29=b.get("cards29") is True,bagSilkscreenReminder=b.get("bagSilkscreenReminder") is True,reminderCycle=b.get("reminderCycle") is True,qianniu=b.get("qianniu") is True,channel38=b.get("channel38") is True))
         channel38.deliver_pending(db, current)
     else:
         row = db.execute("SELECT * FROM jobs WHERE id=?", (b["id"],)).fetchone()
@@ -775,11 +783,12 @@ def device(db, b, lookup):
             AND NOT EXISTS(SELECT 1 FROM retries33 WHERE id=jobs.id AND due>?)
             AND NOT EXISTS(SELECT 1 FROM editor36 WHERE job=jobs.id AND (due>? OR NOT ? OR station<>?))
             AND (json_type(data,'$.report33') IS NULL OR ?)
-            AND (json_type(data,'$.work_reminder') IS NULL OR ?)
+            AND (json_type(data,'$.work_reminder') IS NULL OR
+                 CASE WHEN json_type(data,'$.work_reminder.bag_silkscreen') IS NULL THEN ? ELSE ? END)
             AND (json_type(data,'$.channel_reply') IS NULL OR ?)
             AND (json_type(data,'$.qianniu') IS NULL OR ?)
             ORDER BY (json_type(data,'$.report33') IS NOT NULL OR json_type(data,'$.work_reminder') IS NOT NULL OR json_type(data,'$.channel_reply') IS NOT NULL), (created+COALESCE(json_extract(data,'$.priority'),2)*20),rowid LIMIT 1""",
-            (pilot.get("batch"),pilot.get("batch"),current,current,b.get("editor36") is True,b["station"],b.get("ops33") is True,b.get("reminderCycle") is True,b.get("channel38") is True,b.get("qianniu") is True)).fetchone()
+            (pilot.get("batch"),pilot.get("batch"),current,current,b.get("editor36") is True,b["station"],b.get("ops33") is True,b.get("reminderCycle") is True,b.get("bagSilkscreenReminder") is True,b.get("channel38") is True,b.get("qianniu") is True)).fetchone()
         if not row:
             has_pending = bool(db.execute("SELECT 1 FROM jobs WHERE state IN ('queued','reserved','submitted')").fetchone())
             return dict(ok=True, job=None, hasPending=has_pending)
@@ -808,8 +817,10 @@ def device(db, b, lookup):
             if not cfg(db,"device",{}).get("ops31"):return dict(ok=False,reason="upgrade")
             check(task["center31"]==center.target(db),"内部群已更改")
         if "work_reminder" in task:
-            if not cfg(db,"device",{}).get("reminderCycle"):return dict(ok=False,reason="upgrade")
-            reminder.verify(db,row,task)
+            module = reminder_module(task)
+            capability = "bagSilkscreenReminder" if module is bag_reminder else "reminderCycle"
+            if not cfg(db,"device",{}).get(capability):return dict(ok=False,reason="upgrade")
+            module.verify(db,row,task)
         elif "qianniu" in task:
             info = cfg(db, "device", {})
             check(info.get("qianniu") and info["station"] == b["station"])
@@ -926,6 +937,15 @@ def device_status(db, heartbeat, latest, vendors):
     except ValueError:
         status = "待核实"
     add("群路由", "UV 工单提醒", wr["target_group"], status)
+    bag = bag_reminder.settings(db)
+    status = "已关闭"
+    if bag["enabled"]:
+        try:
+            bag_reminder.resolve_destination(db, bag)
+            status = capability("bagSilkscreenReminder")
+        except ValueError:
+            status = "待核实"
+    add("群路由", "提袋丝印工单提醒", bag["target_group"] or "未绑定", status)
     switches = center.config(db)
     labels = [label for k, label in (("sent","送达"),("posted","入库"),("issue","异常")) if switches[k]]
     try:
@@ -1022,6 +1042,8 @@ def register(app, file, transaction, require):
             if op in ("dutySave","dutyTrial"):
                 with store(path) as db:
                     return jsonify(duty.configure(db,b,g.actor))
+            if op in ("bagReminderSave","bagReminderPreview","bagReminderTest"):
+                return jsonify(bag_reminder.admin(path,b,g.actor))
             if op in ("reminderSave","reminderPreview","reminderTest"):
                 return jsonify(reminder.admin(path,b,g.actor))
             if op == "channelSave":
@@ -1085,8 +1107,8 @@ def register(app, file, transaction, require):
                 else {"op","worker","station","scan","events"} if b["op"]=="scan25"
                 else {"op","worker","station","room","group","revision","token","sender","text","at"} if b["op"]=="channel38"
                 else ({"op","worker","station","room","anchor","window"}|({"revision"} if type(b.get("room")) is int and b["room"]>4 else set())) if b["op"].startswith("duty")
-                else ({"op","worker","station","desk","current"} | ({"watchdog"} if "watchdog" in b else set()) | ({"editor36"} if b.get("editor36") is True else set()) | ({"cards29"} if b.get("cards29") is True else set()) | ({"supplier30"} if b.get("supplier30") is True and b.get("cards29") is True else set()) | ({"ops31"} if b.get("ops31") is True and b.get("supplier30") is True else set()) | ({"ops33","health33"} if b.get("ops33") is True and b.get("ops31") is True else set()) | {k for k in ("reminder37", "reminderCycle") if b.get(k) is True} | ({"qianniu"} if b.get("qianniu") is True else set()) | ({"channel38"} if b.get("channel38") is True else set())) if b["op"]=="poll" and "desk" in b
-                else ({"op", "worker", "station"} | ({"editor36"} if b.get("editor36") is True else set()) | {k for k in ("reminder37", "reminderCycle") if b.get(k) is True} | ({"qianniu"} if b.get("qianniu") is True else set()) | ({"channel38"} if b.get("channel38") is True else set())) if b["op"] == "poll"
+                else ({"op","worker","station","desk","current"} | ({"watchdog"} if "watchdog" in b else set()) | ({"editor36"} if b.get("editor36") is True else set()) | ({"cards29"} if b.get("cards29") is True else set()) | ({"supplier30"} if b.get("supplier30") is True and b.get("cards29") is True else set()) | ({"ops31"} if b.get("ops31") is True and b.get("supplier30") is True else set()) | ({"ops33","health33"} if b.get("ops33") is True and b.get("ops31") is True else set()) | {k for k in ("reminder37", "reminderCycle", "bagSilkscreenReminder") if b.get(k) is True} | ({"qianniu"} if b.get("qianniu") is True else set()) | ({"channel38"} if b.get("channel38") is True else set())) if b["op"]=="poll" and "desk" in b
+                else ({"op", "worker", "station"} | ({"editor36"} if b.get("editor36") is True else set()) | {k for k in ("reminder37", "reminderCycle", "bagSilkscreenReminder") if b.get(k) is True} | ({"qianniu"} if b.get("qianniu") is True else set()) | ({"channel38"} if b.get("channel38") is True else set())) if b["op"] == "poll"
                 else {"op", "worker", "station", "room", "id", "tag"}
             )
         )
@@ -1118,7 +1140,7 @@ def register(app, file, transaction, require):
                         b["client_version"] = build
                 result=device(db,b,lookup)
                 if b["op"]=="poll":
-                    result.update(qianniu=True,editor36=True,reminderCycle=True,channel38=True,duty=duty.state(db,True,request.headers.get("X-Global-Staff")=="1"),cards29=True,supplier30=True,ops31=True,ops33=True,ops351=True,ops352=True,ops353=True)
+                    result.update(qianniu=True,editor36=True,reminderCycle=True,bagSilkscreenReminder=True,channel38=True,duty=duty.state(db,True,request.headers.get("X-Global-Staff")=="1"),cards29=True,supplier30=True,ops31=True,ops33=True,ops351=True,ops352=True,ops353=True)
                     result["watchdogAck"]=True
                     result["duty"]["learning35"]=insights.policy(db,result["duty"]["now"])
                     result["duty"]["channel38"]=channel38.policy(db)

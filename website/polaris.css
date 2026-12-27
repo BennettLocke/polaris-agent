@@ -334,6 +334,7 @@
     width: 100%;
     gap: 2px;
     justify-content: space-between;
+    overflow-x: auto;
   }
   .pl-shell > .pk-navigation button {
     font-size: clamp(11px, 3.3vw, 13px);
