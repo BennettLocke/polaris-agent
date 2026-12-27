@@ -837,13 +837,13 @@ def admin(path, b, actor, fetcher=None):
                 check(
                     not db.execute(
                         """SELECT 1 FROM jobs WHERE state IN ('reserved','submitted')
-                           AND json_type(data,'$.work_reminder') IS NOT NULL"""
+                           AND json_type(data,'$.work_reminder') IS NOT NULL AND json_type(data,'$.work_reminder.bag_silkscreen') IS NULL"""
                     ).fetchone(),
                     "有工作提醒正在发送，请稍后切换目标群",
                 )
                 db.execute(
                     """UPDATE jobs SET state='cancelled', updated=?, reason='工作提醒目标群已变更'
-                       WHERE state='queued' AND json_type(data,'$.work_reminder') IS NOT NULL""",
+                       WHERE state='queued' AND json_type(data,'$.work_reminder') IS NOT NULL AND json_type(data,'$.work_reminder.bag_silkscreen') IS NULL""",
                     (p.clock(),),
                 )
             p.put(db, "reminder37", new_cfg)

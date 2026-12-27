@@ -356,6 +356,10 @@ def run_once(path,tr,now):
         p.reminder.tick(path, now)
     except Exception as ex:
         print("reminder37", type(ex).__name__, flush=True)
+    try:
+        p.bag_reminder.tick(path, now)
+    except Exception as ex:
+        print("bag_reminder", type(ex).__name__, flush=True)
     if day>midnight(started) and now-day>=9*3600 and (not yesterday or yesterday[0]<day+9*3600):
         reconcile_period(path,tr,day-DAY,now)
     if not last or now-last[0]>=180:

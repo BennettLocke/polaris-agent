@@ -540,7 +540,7 @@ def handle(path,tr,b,actor):
                   "提醒已过期或已有提交记录")
             check(not session(db) and not p.cfg(db, "paused", False), "请先恢复普通队列")
             p.check_binding(db, task)
-            p.reminder.verify(db, old, task)
+            p.reminder_module(task).verify(db, old, task)
             token = p.digest([task, r["code"], r["revision"]])
             if op == "casePreview":
                 return dict(token=token, parts=[task])
@@ -552,7 +552,8 @@ def handle(path,tr,b,actor):
                           VALUES(?,?,?,1,'queued',?,?,?,?,?)""",
                        (key, p.secrets.token_hex(8), old["ord"], now, old["until"], now,
                         p.enc(dict(task, id=key)), actor))
-            db.execute("""UPDATE work_reminder_runs SET job_id=?,status='queued',error='',updated_at=?
+            table = "bag_reminder_runs" if p.reminder_module(task) is p.bag_reminder else "work_reminder_runs"
+            db.execute(f"""UPDATE {table} SET job_id=?,status='queued',error='',updated_at=?
                           WHERE job_id=?""", (key, now, old["id"]))
             db.execute("INSERT INTO resend VALUES(?,?,?,?,?,?,?,?)",
                        (key, None, old["id"], r["code"], None, "{}", actor, now))

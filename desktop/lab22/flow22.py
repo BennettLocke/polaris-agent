@@ -166,6 +166,8 @@ class Outbox:
                     data["editor36"]=True
                 if getattr(self,"reminderCycle",False):
                     data["reminderCycle"]=True
+                if getattr(self,"bagSilkscreenReminder",False):
+                    data["bagSilkscreenReminder"]=True
                 if getattr(self,"qianniu",False):
                     data["qianniu"]=True
                 if getattr(self,"channel38",False):
@@ -273,6 +275,7 @@ class Outbox:
                 reply = self.call("poll")
                 enabled=getattr(self,"editor36",False)
                 self.editor36=reply.get("editor36") is True
+                self.bagSilkscreenReminder=reply.get("bagSilkscreenReminder") is True
                 self.reminderCycle=reply.get("reminderCycle") is True
                 negotiated = getattr(self, "qianniu", False)
                 self.qianniu = reply.get("qianniu") is True

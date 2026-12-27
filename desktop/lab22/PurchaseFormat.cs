@@ -53,7 +53,7 @@ static class PurchaseFormat {
     const string ReminderChar=@"[A-Za-z0-9.\u3400-\u9fff·+\-/]";
     const string ReminderName=ReminderChar+@"(?:"+ReminderChar+@"| (?="+ReminderChar+@")){0,11}";
     const string ReminderGoods=ReminderChar+@"(?:"+ReminderChar+@"| (?="+ReminderChar+@")){0,15}";
-    static bool ReminderItems(string[] rows,int end,int total){
+    static bool ReminderItems(string[] rows,int end,int total,bool bag){
         int remaining=0;
         if(end>2){
             Match fold=Regex.Match(rows[end-1],@"\A其余 ([1-9][0-9]{0,4}) 单请在「肆计包装」小程序查看\z");
@@ -64,6 +64,8 @@ static class PurchaseFormat {
         for(int i=0;i<count;i++){
             string pat=@"\A"+(i+1)+@"\. "+ReminderName+"｜"+ReminderGoods+"(?:（"+ReminderName+
                 @"）)?×[0-9]{1,6}(?:\.[0-9]{0,5}[1-9])?套\z";
+            if(bag)pat=@"\A"+(i+1)+@"\. "+ReminderName+"(?:（"+ReminderName+
+                @"）)?×[0-9]{1,6}(?:\.[0-9]{0,5}[1-9])?(?:[\u3400-\u9fff]{1,4}|[Pp][Cc][Ss]?)\z";
             if(!Regex.IsMatch(rows[i+2],pat))return false;
         }
         return true;
@@ -73,10 +75,14 @@ static class PurchaseFormat {
         if(s.IndexOf('\r')>=0||s.IndexOf('@')>=0||Regex.IsMatch(s,@"[0-9]{7,}|https?|www",RegexOptions.IgnoreCase))return false;
         string[] rows=s.Split('\n');
         int n=rows.Length;
-        if(n<4||n>21)return false;
-        Match header=Regex.Match(rows[0],@"\A【UV工单提醒 · (傍晚|晚间清单|晨间排产)】20[0-9]{2}-[01][0-9]-[0-3][0-9](?:（试发）)?\z");
+        bool bag=rows[0].StartsWith("【提袋丝印工单提醒 · ",StringComparison.Ordinal);
+        if(n<(bag?3:4)||n>21)return false;
+        Match header=Regex.Match(rows[0],@"\A【(?:UV|提袋丝印)工单提醒 · (傍晚|晚间清单|晨间排产)】20[0-9]{2}-[01][0-9]-[0-3][0-9](?:（试发）)?\z");
         if(!header.Success)return false;
         string title=header.Groups[1].Value;
+        if(bag&&title=="傍晚")return n==3&&Regex.IsMatch(rows[1],@"\A当前累计未完成共 [0-9]{1,5} 单（本轮已完成 [0-9]{1,5} 单）。\z")&&
+            rows[2]=="如有已做好的订单，麻烦及时在「肆计包装」小程序更新完成状态，辛苦啦！";
+        if(n<4)return false;
         if(title=="傍晚")return n==4&&Regex.IsMatch(rows[1],@"\A当前累计未完成共 [0-9]{1,5} 单（今日已完成 [0-9]{1,5} 单）。\z")&&
             rows[2]=="1. 如有礼盒还未配送过去，请及时联系我们跟进；"&&
             rows[3]=="2. 如有已做好的订单，麻烦及时在「肆计包装」小程序更新完成状态，辛苦啦！";
@@ -84,13 +90,13 @@ static class PurchaseFormat {
             if(rows[n-1]!="如有已完成制作的订单，记得及时去「肆计包装」小程序更新状态，感谢配合！"||rows[n-2]!="")return false;
             if(n==4)return rows[1]=="当前暂无待制作未完成工单，辛苦啦！";
             Match night=Regex.Match(rows[1],@"\A当前累计待制作共 ([1-9][0-9]{0,4}) 单，以下为前 15 条未完成明细：\z");
-            return night.Success&&ReminderItems(rows,n-2,int.Parse(night.Groups[1].Value));
+            return night.Success&&ReminderItems(rows,n-2,int.Parse(night.Groups[1].Value),bag);
         }
         if(rows[n-1]!="做好后麻烦及时在「肆计包装」小程序更新完成状态！")return false;
         if(n==4)return rows[2]==""&&Regex.IsMatch(rows[1],@"\A早上好！上一轮共已完成 [0-9]{1,5} 单，当前暂无待制作积压单。\z");
         Match morning=Regex.Match(rows[1],@"\A早上好！上一轮共已完成 [0-9]{1,5} 单，当前累计还有 ([1-9][0-9]{0,4}) 单未制作，前 15 条待制作明细：\z");
-        return morning.Success&&rows[n-3]==""&&rows[n-2]=="请核对一下之前未送过去的礼盒是否已配送到位，如有送到请及时安排制作；"&&
-            ReminderItems(rows,n-3,int.Parse(morning.Groups[1].Value));
+        return morning.Success&&rows[n-3]==""&&rows[n-2]==(bag?"请按排期安排提袋丝印，辛苦啦！":"请核对一下之前未送过去的礼盒是否已配送到位，如有送到请及时安排制作；")&&
+            ReminderItems(rows,n-3,int.Parse(morning.Groups[1].Value),bag);
     }
     internal static bool ChannelReply(string s,int group){
         if(String.IsNullOrEmpty(s)||s.Length>500||group<1||group==4||group>204)return false;
