@@ -44,7 +44,7 @@ type Center = {cases:Fault[];openCount:number;faultTypes:string[];group:string; 
   trial:{manual?:string;count?:number;gap?:number;room?:string;ref?:string;until?:number};
   errors:{ref:string;reason:string;created:number}[]};
 type Report33={day:string;at:number;sent:number;waiting:number;failed:number;missing:number;mismatch:number;duplicate:number;total:number;notices:number;excluded:number};
-type Assurance33={daily:boolean;today:string;reports:Report33[];last:{state?:string;updated?:number};retry:number;alert:string;since:number;auditOK:boolean};
+type Assurance33={layoutProblem?:Problem|null;daily:boolean;today:string;reports:Report33[];last:{state?:string;updated?:number};retry:number;alert:string;since:number;auditOK:boolean};
 type ReminderSlotKey = "evening" | "night" | "morning";
 type ReminderSlotCfg = { enabled: boolean; time: string; skip_zero: boolean };
 type ReminderConfig = {
@@ -134,7 +134,7 @@ export type Data = {
   paused: boolean;
   now: number;
   device: { client_version?:string; latest_release_version?:string; last_seen_at?:number; polling?:boolean;
-    incidents?:{at:number;room:number;problem:Problem}[]; online_status?:string; desk?:string; active_rules?:{section:string;name:string;value:string;state:string}[]; at?: number; version?: string; reminderCycle?: boolean; bagSilkscreenReminder?: boolean; channel38?: boolean; health33?:{v?:string;age?:number;pending?:number;restarts?:number;uptime?:number} };
+    incidents?:{at:number;room:number;problem:Problem}[]; online_status?:string; desk?:string; active_rules?:{section:string;name:string;value:string;state:string}[]; at?: number; version?: string; reminderCycle?: boolean; bagSilkscreenReminder?: boolean; channel38?: boolean; health33?:{layout?:{reason:"window"|"composer"|"tripped";mask:number;failures:number};v?:string;age?:number;pending?:number;restarts?:number;uptime?:number} };
   jobs: Job[];
   today:{total:number;sent:number;waiting:number;review:number;failed:number};
 };
@@ -174,9 +174,9 @@ type Shift={wait:number;config:DutyConfig;rooms:number[];templates:Record<string
 const deskStates:Record<string,string>={
   locked:"桌面已锁定，解锁后自动恢复",background:"企微在后台，等待空闲恢复",missing:"请登录并打开企微",
   minimized:"企微已最小化",restoring:"正在恢复企微",multiple:"请只保留一个企微主窗口",scale:"请使用 100% 缩放",
-  busy:"正在清理输入框",title:"等待识别群聊，请保持企微在已确认的群聊",layout:"等待窗口稳定",ready:"企微正在观察",input:"等待空闲",
+  busy:"正在清理输入框",title:"等待识别群聊，请保持企微在已确认的群聊",layout:"企微布局异常，请检查窗口与聊天页面",ready:"企微正在观察",input:"等待空闲",
   draft:"输入框非空，准备清理",stopped:"B 已停止",blocked:"请检查 B 提示",waiting:"正在复核",scroll:"请回到聊天底部",unknown:"等待桌面状态",
-  wecom_restore_failed:"企微窗口恢复失败，正在重试",composer_not_visible:"未检测到输入框，正在恢复",editor_clear_failed:"输入框清空失败，正在重试",
+  wecom_restore_failed:"企微窗口恢复失败，正在重试",composer_not_visible:"未检测到输入框，请切回可发言群并清除底部遮挡",editor_clear_failed:"输入框清空失败，正在重试",
 };
 const editorFaults:Record<string,string>={
   draft_ocr_mismatch:"草稿核验未通过",
@@ -262,7 +262,7 @@ export function PurchaseContent({visible,tab,view,setBusy,management}:ContentPro
         <button aria-label="刷新通知记录" disabled={busy} onClick={refresh}><RefreshCw size={15}/>刷新</button>
       </div>
     </header>
-    {monitor?.alert&&<div className="o-alert" role="status">{monitor.alert}　从 {short(monitor.since)} 起，请检查{monitor.alert==="设备离线"?" B 的电源、网络和北极星程序。离线期间企微无法发送提醒。":"工位与异常记录。已提交的通知不会重发。"}</div>}
+    {monitor?.layoutProblem?<div className="o-alert" role="status"><strong>{monitor.layoutProblem.title}</strong>　{monitor.layoutProblem.reason}{monitor.layoutProblem.action}</div>:monitor?.alert&&<div className="o-alert" role="status">{monitor.alert}　从 {short(monitor.since)} 起，请检查{monitor.alert==="设备离线"?" B 的电源、网络和北极星程序。离线期间企微无法发送提醒。":"工位与异常记录。已提交的通知不会重发。"}</div>}
     {data?.paused&&<div className="o-alert">队列已暂停，恢复后才会继续核实群名和处理通知。</div>}
     {fetchError&&<div className="o-alert">{fetchError}</div>}
     {error&&<div role="alert" className="o-alert">{error}<button onClick={()=>warn("")}>知道了</button></div>}
@@ -311,11 +311,12 @@ function useResend({data,busy,save}:PanelProps,warn:(message:string)=>void,done?
 
 function Devices({data}:{data:Data}){
   const d=data.device, online=d.online_status==="online";
-  const rules=d.active_rules||[];
+  const rules=d.active_rules||[],layout=d.polling?d.health33?.layout:undefined;
   return <div className="o-stack">
     <article>
       <div className="o-bar"><div className="o-actions"><Monitor size={20}/><h3>B 工位</h3><span className={"o-tag "+(online?"on":"danger")}>{online?"在线":"离线"}</span></div>
-        <small>{d.polling?deskStates[d.desk||"unknown"]:"通知程序未连接"}</small></div>
+        <small>{d.polling?data.assurance?.layoutProblem?.title||deskStates[d.desk||"unknown"]:"通知程序未连接"}</small></div>
+      {layout&&<p>{layout.mask>=0&&<>布局 mask={layout.mask}　</>}输入框自愈失败 {layout.failures}/3 次　{layout.reason==="tripped"?"已熔断，等待人工恢复":data.assurance?.layoutProblem?.action}</p>}
       <div className="n-grid">{[["客户端版本",d.client_version?"v"+d.client_version:"未上报"],["最新发布版本",d.latest_release_version?"v"+d.latest_release_version:"暂无发布信息"],["最近心跳",when25(d.last_seen_at)]].map(([k,v])=><div key={k}><small>{k}</small><strong>{v}</strong></div>)}</div>
     </article>
     <div className="n-rules">{Array.from(new Set(rules.map(r=>r.section))).map(section=><article key={section}><h3>{section}</h3>

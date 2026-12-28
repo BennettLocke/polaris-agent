@@ -132,6 +132,43 @@ static class WindowRestorePlan {
     }
 }
 
+sealed class ComposerBreaker {
+    public const int Limit=3;
+    public const long CooldownMs=60000;
+    public int attempts;
+    public long retryAt;
+    public bool Open {get{return attempts>=Limit;}}
+    public bool Reserve(long now){
+        if(Open||now<retryAt)return false;
+        attempts++;
+        retryAt=now+CooldownMs;
+        return true;
+    }
+    public bool Observe(int mask,string state,bool manual=false){
+        if(attempts==0)return false;
+        if(!manual&&(mask!=15||state=="layout"||state=="composer_not_visible"))return false;
+        attempts=0;retryAt=0;
+        return true;
+    }
+    public static bool Test(){
+        for(int success=1;success<=Limit;success++){
+            var b=new ComposerBreaker();
+            for(int i=0;i<success;i++){
+                long now=i*CooldownMs;
+                if(!b.Reserve(now)||b.Reserve(now+CooldownMs-1)||b.attempts!=i+1)return false;
+            }
+            if(!b.Observe(15,"pending")||b.attempts!=0||!b.Reserve(success*CooldownMs-1))return false;
+        }
+        var stuck=new ComposerBreaker();
+        for(int i=0;i<1509;i++){
+            if(stuck.Reserve(i*CooldownMs)!=(i<Limit)||stuck.Observe(3,"layout"))return false;
+        }
+        if(!stuck.Open||stuck.attempts!=3||stuck.Observe(15,"composer_not_visible"))return false;
+        if(!stuck.Observe(15,"title")||stuck.Open||!stuck.Reserve(0))return false;
+        return stuck.Observe(3,"layout",true)&&stuck.attempts==0;
+    }
+}
+
 static class EditorHealPolicy {
     // Dedicated-station fast clear policy:
     // 1) Require >= 2s without remote admin mouse/keyboard input.
@@ -174,7 +211,37 @@ sealed partial class Observer {
     [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
 
     long retryActivation,retryTrayLaunch,lastRestoreOkAt;
-    int restoreFailures,restoreFlaps,composerRescueTries;
+    int restoreFailures,restoreFlaps;
+    const string BreakerFile="composer-breaker.json";
+    readonly ComposerBreaker breaker=Lab.Get<ComposerBreaker>(Path.Combine(Lab.Run,BreakerFile))??new ComposerBreaker();
+    int layoutMask=-1;
+    long retryBounds;
+    bool checkingRescue;
+
+    void ResetComposer(Frame gate){
+        string reset=Path.Combine(Lab.Control,"reset-composer");
+        bool manual=File.Exists(reset);
+        if(manual)File.Delete(reset);
+        if(breaker.Observe(gate.layoutMask,gate.state,manual)){
+            checkingRescue=false;
+            Lab.Put(BreakerFile,breaker);
+            Lab.Log("restore24",new{at=Lab.Now,action="composer-reset",manual});
+        }
+    }
+    bool CorrectForegroundBounds(){
+        Rect r;
+        if(!GetWindowRect(bound.Handle,out r))return false;
+        var area=Screen.FromHandle(bound.Handle).WorkingArea;
+        if(!WindowRestorePlan.NeedsSizeOrMove(Rectangle.FromLTRB(r.x,r.y,r.right,r.bottom),area))return false;
+        layoutMask=-1;
+        Update("standby","企微外框偏移或尺寸异常，等待自动复位或一键平铺","window_bounds");
+        if(Now>=retryBounds&&Quiet()&&Front()&&!PhysicalInputPressed()){
+            var b=WindowRestorePlan.ComputeNormalBounds(area);
+            retryBounds=Now+30000;
+            SetWindowPos(bound.Handle,IntPtr.Zero,b.Left,b.Top,b.Width,b.Height,0x0004|0x0040);
+        }
+        return true;
+    }
 
     static Stroke[] ClearAttemptKeys(uint time,bool includeDelete){
         if(!includeDelete){
@@ -414,35 +481,18 @@ sealed partial class Observer {
         var up=SendMessageTimeout(hwnd,0x202,IntPtr.Zero,xy,0x22,400,out result);
         return down!=IntPtr.Zero&&up!=IntPtr.Zero;
     }
-    async Task RescueComposer(Frame gate){
-        if(!Front()||PhysicalInputPressed()||!guard.HumanIdle(2000,Now))return;
-        composerRescueTries++;
-        Lab.Log("restore24",new{at=Lab.Now,action="rescue-composer",tryNo=composerRescueTries,state=gate.state});
-        if(DismissOpenMenuSafe())await Task.Delay(60);
-        // Step 1: Click the WeCom left-rail "消息" (Messages) entry (safe left rail, never near close/exit/send).
-        if(bound.W>=400&&bound.H>=320){
-            ClickClientSafe(new Point(30,118));
-            await Task.Delay(350);
-            // Step 2: On second rescue attempt, also click the top conversation row so a chat pane opens.
-            if(composerRescueTries>=2){
-                ClickClientSafe(new Point(150,105));
-                await Task.Delay(350);
-            }
-        }
-        if(composerRescueTries>=2){
-            using(var check=bound.Paint(3)){
-                if(check!=null){
-                    var re=await Call('R',0,0,check);
-                    if(re.state!="layout"&&re.state!="composer_not_visible"){
-                        composerRescueTries=0;
-                        return;
-                    }
-                }
-            }
-            composerRescueTries=0;
-            await ReportFault(2); // composer_not_visible
-            Update("standby","未检测到企微输入框，已上报进入快重试","composer_not_visible");
-        }
+    void RescueComposer(Frame gate){
+        // Reserve before input so even an executor restart cannot issue a fourth click.
+        // The next regular R sample verifies the result (pending frames require Y/N).
+        if(!Quiet()||!Front()||PhysicalInputPressed()||!guard.HumanIdle(2000,Now)||
+           !breaker.Reserve(DateTime.UtcNow.Ticks/TimeSpan.TicksPerMillisecond))return;
+        Lab.Put(BreakerFile,breaker);
+        checkingRescue=true;
+        expected=0;
+        Lab.Log("restore24",new{at=Lab.Now,action="rescue-composer",tryNo=breaker.attempts,state=gate.state,layoutMask});
+        if(DismissOpenMenuSafe())return;
+        // One guarded click per interval. Open Messages first, then the first conversation.
+        ClickClientSafe(breaker.attempts==1?new Point(30,118):new Point(150,105));
     }
     bool bouncingEditor;
     async Task<bool> BounceToSafeRoomAndBack(Frame gate){

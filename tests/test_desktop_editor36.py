@@ -191,6 +191,64 @@ def test_watchdog_poll_negotiation_and_reconnect(tmp_path):
     assert out.health.block[:2]==(4,"busy") and out.health.peek() is None
 
 
+def test_layout_diagnostics_negotiation_and_heartbeat(tmp_path):
+    import collections
+    import io
+    import json
+    from desktop.lab22.contract22 import WATCH_STATES
+    unit=load_unit("HealthWatch","Outbox",extra_scope=dict(
+        collections=collections,json=json,WATCH_STATES=WATCH_STATES))
+    out=object.__new__(unit.Outbox)
+    out.folder=tmp_path
+    out.health=unit.HealthWatch()
+    out.watch_enabled=False
+    out.lock=threading.Lock()
+    out.cards29=out.supplier30=out.ops31=out.ops33=True
+    out.proc=NS(stdin=io.BytesIO(),stdout=io.BytesIO(b"{}\n"*5))
+    for issue,failures,negotiated in [
+        ("composer_not_visible",3,False),("window_bounds",0,True),
+        ("composer_not_visible",2,True),("composer_not_visible",3,True),("",0,True)
+    ]:
+        out.layoutDiagnostics=negotiated
+        (tmp_path/"progress.json").write_text(json.dumps(dict(
+            phase="standby" if issue else "listening",issue=issue,target=4,
+            composerTripped=failures==3,composerFailures=failures,layoutMask=3)))
+        out.call("poll")
+    packets=[json.loads(line) for line in out.proc.stdin.getvalue().splitlines()]
+    assert [p["desk"] for p in packets]==["composer_not_visible","layout","composer_not_visible","composer_not_visible","ready"]
+    assert [p["health33"].get("layout") for p in packets]==[
+        None,dict(reason="window",mask=3,failures=0),dict(reason="composer",mask=3,failures=2),
+        dict(reason="tripped",mask=3,failures=3),None]
+
+
+@pytest.mark.parametrize("mask,state",[(3,"layout"),(15,"title"),(15,"pending")])
+def test_reader_passes_current_mask_to_worker(mask,state):
+    class Rooms:
+        def sample(self,frame,expected):
+            return dict(state=state),None
+    geo=NS(title="title") if mask==15 else None
+    unit=load_unit("PurchaseRooms",extra_scope=dict(flow21=NS(KnowledgeRooms=Rooms),
+        adaptive=NS(locate=lambda pixels:(geo,mask))))
+    app=object.__new__(unit.PurchaseRooms)
+    app.ocr=NS()
+    app.finder=None
+    app.outbox=NS(current=lambda:dict(room=2),editor36=True)
+    gate,_=app.sample(NS(pixels=None,dpi=96),0)
+    assert gate["layoutMask"]==mask
+    assert bool(gate.get("rescue"))==(mask==3)
+
+
+@pytest.mark.parametrize("mask",range(16))
+def test_rescue_only_with_verified_sidebar_and_title(mask):
+    app=object.__new__(load_unit("PurchaseRooms").PurchaseRooms)
+    app.outbox=Mock(editor36=True)
+    app.outbox.current.return_value=dict(room=2)
+    app.read_sample=Mock(return_value=(dict(state="layout",layoutMask=mask),None))
+    assert bool(app.sample(None,0)[0].get("rescue"))==(mask in (3,7,11))
+    app.outbox.current.return_value=None
+    assert not app.sample(None,0)[0].get("rescue")
+
+
 def test_switch_and_navigation_do_not_clear():
     rooms = load_unit("PurchaseRooms").PurchaseRooms
     app = object.__new__(rooms)
@@ -198,7 +256,7 @@ def test_switch_and_navigation_do_not_clear():
     app.outbox = Mock(editor36=True)
     app.outbox.current.return_value = task
     for state in ("scroll", "layout", "title", "page"):
-        app.read_sample = Mock(return_value=({"state": state}, None))
+        app.read_sample = Mock(return_value=({"state": state, "layoutMask": 3 if state=="layout" else 15}, None))
         res = app.sample(None, 2)[0]
         assert res["state"] == state
         if state == "layout":
@@ -483,6 +541,7 @@ class TestDriver {
     public static void Main(){
         Check(InputGuard.Test() == 0, "InputGuard.Test");
         Check(InputGuard.TestSyntheticInput(), "InputGuard.TestSyntheticInput");
+        Check(ComposerBreaker.Test(), "ComposerBreaker.Test");
         Check(WindowRestorePlan.Test(), "WindowRestorePlan.Test");
         Check(EditorHealPolicy.Test(), "EditorHealPolicy.Test");
         // Verify 5s hold (not 15s) and 2s human idle window explicitly.

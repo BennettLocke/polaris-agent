@@ -126,6 +126,7 @@ sealed partial class Observer : StationDesktop {
         public string ticket,reply,vCode;
 #if LAB22
         public int matches,sweep,rescue,ambiguous;
+        public int layoutMask=-1;
         public string query,finger;
 #endif
         public int own;
@@ -167,6 +168,11 @@ sealed partial class Observer : StationDesktop {
         var p=new Progress16{pid=Lab.ProcessId,at=Lab.Now,phase=state,issue=issue,target=observed>0?observed:active,dry=totals.reads,
             recoveries=totals.returns,events=new string[0],hint=GroupName(active)+"  ·  "+note+"\r\n"+
             (hold?"暂缓切群，保留读群进度":ModeLabel)+"    F10 停止",preview=preview};
+#if LAB22
+        p.layoutMask=layoutMask;
+        p.composerFailures=breaker.attempts-(checkingRescue?1:0);
+        p.composerTripped=breaker.Open&&!checkingRescue;
+#endif
         Lab.Put("progress.json",p);
         Lab.Log("trace",new{p.at,p.pid,phase,p.issue,active,expected,hold,reads=totals.reads});
     }
@@ -297,20 +303,34 @@ sealed partial class Observer : StationDesktop {
     }
     async Task<Frame> Observe(){
         Safe();Quiet();
+#if LAB22
+        if(CorrectForegroundBounds())return null;
+#endif
         using(var frame=bound.Paint(3)){
             Require(frame!=null,"screen");
             var gate=await Call('R',expected,0,frame);
 #if LAB22
+            layoutMask=gate.layoutMask;
+            bool failed=checkingRescue;
+            checkingRescue=false;
+            ResetComposer(gate);
+            if(breaker.Open){
+                preview="";
+                Update("standby","输入框连续 3 次自愈失败，已熔断保号。请切回可发言群并清除遮挡，恢复后自动解除","composer_not_visible");
+                if(gate.state=="pending")await Call('N',0,0,null);
+                if(failed)await ReportFault(2);
+                return null;
+            }
             if(gate.state=="editor"){
                 if(bouncingEditor)return null;
-                composerRescueTries=0;
                 Update("standby","检测到输入框非空，准备清理","busy",gate.group);
                 await ResolveEditor(gate,frame,6);
                 preview="";
                 return null;
             }
-            if(gate.rescue==1){
-                await RescueComposer(gate);
+            if(gate.rescue==1||layoutMask==3||layoutMask==7||layoutMask==11){
+                if(gate.rescue==1)RescueComposer(gate);
+                Update("standby","底部输入框缺失或被遮挡，请切回可发言群并清除遮挡","composer_not_visible");
                 preview="";
                 return null;
             }
@@ -343,9 +363,6 @@ sealed partial class Observer : StationDesktop {
                 Update("standby",gate.state=="busy"?"检测到输入框非空，准备清理":gate.state=="composer_not_visible"?"未检测到输入框，准备自动恢复":gate.state=="title"?"当前会话未确认，请切回通知中心或已确认群":"等待聊天画面稳定",gate.state,gate.group);
                 return null;
             }
-#if LAB22
-            composerRescueTries=0;
-#endif
             Require(gate.group>=1&&gate.group<=LastRoom&&(expected==0||expected==gate.group),"group");
             head=BoundsOf(gate.title);chat=BoundsOf(gate.chat);entry=BoundsOf(gate.entry);
             title=Pixels(frame,head);body=Pixels(frame,chat);blank=Pixels(frame,entry);
@@ -571,7 +588,7 @@ sealed partial class Observer : StationDesktop {
 #if LAB19
             if(!SendLedger.Test()||!CheckHotkeys())return 29;
 #if LAB22
-            if(!CheckPasteKeys()||!InputGuard.TestSyntheticInput()||!WindowRestorePlan.Test()||!EditorHealPolicy.Test())return 30;
+            if(!CheckPasteKeys()||!InputGuard.TestSyntheticInput()||!ComposerBreaker.Test()||!WindowRestorePlan.Test()||!EditorHealPolicy.Test())return 30;
 #endif
 #endif
             int code=InputGuard.Test();if(code==0)code=PreviewWait.Test();return code!=0?code:Schedule.Test();

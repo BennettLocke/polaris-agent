@@ -416,6 +416,9 @@ ERRORS = {
     "binding": ("厂家群待核实", "厂家或目标群尚未通过匹配校验。", "在进货管理中核对厂家和群绑定。"),
     "商品资料异常": ("商品资料异常", "进货明细未通过校验。", "请核对商品、数量、单位和厂家。"),
     "设备离线": ("工位心跳中断", "已超过设备连接等待时间。", "检查电源、网络和通知程序。"),
+    "企微外框尺寸或位置异常": ("企微外框尺寸或位置异常", "窗口已最小化、偏移或尺寸不合适。", "等待自动复位，或在 B 工位一键平铺三窗。"),
+    "企微底部输入框缺失或被遮挡": ("企微底部输入框缺失或被遮挡", "当前页面可能是系统通知或只读会话。", "请切回可发言的聊天群，关闭底部弹窗并清除遮挡。"),
+    "企微输入框自愈连续失败 3 次，已熔断保号": ("企微输入框自愈连续失败 3 次，已熔断保号", "已停止自动点击，避免高频操作触发企微风控。", "请人工切回可发言群并清除底部遮挡，检测到输入框恢复后自动解除熔断。"),
     "设备恢复": ("设备已恢复", "工位曾中断连接。", "检查中断期间的待发记录。"),
 }
 ALIASES = {
@@ -716,11 +719,14 @@ def device(db, b, lookup):
     if op == "poll":
         if "watchdog" in b:
             receive_watchdog(db,b["watchdog"],current)
+        health=assurance.telemetries(b)
         if "desk" in b:
             check(b["desk"] in duty.HEALTH and type(b.get("current")) is int and 0<=b["current"]<=204)
-            put(db,"desk24",dict(status=b["desk"],room=b["current"],at=current))
+            desk=dict(status=b["desk"],room=b["current"],at=current)
+            if "layout" in health:desk["layout"]=health["layout"]
+            put(db,"desk24",desk)
         center.recovered(db)
-        put(db, "device", dict(version=b["worker"], client_version=b.get("client_version",""), at=current, station=b["station"],editor36=b.get("editor36") is True,ops33=b.get("ops33") is True,health33=assurance.telemetries(b),ops31=b.get("ops31") is True,supplier30=b.get("supplier30") is True,cards29=b.get("cards29") is True,bagSilkscreenReminder=b.get("bagSilkscreenReminder") is True,reminderCycle=b.get("reminderCycle") is True,qianniu=b.get("qianniu") is True,channel38=b.get("channel38") is True))
+        put(db, "device", dict(version=b["worker"], client_version=b.get("client_version",""), at=current, station=b["station"],editor36=b.get("editor36") is True,ops33=b.get("ops33") is True,health33=health,ops31=b.get("ops31") is True,supplier30=b.get("supplier30") is True,cards29=b.get("cards29") is True,bagSilkscreenReminder=b.get("bagSilkscreenReminder") is True,reminderCycle=b.get("reminderCycle") is True,qianniu=b.get("qianniu") is True,channel38=b.get("channel38") is True))
         channel38.deliver_pending(db, current)
     else:
         row = db.execute("SELECT * FROM jobs WHERE id=?", (b["id"],)).fetchone()
@@ -1140,7 +1146,7 @@ def register(app, file, transaction, require):
                         b["client_version"] = build
                 result=device(db,b,lookup)
                 if b["op"]=="poll":
-                    result.update(qianniu=True,editor36=True,reminderCycle=True,bagSilkscreenReminder=True,channel38=True,duty=duty.state(db,True,request.headers.get("X-Global-Staff")=="1"),cards29=True,supplier30=True,ops31=True,ops33=True,ops351=True,ops352=True,ops353=True)
+                    result.update(layoutDiagnostics=True,qianniu=True,editor36=True,reminderCycle=True,bagSilkscreenReminder=True,channel38=True,duty=duty.state(db,True,request.headers.get("X-Global-Staff")=="1"),cards29=True,supplier30=True,ops31=True,ops33=True,ops351=True,ops352=True,ops353=True)
                     result["watchdogAck"]=True
                     result["duty"]["learning35"]=insights.policy(db,result["duty"]["now"])
                     result["duty"]["channel38"]=channel38.policy(db)

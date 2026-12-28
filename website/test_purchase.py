@@ -1464,6 +1464,48 @@ class Purchases(unittest.TestCase):
             for bad in [dict(room=2),dict(report33=report|{"sent":-1}),dict(report33=report|{"extra":"text"})]:
                 with self.assertRaises(ValueError):p.render(card|bad)
 
+    def test33_layout_diagnosis_and_breaker_recovery(self):
+        self.schedule24("2026-12-22 12:30")
+        self.setup_pilot()
+        for desk,reason,count,title,action in [
+            ("layout","window",0,"外框","一键平铺"),
+            ("composer_not_visible","composer",2,"输入框缺失","可发言"),
+            ("composer_not_visible","tripped",3,"3 次","自动解除"),
+        ]:
+            detail=dict(reason=reason,mask=3,failures=count)
+            self.assertTrue(self.poll33(desk,layout=detail)["layoutDiagnostics"])
+            with p.store(self.path+".orders") as db:
+                self.assertEqual(p.cfg(db,"desk24")["layout"],detail)
+                p.assurance.monitor(db,p.clock())
+            current=self.get()
+            self.assertEqual(current["device"]["health33"]["layout"],detail)
+            problem=current["assurance"]["layoutProblem"]
+            self.assertIn(title,problem["title"])
+            self.assertIn(action,problem["action"])
+            self.move24(2)
+        self.assertIn("熔断",current["assurance"]["alert"])
+        self.assertIn("风控",problem["reason"])
+        self.assertEqual(current["center"]["openCount"],1)
+        self.poll33()
+        with p.store(self.path+".orders") as db:
+            p.assurance.monitor(db,p.clock())
+            self.assertNotIn("layout",p.cfg(db,"desk24"))
+        self.assertIsNone(self.get()["assurance"]["layoutProblem"])
+        self.assertEqual(self.get()["center"]["openCount"],0)
+        self.assertFalse(self.get()["jobs"])
+        for desk,title in [("layout","企微布局异常"),("composer_not_visible","输入框缺失")]:
+            self.poll33(desk)
+            with p.store(self.path+".orders") as db:
+                self.assertIn(title,p.assurance.diagnose(db,p.clock()))
+
+    def test33_reject_invalid_layout_diagnostics(self):
+        detail=dict(reason="tripped",mask=3,failures=3)
+        for change in [dict(mask=True),dict(mask=16),dict(reason="other"),dict(failures=2),
+                       dict(failures=4),dict(text="unexpected")]:
+            with self.assertRaises(ValueError):
+                p.assurance.telemetries(dict(health33=dict(v="0.35.3",age=1,pending=0,
+                    restarts=0,uptime=1,layout=detail|change)))
+
     def test33_offline_dedup_and_recovery(self):
         self.schedule24("2026-12-22 12:30")
         self.setup_pilot()
