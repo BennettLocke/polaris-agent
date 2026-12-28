@@ -193,6 +193,8 @@ sealed class Service28 : IDisposable {
         if(fresh&&p.dry!=lastReading){lastReading=p.dry;good=seconds;}
         if(fresh&&p.at!=watched){
             watched=p.at;
+            // A fresh sidebar-only sample is a healthy idle reader after login.
+            if(phase=="navigation_idle"){good=seconds;misses=0;}
             if(p.target>0&&p.target!=lastGroup){
                 lastGroup=p.target;lastSwitch=seconds;misses=0;
             }

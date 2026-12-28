@@ -211,7 +211,7 @@ def test_layout_diagnostics_negotiation_and_heartbeat(tmp_path):
     ]:
         out.layoutDiagnostics=negotiated
         (tmp_path/"progress.json").write_text(json.dumps(dict(
-            phase="standby" if issue else "listening",issue=issue,target=4,
+            phase="standby" if issue else "navigation_idle",issue=issue,target=4,
             composerTripped=failures==3,composerFailures=failures,layoutMask=3)))
         out.call("poll")
     packets=[json.loads(line) for line in out.proc.stdin.getvalue().splitlines()]
@@ -221,32 +221,53 @@ def test_layout_diagnostics_negotiation_and_heartbeat(tmp_path):
         dict(reason="tripped",mask=3,failures=3),None]
 
 
-@pytest.mark.parametrize("mask,state",[(3,"layout"),(15,"title"),(15,"pending")])
-def test_reader_passes_current_mask_to_worker(mask,state):
+@pytest.mark.parametrize("mask", [3,7,11])
+def test_select_before_composer(mask):
     class Rooms:
         def sample(self,frame,expected):
-            return dict(state=state),None
-    geo=NS(title="title") if mask==15 else None
+            assert expected==2
+            return dict(state="pending",group=2),{"group":2}
+    geo=NS(title="header",listing="list")
+    locate=Mock(return_value=(geo,mask))
+    title=Mock(return_value=False)
     unit=load_unit("PurchaseRooms",extra_scope=dict(flow21=NS(KnowledgeRooms=Rooms),
-        adaptive=NS(locate=lambda pixels:(geo,mask))))
+        adaptive=NS(locate_navigation=locate),single=title,validate=lambda task:task,
+        ReplyRooms=NS(commit=lambda app,out:dict(out,state="observed",readState="ready"))))
     app=object.__new__(unit.PurchaseRooms)
     app.ocr=NS()
     app.finder=None
+    app.outbox=NS(current=Mock(return_value=None),editor36=True)
+    frame=NS(pixels=None,dpi=96,physical=lambda b:b)
+    assert app.sample(frame,0)[0]["state"]=="navigation_idle"
+    app.outbox.current.return_value=dict(room=2,id="job",text="offline")
+    gate,out=app.sample(frame,0)
+    assert gate["state"]=="navigate" and gate["dest"]==2 and out is None
+    assert "ticket" not in gate and "entry" not in gate
+    assert not app.sample(frame,2)[0].get("rescue")  # click alone is insufficient
+    title.return_value=True
+    gate,out=app.sample(frame,2)
+    assert gate["rescue"]==1 and gate["dest"]==2 and gate["layoutMask"]==mask
+    title.assert_called_with(app.ocr,None,"header",unit.TARGETS[1])
+    locate.return_value=(geo,15)
+    title.return_value=False
+    assert app.sample(frame,0)[0]["state"]=="navigate"
+    title.return_value=True
+    gate,out=app.sample(frame,2)
+    assert gate["state"]=="pending" and gate["layoutMask"]==15 and out=={"group":2}
+    app.book=app.watch=Mock()
+    offer=app.commit(out)
+    assert offer["ticket"]=="job" and offer["reply"]=="offline" and app.stage=="E"
+
+
+@pytest.mark.parametrize("mask,dpi",[(0,96),(1,96),(3,120),(15,96)])
+def test_invalid_window_never_navigates(mask,dpi):
+    unit=load_unit("PurchaseRooms",extra_scope=dict(
+        adaptive=NS(locate_navigation=lambda px:(None,mask))))
+    app=object.__new__(unit.PurchaseRooms)
+    app.ocr=NS()
     app.outbox=NS(current=lambda:dict(room=2),editor36=True)
-    gate,_=app.sample(NS(pixels=None,dpi=96),0)
-    assert gate["layoutMask"]==mask
-    assert bool(gate.get("rescue"))==(mask==3)
-
-
-@pytest.mark.parametrize("mask",range(16))
-def test_rescue_only_with_verified_sidebar_and_title(mask):
-    app=object.__new__(load_unit("PurchaseRooms").PurchaseRooms)
-    app.outbox=Mock(editor36=True)
-    app.outbox.current.return_value=dict(room=2)
-    app.read_sample=Mock(return_value=(dict(state="layout",layoutMask=mask),None))
-    assert bool(app.sample(None,0)[0].get("rescue"))==(mask in (3,7,11))
-    app.outbox.current.return_value=None
-    assert not app.sample(None,0)[0].get("rescue")
+    gate,out=app.sample(NS(pixels=None,dpi=dpi),0)
+    assert gate["state"] in ("layout","scale") and not gate.get("rescue") and out is None
 
 
 def test_switch_and_navigation_do_not_clear():
@@ -259,8 +280,7 @@ def test_switch_and_navigation_do_not_clear():
         app.read_sample = Mock(return_value=({"state": state, "layoutMask": 3 if state=="layout" else 15}, None))
         res = app.sample(None, 2)[0]
         assert res["state"] == state
-        if state == "layout":
-            assert res.get("rescue") == 1 and res.get("dest") == 2
+        assert not res.get("rescue")
     app.outbox.editor_event.assert_not_called()
     app.editor_candidate = task
     assert app.editor_gate(None, 3, 0)["state"] == "revoked"
@@ -738,3 +758,60 @@ class Lab {
     assert [json.loads(row) for row in rows] == [
         dict(at=1, g=1, source=8, action="verify", round=i, elapsedMs=42, reason=reason, submitted=True)
         for i, reason in enumerate(expected, 1)]
+
+
+def test_partial_geometry_search_only_and_task_revocation():
+    # Use production geometry and search steps with synthetic seams and OCR.
+    # Importing watch directly installs a process-wide offline audit hook.
+    from collections import namedtuple
+    from dataclasses import dataclass
+
+    class Box(namedtuple("Box","left top right bottom")):
+        width=property(lambda b:b.right-b.left)
+        center=property(lambda b:((b.left+b.right)//2,(b.top+b.bottom)//2))
+        def crop(self,px):
+            return px[self.top:self.bottom,self.left:self.right]
+
+    def extract(path,names,scope):
+        tree=ast.parse((ROOT/path).read_text("utf8"))
+        tree.body=[n for n in tree.body if getattr(n,"name","") in names]
+        exec(compile(tree,path,"exec"),scope)
+        return NS(**scope)
+
+    pixels=np.full((700,1000,3),255,np.uint8)
+    pixels[76,321:]=220
+    adaptive=extract("desktop/autoim/station/adaptive.py",
+        {"locate","locate_navigation","Geometry","Navigation","Frame"},
+        dict(Box=Box,np=np,dataclass=dataclass,seam=Mock(side_effect=lambda px,lo,hi,v:320 if lo==194 else None)))
+    frame=adaptive.Frame(pixels,1000,700,96)
+    assert adaptive.locate(pixels)==(None,3)
+    geo,mask=adaptive.locate_navigation(pixels)
+    assert mask==3 and not hasattr(geo,"chat")
+    result=Mock(return_value=("result",Box(140,100,320,130)))
+    targets=("群一","群二","群三")
+    reader=extract("desktop/sendtest/inspect02.py",
+        {"inspect","single","search_box","search_bar","focused_search","recover_search"},
+        dict(Box=Box,np=np,adaptive=adaptive,NAMES=targets,ROUTE=(2,3,1,2),search_result=result))
+    unit=load_unit("PurchaseRooms",extra_scope=dict(inspect=reader.inspect,TARGETS=targets,PROBE=250))
+    app=object.__new__(unit.PurchaseRooms)
+    app.readers={1,2,3}
+    app.search_state={}
+    app.finder=None
+    app.navigation_id="job"
+    task=dict(room=2,id="job")
+    app.outbox=NS(current=lambda:task)
+    app.ocr=Mock()
+    app.ocr.read.return_value=[]
+    assert app.search(frame,0,2,"S",None)["state"]=="search"
+    app.ocr.read.return_value=[NS(text="搜索",score=.99)]
+    assert app.search(frame,0,2,"S",None)["state"]=="search_box"
+    assert app.search(frame,0,2,"F",None)["state"]=="search_focus"
+    app.ocr.read.return_value=[NS(text="群二",score=.99)]
+    popup=NS(width=390,height=405,dpi=96,pixels=None)
+    hit=app.search(frame,0,2,"Q",popup)
+    assert hit["state"]=="result" and hit["dest"]==2 and "entry" not in hit
+    assert app.search(frame,0,2,"Q",popup)["state"]=="anchor"
+    task["id"]="replacement"
+    assert app.search(frame,0,2,"S",None)["state"]=="revoked"
+    for op in "EDV":
+        assert reader.inspect(frame,app.ocr,op,3)["state"]=="layout"

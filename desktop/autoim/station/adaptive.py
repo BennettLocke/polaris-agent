@@ -68,7 +68,19 @@ def seam(px,lo,hi,vertical):
     return max(0,pos-4)+min(candidates,key=lambda i:abs(i-4)) if candidates else None
 
 
+@dataclass(frozen=True)
+class Navigation:
+    title: Box
+    listing: Box
+
+
 def locate(px):
+    geo,mask=locate_navigation(px)
+    return (geo if mask==15 else None),mask
+
+
+def locate_navigation(px):
+    """Partial geometry has no chat or editor coordinates and is search-only."""
     h,width=px.shape[:2]
     if h<480 or width<620:
         return None,0
@@ -136,11 +148,13 @@ def locate(px):
                 break
         else:
             mask|=8
+    title=Box(left+7,19,min(left+311,right-81),54)
+    listing=Box(60,64,left-3,h-2)
+    if mask in (3,7,11):
+        return Navigation(title,listing),mask
     if mask!=15 or bottom-top<152:
         return None,mask
-    return Geometry(Box(left+2,top+2,right-1,bottom-1),
-                    Box(left+7,19,min(left+311,right-81),54),
-                    Box(60,64,left-3,h-2)),mask
+    return Geometry(Box(left+2,top+2,right-1,bottom-1),title,listing),mask
 
 
 def selector(px,listing,ocr,active,registry,templates):

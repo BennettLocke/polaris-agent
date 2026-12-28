@@ -242,9 +242,9 @@ sealed partial class Observer : StationDesktop {
         return v;
     }
 #if LAB22
-    async Task ReportFault(int code){
+    async Task ReportFault(int code,int room=0){
         if(reader==null||reader.HasExited)return;
-        try{await Call('X',active,code,null);}catch{}
+        try{await Call('X',room>0?room:active,code,null);}catch{}
     }
 #endif
     bool Same(Bitmap now,bool compareChat=true){
@@ -318,7 +318,7 @@ sealed partial class Observer : StationDesktop {
                 preview="";
                 Update("standby","输入框连续 3 次自愈失败，已熔断保号。请切回可发言群并清除遮挡，恢复后自动解除","composer_not_visible");
                 if(gate.state=="pending")await Call('N',0,0,null);
-                if(failed)await ReportFault(2);
+                if(failed)await ReportFault(2,breaker.room);
                 return null;
             }
             if(gate.state=="editor"){
@@ -328,7 +328,18 @@ sealed partial class Observer : StationDesktop {
                 preview="";
                 return null;
             }
-            if(gate.rescue==1||layoutMask==3||layoutMask==7||layoutMask==11){
+            if(gate.state=="navigate"||gate.state=="navigation_idle"){
+                preview="";expected=active=0;
+                if(gate.state=="navigation_idle"){
+                    Update("navigation_idle","等待任务，收到后定位目标群");
+                }else if(!bouncingEditor&&Quiet()){
+                    head=BoundsOf(gate.title);
+                    title=Pixels(frame,head);
+                    await SearchRoom(gate.dest,gate.query,true);
+                }
+                return null;
+            }
+            if(gate.state=="composer_not_visible"){
                 if(gate.rescue==1)RescueComposer(gate);
                 Update("standby","底部输入框缺失或被遮挡，请切回可发言群并清除遮挡","composer_not_visible");
                 preview="";
