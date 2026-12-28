@@ -21,6 +21,8 @@ import adaptive
 import watch as w
 from advice import ANSWERED, DUE, MENTION, REVIEW, mention
 from groups import Registry
+# watch prepends the base runtime. Prefer the search guards bundled with this reader.
+sys.path.insert(0, str(HERE))
 from inspect02 import NAMES, ExactTarget, single
 from integrated import History
 from reader17 import Rooms

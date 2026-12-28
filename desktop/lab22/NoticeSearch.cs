@@ -45,22 +45,27 @@ sealed partial class Observer {
         return owner;
     }
     readonly long[] nextSearch=new long[251];
-    async Task<Frame> SearchStep(int dest,char op,string state){
+    // With no selected chat, pin the header pixels across S/F/Q. The search
+    // field, focus, owned popup and exact result still have independent guards.
+    bool SearchSame(Bitmap frame,bool bootstrap){
+        return bootstrap?frame!=null&&title.SequenceEqual(Pixels(frame,head)):Same(frame);
+    }
+    async Task<Frame> SearchStep(int dest,char op,string state,bool bootstrap){
         CheckObserver();CheckNow();
         using(var panel=op=='Q'?new Bitmap(390,405):null)
         using(var b=bound.Paint(3)){
-            Require(Same(b),"screen");
+            Require(SearchSame(b,bootstrap),"screen");
             if(panel!=null)popup=Overlay(panel);
             var answer=await Call(op,active,dest,b,false,panel);
             CheckNow();
             Require(answer.state==state||(op=='S'&&(answer.state=="clear_fixed"||answer.state=="sidebar")),op+"-"+answer.state);
             Require(answer.group==active&&answer.dest==dest&&BoundsOf(answer.title)==head&&
-                BoundsOf(answer.entry)==entry,"identity");
+                (bootstrap?answer.entry==null:BoundsOf(answer.entry)==entry),"identity");
             var box=BoundsOf(answer.guard);
             if(answer.state=="clear_fixed")box=Rectangle.FromLTRB(answer.x-9,answer.y-9,answer.x+9,answer.y+9);
             using(var fresh=op=='Q'?new Bitmap(390,405):null)
             using(var now=bound.Paint(3)){
-                Require(Same(now),"changed");
+                Require(SearchSame(now,bootstrap),"changed");
                 if(fresh!=null)Require(Overlay(fresh)==popup,"owner");
                 var prev=Pixels(panel??b,box);var curr=Pixels(fresh??now,box);
                 Require(op=='F'?SameEntry(prev,curr,box.Width):prev.SequenceEqual(curr),"unstable");
@@ -124,19 +129,19 @@ sealed partial class Observer {
             Lab.Log("sweep25",new{at=Lab.Now,checkedPages,steps,why});
         }
     }
-    async Task SearchRoom(int dest,string query){
-        if(dest<1||(dest>LastRoom&&dest!=250)||active<1||active>LastRoom||active==dest||Now<nextSearch[dest])return;
+    async Task SearchRoom(int dest,string query,bool bootstrap=false){
+        if(dest<1||(dest>LastRoom&&dest!=250)||(bootstrap?active!=0||dest==250:active<1)||active>LastRoom||active==dest||Now<nextSearch[dest])return;
         if(dest<=4)query=GroupName(dest);
         else if(String.IsNullOrEmpty(query)||!System.Text.RegularExpressions.Regex.IsMatch(query,
             @"\A[\u3400-\u9fffA-Za-z0-9（）()【】· _\-&+]{1,14}\z"))return;
         string why="";int matches=0,chosen=0;bool direct=false;
         try{
             Update("search",dest==250?"检查群聊分类，私聊跳过":"正在定位会话");
-            var box=await SearchStep(dest,'S',"search_box");
+            var box=await SearchStep(dest,'S',"search_box",bootstrap);
             if(box.state=="sidebar"){
                 var rect=BoundsOf(box.guard);
                 var point=new Point(box.x,box.y);
-                Require(dest!=250&&dest!=4&&rect.Left==100&&rect.Top>=66&&rect.Right<chat.Left
+                Require(!bootstrap&&dest!=250&&dest!=4&&rect.Left==100&&rect.Top>=66&&rect.Right<chat.Left
                     &&rect.Height>=26&&rect.Height<=40&&rect.Contains(point)&&point.X==150,"row");
                 CheckNow();
                 Require(Hit(point,0),"row-hidden");
@@ -146,15 +151,15 @@ sealed partial class Observer {
             }
             if(box.state=="clear_fixed"){
                 var zone=BoundsOf(box.guard);
-                Require(box.y==38&&box.x==zone.Right-21&&box.x>=183&&box.x<chat.Left-50,"clear-position");
+                Require(box.y==38&&box.x==zone.Right-21&&box.x>=183&&box.x<(bootstrap?head.Left-7:chat.Left)-50,"clear-position");
                 Press(new Point(box.x,box.y),zone,IntPtr.Zero);
                 await Task.Delay(660);
                 // F proves the search field is empty even when clearing kept the focus.
-                using(var fresh=bound.Paint(3))Require(Same(fresh),"changed");
+                using(var fresh=bound.Paint(3))Require(SearchSame(fresh,bootstrap),"changed");
                 Press(new Point(134,38),zone,IntPtr.Zero);
             }else Press(new Point(box.x,box.y),BoundsOf(box.guard),IntPtr.Zero);
             await Task.Delay(650);
-            await SearchStep(dest,'F',"search_focus");
+            await SearchStep(dest,'F',"search_focus",bootstrap);
             if(box.state=="clear_fixed")Lab.Log("recovery29",new{at=Lab.Now,action="search-cleared",active,dest});
             var focus=FocusedControl();
             foreach(char ch in query){
@@ -167,7 +172,7 @@ sealed partial class Observer {
             Frame hit;
             popup=IntPtr.Zero;
             try{
-                hit=await SearchStep(dest,'Q',"result");
+                hit=await SearchStep(dest,'Q',"result",bootstrap);
             }catch(InvalidOperationException err){
                 // Dismiss only the dropdown this worker opened. Never type over a user query.
                 if(err.Message.StartsWith("Q-")&&popup!=IntPtr.Zero&&Quiet()&&Front()&&FocusedControl()==focus){

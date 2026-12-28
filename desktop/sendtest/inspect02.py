@@ -278,12 +278,17 @@ def inspect(frame, reader, op, step, session=None, popup=None, navigation=None):
     # An independent owned popup can conceal the page dividers. Reuse only
     # the immediately preceding focus geometry, never its title or draft text.
     anchor = session.pop('focus', None) if session is not None else None
-    key = (step, frame.width, frame.height, frame.dpi)
+    bootstrap = bool(navigation and navigation[0]==0 and op in ("S","F","Q") and step==3)
+    key = (step, frame.width, frame.height, frame.dpi, bootstrap)
     if op == 'Q':
         if (not anchor or anchor[0] != key or frame.dpi != 96 or popup is None
                 or (popup.width, popup.height, popup.dpi) != (390, 405, 96)):
             return dict(state='anchor')
         geo = anchor[1]
+    elif bootstrap:
+        geo,mask=adaptive.locate_navigation(px)
+        if not geo or frame.dpi!=96:
+            return dict(state='layout')
     else:
         geo, mask = adaptive.locate(px)
         if geo is None or mask != 15:
@@ -296,21 +301,24 @@ def inspect(frame, reader, op, step, session=None, popup=None, navigation=None):
             return dict(state="scope")
         if len(navigation)==4:
             previous,target,table,query_text=navigation
-            if previous not in table or target not in table or target==previous:return dict(state="scope")
+            if (not bootstrap and previous not in table) or target not in table or target==previous:return dict(state="scope")
             names={k-1:v for k,v in table.items()}
         else:
             previous,target = navigation
             names = NAMES+("北极星通知中心",)
-            if previous not in (1,2,3,4) or target not in (1,2,3,4) or target==previous:
+            if (not bootstrap and previous not in (1,2,3,4)) or target not in (1,2,3,4) or target==previous:
                 return dict(state="scope")
     active = previous if op in ('L','S','F','Q','K') else target
-    if not single(reader, px, geo.title, names[active-1]):
-        return dict(state='title')
-    marker = MARKERS[step]
-    state, entry, button = composer(px, geo, reader, marker)
-    if state != ('ready' if op == 'D' else 'empty'):
-        return dict(state='not_empty' if state == 'ready' else state)
-    payload = dict(title=frame.physical(geo.title), entry=frame.physical(entry), group=active)
+    if bootstrap:
+        payload = dict(title=frame.physical(geo.title),group=0)
+    else:
+        if not single(reader, px, geo.title, names[active-1]):
+            return dict(state='title')
+        marker = MARKERS[step]
+        state, entry, button = composer(px, geo, reader, marker)
+        if state != ('ready' if op == 'D' else 'empty'):
+            return dict(state='not_empty' if state == 'ready' else state)
+        payload = dict(title=frame.physical(geo.title), entry=frame.physical(entry), group=active)
     def point(kind, box, pos=None):
         x, y = pos if pos else box.center
         return dict(payload, state=kind, guard=frame.physical(box),
@@ -327,6 +335,8 @@ def inspect(frame, reader, op, step, session=None, popup=None, navigation=None):
             return dict(state='narrow')
         if op == 'S':
             if not single(reader, px, query, '搜索', .85):
+                if bootstrap and not (search_bar(px,query) or focused_search(px,query)):
+                    return dict(state="search")
                 recovery=recover_search(px,reader,query,(session or {}).get("owned","")) if navigation else ""
                 if recovery=="fixed" or (navigation and recovery!="blank" and (search_bar(px,query) or focused_search(px,query))):
                     return point("clear_fixed",query,(query.right-21,38))

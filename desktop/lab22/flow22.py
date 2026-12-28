@@ -191,7 +191,7 @@ class Outbox:
                         issue=pr.get("issue","")
                         if issue=="window_bounds":issue="layout"
                         status=issue if issue in {"locked","background","missing","minimized","restoring","multiple","scale","busy","title","layout","scroll","wecom_restore_failed","composer_not_visible","editor_clear_failed"} else (
-                            "ready" if phase=="listening" else "input" if phase=="defer" else
+                            "ready" if phase in ("listening","navigation_idle") else "input" if phase=="defer" else
                             "blocked" if phase in ("blocked","guarded") else "waiting")
                         data.update(desk=status,current=int(pr.get("target",0)))
                         if getattr(self,"layoutDiagnostics",False) and "health33" in data:
@@ -1332,9 +1332,6 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         gate,out=self.read_sample(frame,expected)
         task=self.outbox.current()
         g=gate.get("group",0)
-        if (gate["state"]=="layout" and gate.get("layoutMask") in (3,7,11) and task and getattr(self.outbox,"editor36",False)
-                and not task.get("duty") and task.get("kind")!="群定位"):
-            return dict(gate,rescue=1,dest=actual_room(task)),None
         if not 1<=g<=204:
             return gate,out
         if gate["state"]=="pending":
@@ -1351,14 +1348,71 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         if task and actual_room(task)==g and getattr(self.outbox,"editor36",False):
             self.editor_candidate=task
         probe=self.editor_gate(frame,g,0)
+        if probe["state"]=="composer_not_visible" and self.navigation_target(task)!=g:
+            return dict(state="navigation_idle",layoutMask=gate.get("layoutMask",-1)),None
         if probe["state"] in ("editor","composer_not_visible"):
             return dict(probe,layoutMask=gate.get("layoutMask",-1)),None
         return gate,out
 
+    def task_route(self,task):
+        """Recheck the current binding both before search and before offering a draft."""
+        dest=actual_room(task)
+        query=""
+        for field,allowed in (("center31",self.internal_allowed),("supplier",self.supplier_allowed),
+                              ("work_reminder",self.reminder_allowed),("channel_reply",self.channel_allowed)):
+            if field not in task:continue
+            if not allowed(task):return 0,""
+            if dest>4:query=query_for(task[field]["group"])
+        duty=task.get("duty")
+        if duty and duty["room"]>4:
+            if not self.finder or not self.finder.sync():return 0,""
+            if self.finder.catalog.get(duty["room"],[])[:4]!=[duty["group"],"客户群",duty["revision"],True]:return 0,""
+            if dest>4:query=query_for(duty["group"])
+        return dest,query
+
+    def needs_center(self,task):
+        return (task.get("trial") and task.get("manual","flow")=="flow"
+                and task["room"]!=4 and self.checked!=task["id"])
+
+    def navigation_target(self,task):
+        if not task:return 0
+        dest,_=self.task_route(task)
+        return 4 if dest and self.needs_center(task) else dest
+
+    def navigate(self,frame,geo,mask,task):
+        dest=self.navigation_target(task)
+        if not dest:
+            return (dict(state="scope" if task else "navigation_idle",layoutMask=mask),None)
+        if dest>4:
+            if not self.finder or not self.finder.sync() or dest not in self.finder.names:
+                return dict(state="scope",layoutMask=mask),None
+            name=self.finder.names[dest]
+        else:name=TARGETS[dest-1]
+        if single(self.ocr,frame.pixels,geo.title,name):
+            if mask==15:return None  # normal reader rechecks title, composer and chat
+            if task.get("kind")=="群定位":
+                self.outbox.grant(task,"found")
+                return dict(state="navigation_idle",layoutMask=mask),None
+            return dict(state="composer_not_visible",group=dest,dest=dest,layoutMask=mask,
+                        rescue=int(getattr(self.outbox,"editor36",False) and not task.get("duty"))),None
+        if self.finder:
+            self.finder.intent=None
+            self.finder.pending_visit=None
+        self.navigation_id=task["id"]
+        return dict(state="navigate",dest=dest,query=query_for(name) if dest>4 else "",
+                    title=frame.physical(geo.title),layoutMask=mask),None
+
     def read_sample(self,frame,expected):
-        geo,mask=adaptive.locate(frame.pixels)
-        self.ocr.title=geo.title if geo and mask==15 else None
-        if self.finder and geo and frame.dpi==96 and self.finder.sync():
+        geo,mask=adaptive.locate_navigation(frame.pixels)
+        self.ocr.title=geo.title if geo else None
+        if frame.dpi!=96:return dict(state="scale",layoutMask=mask),None
+        if not geo:return dict(state="layout",layoutMask=mask),None
+        task=self.outbox.current()
+        # A guarded editor bounce still needs its intermediate room observation.
+        if mask!=15 or (task and (not expected or expected==actual_room(task))):
+            route=self.navigate(frame,geo,mask,task)
+            if route:return route
+        if self.finder and self.finder.sync():
             f=self.finder
             try:f.scan(frame.pixels,geo,self.ocr)
             except (ValueError,IndexError,TypeError,AttributeError):pass
@@ -1441,15 +1495,20 @@ class PurchaseRooms(flow21.KnowledgeRooms):
     def search(self, frame, g, dest, op, panel):
         f=self.finder
         navigation=(g,dest)
+        if g==0:
+            task=self.outbox.current()
+            if (not task or task["id"]!=getattr(self,"navigation_id",None)
+                    or dest!=self.navigation_target(task) or frame.dpi!=96):
+                return {"state":"revoked"}
         if f and (g>4 or dest>4):
-            if not f.sync() or g not in f.names or g==dest:return {"state":"scope"}
+            if not f.sync() or (g and g not in f.names) or g==dest:return {"state":"scope"}
             if dest==PROBE and self.outbox.current():
                 return {"state":"not_group" if op=="Q" else "busy"}
             table=dict(f.names)
             if dest==PROBE and group_name(f.probe):table[PROBE]=f.probe
             if dest not in table or dest in f.catalog and f.catalog[dest][1]=="忽略":return {"state":"scope"}
             navigation=(g,dest,table,query_for(table[dest]) if dest>4 else table[dest])
-        elif g not in self.readers or dest not in self.readers or g==dest:
+        elif (g and g not in self.readers) or dest not in self.readers or g==dest:
             return {"state":"scope"}
         key=(g,dest)
         if op=="S":
@@ -1457,7 +1516,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             if f and f.intent and f.intent[0]==dest and self.outbox.current():
                 f.intent=None
                 return {"state":"busy"}
-            if f and f.start_visit(dest):
+            if g and f and f.start_visit(dest):
                 self.search_state["observing"]=True
         if self.search_state.get("observing") and (self.outbox.current() or not f.sync().get("monitor")):
             f.pending_visit=None
@@ -1465,7 +1524,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         if op=="Q" and self.search_state.get("route")!=key:
             return {"state":"anchor"}
         answer=inspect(frame,self.ocr,op,3,self.search_state,panel,navigation)
-        if f and f.pending_visit:
+        if g and f and f.pending_visit:
             state=answer["state"]
             if (op=="S" and state=="search_box" and dest!=PROBE and dest in f.hints
                     and frame.dpi==96 and f.sync().get("monitor") and
@@ -1546,24 +1605,9 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                 if v.get("dest",0)>4:v["query"]=query_for(v["query"])
             return v
         if self.finder:self.finder.intent=None
-        dest=actual_room(task)
-        if "center31" in task:
-            if not self.internal_allowed(task):return v
-            if dest>4:v["query"]=query_for(task["center31"]["group"])
-        if "supplier" in task:
-            if not self.supplier_allowed(task):return v
-            v["query"]=query_for(task["supplier"]["group"])
-        if "work_reminder" in task:
-            if not self.reminder_allowed(task):return v
-            if dest>4:v["query"]=query_for(task["work_reminder"]["group"])
-        if "channel_reply" in task:
-            if not self.channel_allowed(task):return v
-            if dest>4:v["query"]=query_for(task["channel_reply"]["group"])
-        if self.finder and task.get("duty") and task["duty"]["room"]>4:
-            x=task["duty"]
-            policy=self.finder.catalog.get(x["room"])
-            if not policy or policy[:4]!=[x["group"],"客户群",x["revision"],True]:return v
-            if task["room"]>4:v["query"]=query_for(x["group"])
+        dest,query=self.task_route(task)
+        if not dest:return v
+        if query:v["query"]=query
         if v.get("dest") and g>4:return v
         g = v["group"]
         if task.get("kind")=="下班回复" and task["room"]==g and not approved:
@@ -1576,7 +1620,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             return v
         # During a two-message pilot, prove the internal destination can be opened
         # before placing any supplier draft. Ordinary work does not tour other rooms.
-        if task.get("trial") and task.get("manual","flow")=="flow" and task["room"]!=4 and self.checked!=task["id"]:
+        if self.needs_center(task):
             if g!=4:
                 v["dest"]=4
                 return v

@@ -18,7 +18,7 @@ from policy_source import policy
 VERSION = "0.37.10"
 SOURCES = [
     "lab19/flow19", "lab19/scenario19", "lab18/flow18", "lab18/scenario18",
-    "sendtest/inspect02", "lab17/reader17", "lab21/knowledge21", "lab21/flow21",
+    "autoim/station/adaptive", "sendtest/inspect02", "lab17/reader17", "lab21/knowledge21", "lab21/flow21",
     "lab21/scenario21", "lab21/cloud21", "lab22/contract22", "lab22/flow22",
     "qianniu/reception", "qianniu/safety",
     "lab22/scenario22", "lab22/scanner25", "lab22/learning35",

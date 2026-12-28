@@ -135,7 +135,7 @@ static class WindowRestorePlan {
 sealed class ComposerBreaker {
     public const int Limit=3;
     public const long CooldownMs=60000;
-    public int attempts;
+    public int attempts,room;
     public long retryAt;
     public bool Open {get{return attempts>=Limit;}}
     public bool Reserve(long now){
@@ -144,10 +144,10 @@ sealed class ComposerBreaker {
         retryAt=now+CooldownMs;
         return true;
     }
-    public bool Observe(int mask,string state,bool manual=false){
+    public bool Observe(int mask,string state,bool manual=false,int group=0){
         if(attempts==0)return false;
-        if(!manual&&(mask!=15||state=="layout"||state=="composer_not_visible"))return false;
-        attempts=0;retryAt=0;
+        if(!manual&&((room!=0&&group!=room)||mask!=15||state=="layout"||state=="composer_not_visible"))return false;
+        attempts=room=0;retryAt=0;
         return true;
     }
     public static bool Test(){
@@ -159,12 +159,12 @@ sealed class ComposerBreaker {
             }
             if(!b.Observe(15,"pending")||b.attempts!=0||!b.Reserve(success*CooldownMs-1))return false;
         }
-        var stuck=new ComposerBreaker();
+        var stuck=new ComposerBreaker{room=2};
         for(int i=0;i<1509;i++){
-            if(stuck.Reserve(i*CooldownMs)!=(i<Limit)||stuck.Observe(3,"layout"))return false;
+            if(stuck.Reserve(i*CooldownMs)!=(i<Limit)||stuck.Observe(3,"composer_not_visible",false,2)||stuck.Observe(15,"pending",false,1))return false;
         }
         if(!stuck.Open||stuck.attempts!=3||stuck.Observe(15,"composer_not_visible"))return false;
-        if(!stuck.Observe(15,"title")||stuck.Open||!stuck.Reserve(0))return false;
+        if(!stuck.Observe(15,"pending",false,2)||stuck.Open||!stuck.Reserve(0))return false;
         return stuck.Observe(3,"layout",true)&&stuck.attempts==0;
     }
 }
@@ -222,7 +222,7 @@ sealed partial class Observer {
         string reset=Path.Combine(Lab.Control,"reset-composer");
         bool manual=File.Exists(reset);
         if(manual)File.Delete(reset);
-        if(breaker.Observe(gate.layoutMask,gate.state,manual)){
+        if(breaker.Observe(gate.layoutMask,gate.state,manual,gate.group)){
             checkingRescue=false;
             Lab.Put(BreakerFile,breaker);
             Lab.Log("restore24",new{at=Lab.Now,action="composer-reset",manual});
@@ -486,6 +486,7 @@ sealed partial class Observer {
         // The next regular R sample verifies the result (pending frames require Y/N).
         if(!Quiet()||!Front()||PhysicalInputPressed()||!guard.HumanIdle(2000,Now)||
            !breaker.Reserve(DateTime.UtcNow.Ticks/TimeSpan.TicksPerMillisecond))return;
+        breaker.room=gate.dest;
         Lab.Put(BreakerFile,breaker);
         checkingRescue=true;
         expected=0;
