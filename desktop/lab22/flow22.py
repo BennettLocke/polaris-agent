@@ -189,10 +189,18 @@ class Outbox:
                         pr=json.loads(path.read_text("utf-8-sig"))
                         phase=pr.get("phase","")
                         issue=pr.get("issue","")
+                        if issue=="window_bounds":issue="layout"
                         status=issue if issue in {"locked","background","missing","minimized","restoring","multiple","scale","busy","title","layout","scroll","wecom_restore_failed","composer_not_visible","editor_clear_failed"} else (
                             "ready" if phase=="listening" else "input" if phase=="defer" else
                             "blocked" if phase in ("blocked","guarded") else "waiting")
                         data.update(desk=status,current=int(pr.get("target",0)))
+                        if getattr(self,"layoutDiagnostics",False) and "health33" in data:
+                            reason="tripped" if pr.get("composerTripped") else (
+                                "window" if pr.get("issue") in ("window_bounds","minimized","wecom_restore_failed") else
+                                "composer" if issue=="composer_not_visible" else "")
+                            if reason:
+                                data["health33"]["layout"]=dict(reason=reason,mask=pr.get("layoutMask",-1),
+                                    failures=pr.get("composerFailures",0))
                         if phase=="standby" and status=="waiting":
                             status="standby" if issue else "ready"
                         self.health.observe(data["current"],status)
@@ -290,6 +298,7 @@ class Outbox:
                         # A damaged local outbox must never stop WeCom.
                         pass
                 self.channel38=reply.get("channel38") is True
+                self.layoutDiagnostics=reply.get("layoutDiagnostics") is True
                 self.ops353=reply.get("ops353") is True
                 self.ops352=reply.get("ops352") is True
                 self.ops351=reply.get("ops351") is True
@@ -1323,7 +1332,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         gate,out=self.read_sample(frame,expected)
         task=self.outbox.current()
         g=gate.get("group",0)
-        if (gate["state"]=="layout" and task and getattr(self.outbox,"editor36",False)
+        if (gate["state"]=="layout" and gate.get("layoutMask") in (3,7,11) and task and getattr(self.outbox,"editor36",False)
                 and not task.get("duty") and task.get("kind")!="群定位"):
             return dict(gate,rescue=1,dest=actual_room(task)),None
         if not 1<=g<=204:
@@ -1343,7 +1352,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             self.editor_candidate=task
         probe=self.editor_gate(frame,g,0)
         if probe["state"] in ("editor","composer_not_visible"):
-            return probe,None
+            return dict(probe,layoutMask=gate.get("layoutMask",-1)),None
         return gate,out
 
     def read_sample(self,frame,expected):
@@ -1360,7 +1369,8 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                     g=next((i for i,v in f.catalog.items() if v[0]==name),0)
                     if g:
                         self.unknown_since=0
-                        return f.dynamic(frame,geo,self.ocr,g,expected)
+                        gate,out=f.dynamic(frame,geo,self.ocr,g,expected)
+                        return dict(gate,layoutMask=int(mask)),out
                     if member_panel(frame.pixels,geo,self.ocr):
                         f.report.event(name,"群成员")
         gate,out=super().sample(frame,expected)
@@ -1385,9 +1395,9 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                 hit=idle_center(frame,geo,self.ocr)
                 if hit:
                     self.finder.record("return-center")
-                    return hit,None
+                    return dict(hit,layoutMask=int(mask)),None
         else:self.unknown_since=0
-        return gate,out
+        return dict(gate,layoutMask=int(mask)),out
 
     def check_internal(self,frame):
         # Optional, read-only investigation of the last outbound internal card.

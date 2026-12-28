@@ -273,9 +273,23 @@ def telemetries(b):
     if "health33" not in b:
         return {}
     h=b["health33"]
-    check(type(h) is dict and set(h)=={"v","age","pending","restarts","uptime"})
-    check(h["v"] in ("0.33.0","0.35.0","0.35.1","0.35.2","0.35.3") and all(type(v) is int and 0<=v<10**9 for k,v in h.items() if k!="v"))
+    check(type(h) is dict and set(h)-{"layout"}=={"v","age","pending","restarts","uptime"})
+    if "layout" in h:
+        detail=h["layout"]
+        check(type(detail) is dict and set(detail)=={"reason","mask","failures"})
+        check(detail["reason"] in ("window","composer","tripped"))
+        check(type(detail["mask"]) is int and -1<=detail["mask"]<=15)
+        check(type(detail["failures"]) is int and 0<=detail["failures"]<=3)
+        check((detail["reason"]=="tripped")==(detail["failures"]==3))
+    check(h["v"] in ("0.33.0","0.35.0","0.35.1","0.35.2","0.35.3") and all(type(v) is int and 0<=v<10**9 for k,v in h.items() if k not in ("v","layout")))
     return h
+
+
+LAYOUT_SIGNALS={
+    "window":"企微外框尺寸或位置异常",
+    "composer":"企微底部输入框缺失或被遮挡",
+    "tripped":"企微输入框自愈连续失败 3 次，已熔断保号",
+}
 
 
 def diagnose(db,now):
@@ -289,6 +303,10 @@ def diagnose(db,now):
     if scan and (not scan["ok"] or now-scan["at"]>100):return "进货扫描异常"
     if now-p.cfg(db,"start33",now)>450 and now-p.cfg(db,"auditPulse33",0)>450:return "对账服务异常"
     if p.cfg(db,"paused",False):return ""
+    reason=d.get("layout",{}).get("reason")
+    if reason in LAYOUT_SIGNALS:return LAYOUT_SIGNALS[reason]
+    if d.get("status")=="composer_not_visible":return LAYOUT_SIGNALS["composer"]
+    if d.get("status")=="wecom_restore_failed":return LAYOUT_SIGNALS["window"]
     if uptime>90 and health.get("pending",0)>0:return "回执等待上传"
     if d.get("status") in ("missing","locked","multiple","background","scale","layout","draft","busy","title","blocked","scroll","minimized","restoring"):
         return {"missing":"企微未运行或未登录","locked":"B 电脑已锁定","multiple":"多个企微窗口",
@@ -310,10 +328,11 @@ def monitor(db,now):
             db.execute("""UPDATE fault232 SET state='已恢复',updated=?,revision=revision+1
                 WHERE code=? AND state='待处理'""",(now,prior["key"]))
         prior=dict(name=signal,since=now)
-    if signal and not prior.get("key") and (signal=="设备离线" or now-prior["since"]>=90):
+    if signal and not prior.get("key") and (signal in ("设备离线",LAYOUT_SIGNALS["tripped"]) or now-prior["since"]>=90):
         if signal!="设备离线":
             prior["key"]="health-"+str(prior["since"])
-            p.center.register(db,prior["key"],signal,dict(title="检查 B 工位与网站状态"),alert=False)
+            title=p.explain(signal)["action"] if signal in LAYOUT_SIGNALS.values() else "检查 B 工位与网站状态"
+            p.center.register(db,prior["key"],signal,dict(title=title),alert=False)
         prior["raised"]=True
     p.put(db,"condition33",prior)
 
@@ -328,6 +347,7 @@ def snapshot(db):
         WHERE r.code LIKE 'daily-%' ORDER BY r.created DESC LIMIT 1""").fetchone()
     return dict(watchdog=p.cfg(db,"watchdog",[]),today=day_label(day),reports=records,daily=p.cfg(db,"daily33",True),
                 last=dict(latest) if latest else {},alert=condition.get("name","") if condition.get("raised") else "",
+                layoutProblem=p.explain(condition["name"]) if condition.get("name") in LAYOUT_SIGNALS.values() else None,
                 since=condition.get("since",0),retry=db.execute("""SELECT count(*) FROM retries33 t
                 JOIN jobs j ON t.id=j.id WHERE j.state='queued'""").fetchone()[0],
                 auditOK=now-p.cfg(db,"auditPulse33",0)<450)

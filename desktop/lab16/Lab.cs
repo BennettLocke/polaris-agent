@@ -125,6 +125,10 @@ sealed class Request {
     public string session{get;set;}
 }
 sealed class Progress16 {
+#if LAB22
+    public int layoutMask,composerFailures;
+    public bool composerTripped;
+#endif
     public int pid{get;set;}
     public int verified{get;set;}
     public int dry{get;set;}

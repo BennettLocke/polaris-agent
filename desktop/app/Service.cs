@@ -172,6 +172,8 @@ sealed class Service28 : IDisposable {
             case "locked":return "请解锁 B 电脑";
             case "missing":return "请确认企业微信已登录";
             case "draft":case "busy":return "请核实输入框中的草稿";
+            case "window_bounds":return "企微外框偏移或尺寸异常，请一键平铺三窗";
+            case "composer_not_visible":return "请切回可发言群并清除输入框遮挡";
             case "multiple":return "有多个企业微信窗口";
             case "title":case "background":case "layout":case "scale":case "restoring":case "minimized":
                 return "请检查企微窗口和登录状态";
@@ -200,8 +202,14 @@ sealed class Service28 : IDisposable {
         bool fault=slow||wire=="offline"||wire=="stale"||phase=="recover";
         int pending=Directory.GetFiles(Lab.Run,"receipt22-*").Length;
         string problem=Symptom(issue,wire);
+#if LAB22
+        bool tripped=fresh&&p.composerTripped;
+        if(tripped)problem="输入框自愈连续失败 3 次，已熔断保号。请切回可发言群并清除遮挡";
+#else
+        bool tripped=false;
+#endif
         if(problem!=symptom){symptom=problem;badAt=seconds;Alarm="";}
-        if(problem!=""&&seconds-badAt>=90){Alarm=problem;Status="需要检查";Detail=problem+"。恢复后将继续处理有效任务。";}
+        if(problem!=""&&(tripped||seconds-badAt>=90)){Alarm=problem;Status="需要检查";Detail=problem+"。恢复后将继续处理有效任务。";}
         if(wire!="stale")wireStale=-1;
         else if(wireStale<0)wireStale=seconds;
         restartLink=wireStale>=0 && StaleRecovery(seconds-wireStale,pending!=0||File.Exists(Pending),faults);
@@ -210,10 +218,13 @@ sealed class Service28 : IDisposable {
             Lab.Log("stability29",new{at=Lab.Now,session,seconds,phase,issue,wire,reads=lastReading,mb,peak,
                 restarts=faults,pending,fault,samples,degraded,misses,secondsSinceSwitch=seconds-lastSwitch});
         }
-        if(slow)Status="巡检等待中";
+        if(slow&&!tripped)Status="巡检等待中";
         Lab.Put("health.json",new{v=Build.Number,at=Lab.Now,session,armed=true,mode="integration",
             version=Path.GetFileName(Modules),phase="running",pid=Lab.ProcessId,worker=worker.Id,restarts=faults,
             uptime=seconds,age=age.ElapsedMilliseconds/1000,observed=phase,issue,wire,mem=mb,peak,reads=lastReading,
+#if LAB22
+            layoutMask=fresh?p.layoutMask:-1,composerFailures=fresh?p.composerFailures:0,composerTripped=tripped,
+#endif
             secondsSinceRead=seconds-good,secondsSinceSwitch=seconds-lastSwitch,misses,pending,fault,samples,degraded});
     }
     internal void Pulse(){
