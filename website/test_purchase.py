@@ -742,9 +742,10 @@ class Purchases(unittest.TestCase):
             self.assertEqual(self.get()["jobs"][-1]["state"], "review")
             with console.transaction(self.path) as q:
                 q("UPDATE polaris_device SET seen=?", then)
-            self.assertTrue(self.b("confirmed", job).json["ok"])
-            self.assertEqual(self.get()["jobs"][-1]["state"], "confirmed")
+            self.assertTrue(self.b("confirmed", job).json["review"])
+            self.assertEqual(self.get()["jobs"][-1]["state"], "review")
             self.assertEqual(self.b("submit", job).status_code, 409)
+            self.assertEqual(self.post("verified", id=job["id"]).status_code, 200)
             self.assertEqual(self.post("unsent", id=job["id"]).status_code, 400)
 
     def test_lost_device_authority_after_take(self):
@@ -879,7 +880,9 @@ class Purchases(unittest.TestCase):
             self.assertTrue(self.b(op,item).json["ok"])
         self.assertEqual(len(self.get()["jobs"]),2)
         self.assertEqual(self.get()["jobs"][0]["data"]["event"]["type"],"review")
-        self.assertTrue(self.b("confirmed",item).json["ok"])
+        self.assertTrue(self.b("confirmed",item).json["review"])
+        self.assertEqual(self.get()["jobs"][0]["data"]["event"]["type"],"review")
+        self.assertEqual(self.post("verified", id=item["id"]).status_code, 200)
         self.assertEqual(self.get()["jobs"][0]["data"]["event"]["type"],"sent")
         with patch.object(p,"clock",return_value=p.clock()+31):
             self.assertFalse(self.b().json["ok"])

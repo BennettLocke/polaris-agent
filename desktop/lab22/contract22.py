@@ -405,7 +405,6 @@ def channel_reply_text(task):
     check("\r" not in reply and "@" not in reply and "＠" not in reply, "大脑回复含受限字符")
     check(all(c == "\n" or c.isprintable() for c in reply), "大脑回复含不可打印字符")
     rows = reply.split("\n")
-    check(1 <= len(rows) <= 12, "大脑回复行数超限")
     if len(rows) == 1:
         check(1 <= len(rows[0]) <= 28 and rows[0] == rows[0].strip(), "单行大脑回复超过28字")
     else:

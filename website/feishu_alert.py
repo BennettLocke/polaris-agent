@@ -47,6 +47,23 @@ def review_timeout(db, job, now):
             SELECT 1 FROM editor36 WHERE job=? AND closed=0)""", (job, now, job))
 
 
+def isolate(db, job, kind, now):
+    # One escalation chain per job, even following a preflight editor incident.
+    db.execute("UPDATE editor36 SET closed=? WHERE job=? AND closed=0", (now, job))
+    db.execute("""INSERT OR IGNORE INTO feishu_incidents(job,kind,since)
+                  VALUES(?,?,?)""", (job, kind, now))
+
+
+def protection(db, drained, now):
+    if drained:
+        db.execute("""INSERT OR IGNORE INTO feishu_incidents(job,kind,since)
+            SELECT ?, 'drained', ? WHERE NOT EXISTS (
+                SELECT 1 FROM feishu_incidents WHERE kind='drained' AND closed=0)""",
+                   (f"drained-{now}", now))
+    else:
+        db.execute("UPDATE feishu_incidents SET closed=? WHERE kind='drained' AND closed=0", (now,))
+
+
 def online(db, now):
     db.execute("UPDATE feishu_incidents SET closed=? WHERE kind='offline' AND closed=0", (now,))
 
@@ -183,9 +200,16 @@ def message(db, row, level, now):
     key = row["job"]
     minutes = (now - row["since"]) // 60
     if row["source"] == "feishu_incidents":
+        if row["kind"] == "drained":
+            return level + " · B 工位保护停机", "请检查企微登录、桌面和待核账本，核对发送结果后手动恢复。"
         if row["kind"] == "offline":
             return level + " · B 工位离线", f"B 工位心跳已中断 {minutes} 分钟，请检查北极星客户端。"
         task = json.loads(row["data"])
+        if row["kind"] in ("lookup", "delivery"):
+            reason = db.execute("SELECT reason FROM jobs WHERE id=?", (key,)).fetchone()[0]
+            group = task.get("work_reminder", {}).get("group", task["room"])
+            return task_title(task, level), (
+                f"群：{group} / {task.get('ref', '')}\n故障：{reason}\n请核对原群和通知记录，切勿重复发送。")
         return level + " · 发送超时待核对", (
             f"任务：{task.get('kind', '通知')} / {task.get('ref', '')}\n单据：{row['ord']}\n"
             f"等待核对 {minutes} 分钟，请先确认是否已发送，避免重复发送。")
@@ -222,9 +246,10 @@ def claim(db, now):
                 SELECT 'feishu_incidents',f.job,'B',f.since,f.kind,f.step,
                        f.first_id,f.last_id,f.retry,j.data,j.ord
                 FROM feishu_incidents f LEFT JOIN jobs j ON j.id=f.job
-                WHERE f.closed=0 AND (f.kind='offline' OR j.state='review')
+                WHERE f.closed=0 AND (f.kind IN ('offline','drained') OR j.state IN ('review','lookup_failed'))
             ) WHERE step<4 AND retry BETWEEN 0 AND ?
-              AND since+CASE step WHEN 0 THEN 300 WHEN 1 THEN 900 ELSE 1800 END<=?
+              AND since+CASE WHEN step=0 AND kind IN ('delivery','lookup','drained') THEN 0
+                         WHEN step=0 THEN 300 WHEN step=1 THEN 900 ELSE 1800 END<=?
             ORDER BY since,step,job LIMIT 1""", (now, now)).fetchone()
         if not row:
             return None

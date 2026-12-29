@@ -60,28 +60,6 @@ def norm(s):
     return w.clean(s).replace("﹐", ",").replace("｡", "。")
 
 
-def exact(reader, px, box, text):
-    for one in (True, False):
-        a = reader.read(px, box, single_line=one)
-        if len(a) == 1 and a[0].score >= 0.92 and norm(a[0].text) == norm(text):
-            return True
-    return False
-
-
-class FrameOCR:
-    """Cache only original-frame crops. Resized tiles have their own coordinates."""
-    def __init__(self, reader, pixels):
-        self.reader, self.pixels, self.cache = reader, pixels, {}
-
-    def read(self, px, box, *, single_line=False):
-        if px is not self.pixels:
-            return self.reader.read(px, box, single_line=single_line)
-        key = (box.left, box.top, box.right, box.bottom, single_line)
-        if key not in self.cache:
-            self.cache[key] = self.reader.read(px, box, single_line=single_line)
-        return self.cache[key]
-
-
 def receipt_band(reader, px, crop, diag):
     """Read one complete band without using the target to select OCR text."""
     def readings():
@@ -118,223 +96,103 @@ def receipt_band(reader, px, crop, diag):
     return None
 
 
-def exact_lines(reader, px, box, text, *, draft=False, diag=None):
-    """Drafts use readable evidence anywhere in the visible frame. Receipts always need every line."""
-    lines = text.split("\n")
-    reminder = text.startswith(("【UV工单提醒 · ", "【提袋丝印工单提醒 · "))
-    if not draft and not 2 <= len(lines) <= (21 if reminder else 12):
-        return False
-    # The separator before the reminder footer has no ink band.
-    if reminder:
-        lines = [line for line in lines if line]
-    if not draft and len(lines) < 2:
-        return False
+def draft_matches(reader, px, box, text, diag=None):
+    """Read visible draft evidence only. Submitted text never enters this path."""
     tile = box.crop(px)
-    ink = tile.min(2) < (232 if draft else 163)
-    if draft:
-        labels = {w.clean(label) for label in (
-            "激活Windows", "转到“设置”以激活Windows。", "转到设置以激活Windows。", "转到设置以激活Windows")}
-        # Remove a known pale overlay even when it shares a row with body text.
-        gray = tile.min(2)
-        pale = ink & (gray >= 155) & (tile.max(2) - gray <= 12)
-        pale[:len(ink)//2] = False
-        pale[:, :box.width//2] = False
-        ys = np.flatnonzero(pale.any(axis=1))
-        for group in np.split(ys, np.flatnonzero(np.diff(ys) > 3) + 1):
-            if not 9 <= len(group) <= 30:
-                continue
-            y, stop = int(group[0]), int(group[-1])+1
-            xs = np.flatnonzero(pale[y:stop].any(axis=0))
-            x, end = int(xs[0]), int(xs[-1])+1
-            if end-x < 70 or ink[y:stop,x-8:x].any() or not np.array_equal(
-                    ink[y:stop,x:end], pale[y:stop,x:end]):
-                continue
-            region = Box(box.left+x, box.top+y, box.left+end, box.top+stop)
-            spans = reader.read(px, region, single_line=True)
-            label = w.clean("".join(s.text for s in spans))
-            if label in labels:
-                ink[y:stop,x:end] = False
+    ink = tile.min(2) < 232
+    labels = {w.clean(label) for label in (
+        "激活Windows", "转到“设置”以激活Windows。", "转到设置以激活Windows。", "转到设置以激活Windows")}
+    # Remove a known pale overlay even when it shares a row with body text.
+    gray = tile.min(2)
+    pale = ink & (gray >= 155) & (tile.max(2) - gray <= 12)
+    pale[:len(ink)//2] = False
+    pale[:, :box.width//2] = False
+    ys = np.flatnonzero(pale.any(axis=1))
+    for group in np.split(ys, np.flatnonzero(np.diff(ys) > 3) + 1):
+        if not 9 <= len(group) <= 30:
+            continue
+        y, stop = int(group[0]), int(group[-1])+1
+        xs = np.flatnonzero(pale[y:stop].any(axis=0))
+        x, end = int(xs[0]), int(xs[-1])+1
+        if end-x < 70 or ink[y:stop,x-8:x].any() or not np.array_equal(
+                ink[y:stop,x:end], pale[y:stop,x:end]):
+            continue
+        region = Box(box.left+x, box.top+y, box.left+end, box.top+stop)
+        spans = reader.read(px, region, single_line=True)
+        label = w.clean("".join(s.text for s in spans))
+        if label in labels:
+            ink[y:stop,x:end] = False
     rows = np.flatnonzero(ink.any(axis=1))
-    if not len(rows) or (not draft and rows[0] < 1):
-        if draft and diag is not None:
+    if not len(rows):
+        if diag is not None:
             diag["code"] = "no_ink"
-        return False
-    if not draft and rows[-1] == ink.shape[0] - 1:
         return False
     bands = np.split(rows, np.flatnonzero(np.diff(rows) > 3) + 1)
     if diag is not None: diag["bands"] = len(bands)
-    if draft:
-        from difflib import SequenceMatcher
+    from difflib import SequenceMatcher
 
-        symbols = str.maketrans("｜丨×X*「」“”﹐｡", '||xxx"""",。')
-        expected = w.clean(text).translate(symbols)
-        visible = []
-        for index, band in enumerate(bands):
-            top, bottom = int(band[0]), int(band[-1]) + 1
-            cols = np.flatnonzero(ink[top:bottom].any(axis=0))
-            x, end = int(cols[0]), int(cols[-1]) + 1
-            if end-x > 1 and ink[top:bottom, end-1].sum() >= 19 and not ink[top:bottom, end-2].any():
-                end -= 1
-            def draft_crop(pad, x=x, top=top, end=end, bottom=bottom):
-                return Box(box.left + max(0,x-pad), box.top + max(0,top-3),
-                           box.left + min(box.width,end+pad), min(box.bottom,box.top+bottom+3))
-            info = {}
-            part = receipt_band(reader, px, draft_crop, info)
-            if not part:
-                if diag is not None and "score" in info:
-                    diag["shape"] = f"b{index}={info['score']:.2f}"
-                continue
-            if part not in labels:
-                visible.append(w.clean(part).translate(symbols))
-
-        # Count complete readable bands anywhere, including soft wraps. Check
-        # the entire frame for unrelated prose before accepting any matches.
-        matches = chars = 0
-        unrelated = ""
-        for part in visible:
-            count = sum(c.isalnum() for c in part)
-            if part in expected:
-                matches += bool(count)
-                chars += count
-                unrelated = ""
-                continue
-            # Ignore isolated OCR differences. A long foreign sentence can
-            # span several wraps or be appended to a correct line.
-            start = 0
-            for block in SequenceMatcher(None, part, expected, autojunk=False).get_matching_blocks():
-                if block.size and block.size < 4:
-                    continue
-                unrelated += part[start:block.a]
-                if sum(c.isalnum() for c in unrelated) >= 12:
-                    if diag is not None:
-                        diag["code"] = "foreign"
-                    return False
-                if block.size:
-                    unrelated = ""
-                start = block.a + block.size
-        if expected and (expected in visible or "".join(visible) == expected or matches >= 2 or chars >= 12):
-            return True
-        if diag is not None:
-            diag["code"] = "short" if visible else "ocr_low"
-        return False
-    lines = [w.clean(line) for line in lines]
-    if not all(lines):
-        return False
-    line, merged = 0, ""
-    for band in bands:
-        if line >= len(lines):
-            return False
-        expected = lines[line]
+    symbols = str.maketrans("｜丨×X*「」“”﹐｡", '||xxx"""",。')
+    expected = w.clean(text).translate(symbols)
+    visible = []
+    for index, band in enumerate(bands):
         top, bottom = int(band[0]), int(band[-1]) + 1
-        if not 9 <= bottom - top <= 27:
-            return False
         cols = np.flatnonzero(ink[top:bottom].any(axis=0))
         x, end = int(cols[0]), int(cols[-1]) + 1
-        if x > 24 or end >= box.width - (0 if reminder else 2) or end - x > len(expected) * 21 + 10:
-            return False
-        def crop(pad):
+        if end-x > 1 and ink[top:bottom, end-1].sum() >= 19 and not ink[top:bottom, end-2].any():
+            end -= 1
+        def draft_crop(pad, x=x, top=top, end=end, bottom=bottom):
             return Box(box.left + max(0,x-pad), box.top + max(0,top-3),
                        box.left + min(box.width,end+pad), min(box.bottom,box.top+bottom+3))
-        part = receipt_band(reader, px, crop, diag)
+        info = {}
+        part = receipt_band(reader, px, draft_crop, info)
         if not part:
-            return False
-        # Nonempty bands and fixed logical lengths leave only one possible
-        # partition. Never carry surplus characters to the next line.
-        merged += part
-        if len(merged) < len(expected) and len(bands) > len(lines):
+            if diag is not None and "score" in info:
+                diag["shape"] = f"b{index}={info['score']:.2f}"
             continue
-        if merged != expected and not (text.startswith("【UV工单提醒 · ") and merged.replace("丨", "|") == expected):
-            return False
-        line += 1
-        merged = ""
-        if diag is not None:
-            diag["matched"] = line
-    return line == len(lines) and not merged
+        if part not in labels:
+            visible.append(w.clean(part).translate(symbols))
 
-
-def outgoing_mask(px, chat):
-    # Keep only a binary bubble mask, never the previous frame or its messages.
-    b,g,r=chat.crop(px).astype(np.int16).transpose(2,0,1)
-    return (b>=243)&(b-r>=32)&(g>=206)&(g-r>=13)
-
-
-def old_bubble(prior, current, x, y, right, end):
-    """Reject a stationary card or an old card simply lifted by incoming traffic."""
-    if prior is None:
-        return False
-    candidate = current[y:end, x:right]
-    # Compare only plausible previous positions, never count copies. A bottom
-    # insertion can evict an identical top card without increasing that count.
-    h = end - y
-    row = int(candidate.sum(axis=1).argmax())
-
-    def positions(mask, first, stop):
-        if stop <= first:
-            return
-        strip = mask[first+row:stop+row, x:right]
-        for offset in np.flatnonzero((strip == candidate[row]).all(axis=1)):
-            top = first + int(offset)
-            if np.array_equal(candidate, mask[top:top+h, x:right]):
-                yield top
-
-    for previous in positions(prior, y, len(prior)-h+1):
-        shift = previous - y
-        if np.array_equal(current[:end, x:right], prior[shift:end+shift, x:right]):
-            return True
-        # The bottom slot may be reused. Require the old tail to have moved
-        # above it with all intervening rows intact, not just a similar card.
-        for top in positions(current, 0, y-h+1):
-            if current[top+h:y, x:right].any():
+    # Count complete readable bands anywhere, including soft wraps. Check
+    # the entire frame for unrelated prose before accepting any matches.
+    matches = chars = 0
+    unrelated = ""
+    for part in visible:
+        count = sum(c.isalnum() for c in part)
+        if part in expected:
+            matches += bool(count)
+            chars += count
+            unrelated = ""
+            continue
+        # Ignore isolated OCR differences. A long foreign sentence can
+        # span several wraps or be appended to a correct line.
+        start = 0
+        for block in SequenceMatcher(None, part, expected, autojunk=False).get_matching_blocks():
+            if block.size and block.size < 4:
                 continue
-            delta = previous - top
-            if np.array_equal(current[:top+h], prior[delta:previous+h]):
+            unrelated += part[start:block.a]
+            if sum(c.isalnum() for c in unrelated) >= 12:
+                if diag is not None:
+                    diag["code"] = "foreign"
                 return False
+            if block.size:
+                unrelated = ""
+            start = block.a + block.size
+    if expected and (expected in visible or "".join(visible) == expected or matches >= 2 or chars >= 12):
         return True
+    if diag is not None:
+        diag["code"] = "short" if visible else "ocr_low"
     return False
 
 
-def card_echo(reader, px, geo, text, diag=None, *, prior=None, current=None):
-    """Last outgoing notice only. The generic timeline can discard isolated cards."""
+
+def red_alert(px, chat):
+    """Look for compact red failure marks, independent of bubble size or wrapping."""
     import cv2
-    chat=geo.chat
-    line_count=len(text.split("\n"))
-    if diag is None:
-        diag = {}
-    if not (2<=line_count<=(21 if text.startswith(("【UV工单提醒 · ", "【提袋丝印工单提醒 · ")) else 12)):
-        diag["code"] = "wrap_mismatch"
-        return False
-    diag["code"] = "blue_candidate_rejected"
-    mask = outgoing_mask(px, chat) if current is None else current
-    stats=cv2.connectedComponentsWithStats(mask.astype(np.uint8))[2][1:]
-    bubbles=[(int(y+h),int(x),int(y),int(x+w),int(area)) for x,y,w,h,area in stats
-             if w>=32 and h>=20 and 8<=chat.width-x-w<=25 and area>=500]
-    diag["cards"]=len(bubbles)
-    if not bubbles:return False
-    end,x,y,right,area=max(bubbles)
-    diag["bounds"]=[x,y,right-x,end-y,chat.height-end]
-    min_h=84 if line_count==4 else max(40,line_count*18)
-    if not (min_h<=end-y and 96<=right-x<=680 and x>54 and y>=2 and end<=chat.height-2
-            and area>.45*(end-y)*(right-x)):return False
-    box=Box(chat.left+x,chat.top+y,chat.left+right,chat.top+end)
-    if old_bubble(prior, mask, x, y, right, end):
-        diag["code"] = "old_bubble"
-        return False
-    icon = chat.crop(px)[y:end,x-53:x].astype(np.int16)
-    failed = int(((icon[:,:,2]-icon[:,:,0]>55)&(icon[:,:,2]>188)).sum())
-    diag["adjacentRed"] = failed
-    if failed >= 6:
-        diag["code"] = "red_alert"
-        return False
-    diag["code"] = "wrap_mismatch"
-    if not exact_lines(reader, px, box, text, diag=diag):
-        return False
-    # Keep the original height envelope, measured in visible rows.
-    bands = diag["bands"]
-    return end-y <= (135 if bands == 4 else bands*38+30)
-
-
-def draft_matches(reader, px, entry, text, diag=None):
-    return exact_lines(reader, px, entry, text, draft=True, diag=diag)
+    b, g, r = chat.crop(px).astype(np.int16).transpose(2, 0, 1)
+    red = ((r > 188) & (r-b > 55) & (r-g > 55)).astype(np.uint8)
+    _, _, stats, _ = cv2.connectedComponentsWithStats(red)
+    return any(area >= 6 and 2 <= width <= 32 and 2 <= height <= 32
+               for _, _, width, height, area in stats[1:])
 
 
 class ReplyRooms(Live):
@@ -428,15 +286,12 @@ class ReplyRooms(Live):
         v["reply"] = text
         return v
 
-    def action(self, frame, g, op, *, require_change=True):
+    def action(self, frame, g, op):
         offer = self.offer
         if not offer or offer[0] != g:
             return {"state": "expired"}
         now = time.monotonic()
         start = offer[3]
-        recovering = op == "Y"
-        if recovering:
-            op = "V"
         if op == "V":
             # Lab19 has no submit RPC. Bind its first V to this specific offer.
             owner, start = getattr(self, "verification", (None, None))
@@ -450,11 +305,20 @@ class ReplyRooms(Live):
             return {"state": "title"}
         px = frame.pixels
         text = offer[2]
-        reader = FrameOCR(self.ocr, px) if op == "V" else self.ocr
-        state, entry, _ = composer(px, geo, reader, "",notice_draft=(op=="D" or recovering) and "\n" in text)
+        state, entry, _ = composer(px, geo, self.ocr, "",notice_draft=op=="D" and "\n" in text)
+        if op == "V":
+            if red_alert(px, geo.chat):
+                return {"state": "failed", "vCode": "red_alert"}
+            if state != "empty" or not entry:
+                return {"state": "busy", "vCode": "editor_not_empty"}
+            self.receipts[g] = (text, time.monotonic())
+            self.incoming.pop(g, None)
+            self.offer = None
+            return {"state": "received", "group": g, "ticket": offer[1],
+                        "title": frame.physical(geo.title), "entry": frame.physical(entry)}
         lines = text.split("\n")
         width = max(sum(10 if ch.isdigit() else 17 for ch in line) for line in lines)
-        if text.startswith(("【UV工单提醒 · ", "【提袋丝印工单提醒 · ")):
+        if text.startswith(("【UV工单提醒 · ", "【提袋丝印工单提醒 · ", "【今日待打印快递清单】")):
             width = min(width, 310)  # The narrowest composer is 348 px after insets.
         if entry is None or entry.width < width + 35 or (len(lines)>1 and entry.bottom-entry.top<100):
             return {"state": "size"}
@@ -476,76 +340,7 @@ class ReplyRooms(Live):
                 detail = "{}:{}:{}".format(diag.get("code", "mismatch"),
                                             diag.get("bands", 0), diag.get("shape", ""))
                 return {"state": "draft", "vCode": detail}
-            if require_change:
-                self.before_notice = (offer[1], outgoing_mask(px, geo.chat))
             return dict(common, state="ready", guard=common["entry"])
-        if op == "V":
-            if recovering and state == "draft":
-                # Require the original ticket, unchanged entire outbound mask, bottom
-                # of chat and positive OCR of our retained draft. Never reset baseline.
-                ticket, prior = getattr(self, "before_notice", (None, None))
-                thumb = w.detect_scroll_thumb(px, geo.chat, 1.)
-                if (ticket == offer[1] and prior is not None
-                        and (not thumb or geo.chat.bottom - thumb.bottom <= 22)
-                        and np.array_equal(prior, outgoing_mask(px, geo.chat))
-                        and draft_matches(self.ocr, px, entry, text)):
-                    return dict(common, state="retained")
-            if state != "empty":
-                return dict(state="busy", vCode="editor_non_empty")
-            thumb = w.detect_scroll_thumb(px, geo.chat, 1.)
-            if thumb and geo.chat.bottom - thumb.bottom > 22:
-                return dict(state="missing", vCode="not_at_bottom")
-            ticket, prior = getattr(self, "before_notice", (None, None))
-            current = outgoing_mask(px, geo.chat)
-            if require_change:
-                if ticket != offer[1] or prior is None or prior.shape != current.shape:
-                    return dict(state="missing", vCode="baseline_invalid")
-                if np.count_nonzero(prior != current) < 100:
-                    return dict(state="missing", vCode="mask_change_low")
-            else:
-                prior = None
-            multiline = "\n" in text
-            diag = {}
-            matched = multiline and card_echo(reader, px, geo, text, diag, prior=prior, current=current)
-            if not matched:
-                if multiline and diag["code"] != "blue_candidate_rejected":
-                    code = diag["code"]
-                    return dict(state="failed" if code == "red_alert" else "missing", vCode=code)
-                # Only a localization failure permits the timeline fallback.
-                # Never override a red icon, stale receipt or failed full OCR.
-                rows, away, _, _ = w.read_chat(px, reader, geo.chat)
-                if away:
-                    return dict(state="missing", vCode="not_at_bottom")
-                rejected = dict(state="missing", vCode="blue_candidate_rejected")
-                if not rows:
-                    return rejected
-                m = rows[-1].message
-                if m.direction != "OUTBOUND" or m.kind != "TEXT":
-                    return rejected
-                x, right = m.box.left-geo.chat.left, m.box.right-geo.chat.left
-                y, end = m.box.top-geo.chat.top, m.box.bottom-geo.chat.top
-                if not (0 <= x < right <= geo.chat.width and 0 < y < end < geo.chat.height
-                        and current[y:end,x:right].mean() > .45):
-                    return rejected
-                if diag.get("bounds"):
-                    top = diag["bounds"][1]
-                    if end <= top:
-                        return rejected
-                if old_bubble(prior, current, x, y, right, end):
-                    return dict(state="missing", vCode="old_bubble")
-                icon = px[m.box.top:m.box.bottom,max(geo.chat.left,m.box.left-53):m.box.left].astype(np.int16)
-                if ((icon[:,:,2]-icon[:,:,0]>55)&(icon[:,:,2]>188)).sum() >= 6:
-                    return dict(state="failed", vCode="red_alert")
-                if multiline:
-                    diag["code"] = "wrap_mismatch"
-                    if not exact_lines(reader, px, m.box, text, diag=diag):
-                        return dict(state="missing", vCode=diag["code"])
-                elif norm(m.text or "") != norm(text) and not exact(reader, px, m.box, text):
-                    return dict(state="missing", vCode="ocr_mismatch")
-            self.receipts[g] = (text, time.monotonic())
-            self.incoming.pop(g, None)
-            self.offer = None
-            return dict(common, state="received")
         return {"state": "busy"}
 
 

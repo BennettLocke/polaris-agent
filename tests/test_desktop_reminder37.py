@@ -268,7 +268,7 @@ def test_desktop_flow22_reminder37_and_editor36_and_scanner25():
     scanner = (ROOT / "desktop/lab22/scanner25.py").read_text("utf8")
     assert "source==8?PurchaseFormat.WorkReminder(text,active):" in paste
     assert "if(v.source==8)return PurchaseFormat.WorkReminder(v.reply,v.group);" in auto
-    assert "v.source==5||v.source==8" in auto
+    assert "await IsolateDelivery(v,delivery,editor,draft,cause)" in auto
     assert '"工作群"' in scanner
 
 

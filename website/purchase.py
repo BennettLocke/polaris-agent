@@ -93,6 +93,9 @@ def store(path):
             qianniu_print.init(db)
             channel38.init(db)
             center.recover_route_cases(db)
+            # Quarantine grants left queued by older clients before any poll or expiry.
+            for old in db.execute("SELECT * FROM jobs WHERE grant_at>0 AND state IN ('queued','reserved')").fetchall():
+                transition(db, old, "review", "已授权，禁止重复发送")
             for old in db.execute("""SELECT j.*, e.kind ekind FROM jobs j JOIN editor36 e ON j.id=e.job
                     WHERE j.state='queued' AND e.deadline<=?""", (clock(),)).fetchall():
                 timeout_reason = {
@@ -619,6 +622,10 @@ def transition(db, row, state, reason=""):
     )
     if state in ("confirmed", "verified", "cancelled", "unsent", "expired"):
         alerts.close(db, row["id"], clock())
+    if state == "review" and row["grant_at"]:
+        alerts.isolate(db, row["id"], "delivery", clock())
+    elif state == "lookup_failed" and assurance.formal_work(json.loads(row["data"])):
+        alerts.isolate(db, row["id"], "lookup", clock())
     log(db, row["id"], state)
     center.transition(db,row,state)
     reminder_module(json.loads(row["data"])).on_job_transition(db, row, state, reason)
@@ -633,9 +640,15 @@ RETRY_REASONS = {
     "wecom_restore_failed": "企微窗口恢复失败，等待复查",
     "composer_not_visible": "未检测到输入框，等待复查",
     "editor_clear_failed": "输入框清空失败，等待复查",
-    "ambiguous": "发送结果不明，即将自动回读气泡",
+}
+DELIVERY_FAILURES = {
+    "red_alert": "企微出现红色发送失败标记，需人工核对",
+    "editor_not_empty": "提交后输入框未清空，需人工核对",
+    "window_changed": "提交后窗口或焦点变化，需人工核对",
+    "submit_timeout": "提交后核验超时，需人工核对",
 }
 REVIEW_REASONS = {
+    "ambiguous": "发送结果不明，需人工核对",
     "suspected": "疑似已人工发送，需核对",
     "history_gap": "聊天历史不足，无法确认是否已发",
 }
@@ -674,10 +687,7 @@ def editor_event(db, row, b, incident, now):
         skipped = len(recent) == 3 and all(r["kind"] == kind for r in recent)
     if skipped:
         transition(db, row, "review", DRAFT_SKIPPED)
-    elif kind == "ambiguous" and row["state"] == "submitted" and row["grant_at"] > 0 and deadline > now:
-        db.execute("UPDATE jobs SET state='queued',updated=?,reason=? WHERE id=?",
-                   (now, RETRY_REASONS["ambiguous"], row["id"]))
-    elif kind not in RETRY_REASONS or deadline <= now or row["state"] != "queued":
+    elif row["grant_at"] or kind not in RETRY_REASONS or deadline <= now or row["state"] != "queued":
         transition(db, row, "review", REVIEW_REASONS.get(kind, "疑似已发、历史不足或故障超时，需核对"))
     else:
         db.execute("UPDATE jobs SET reason=? WHERE id=?", (RETRY_REASONS[kind], row["id"]))
@@ -734,6 +744,8 @@ def device(db, b, lookup):
             put(db,"desk24",desk)
         center.recovered(db)
         alerts.online(db, current)
+        if "desk" in b:
+            alerts.protection(db, b["desk"] == "blocked" and health.get("drained") == 1, current)
         put(db, "device", dict(version=b["worker"], client_version=b.get("client_version",""), at=current, station=b["station"],editor36=b.get("editor36") is True,ops33=b.get("ops33") is True,health33=health,ops31=b.get("ops31") is True,supplier30=b.get("supplier30") is True,cards29=b.get("cards29") is True,qianniuPrintReminder=b.get("qianniuPrintReminder") is True,bagSilkscreenReminder=b.get("bagSilkscreenReminder") is True,reminderCycle=b.get("reminderCycle") is True,qianniu=b.get("qianniu") is True,channel38=b.get("channel38") is True))
         channel38.deliver_pending(db, current)
     else:
@@ -743,6 +755,8 @@ def device(db, b, lookup):
         check(task["room"] == b["room"] and b["tag"] == digest(task), "任务版本不一致")
         state = row["state"]
         incident = db.execute("SELECT * FROM editor36 WHERE job=?", (row["id"],)).fetchone()
+        if op in ("checkTake", "take", "checkSubmit", "submit") and row["grant_at"] != 0:
+            raise ValueError("已授权，禁止重复发送")
         if op in ("editorEvent", "checkTake", "checkSubmit"):
             check(cfg(db, "device", {}).get("editor36") and task["config"] == cfg(db, "revision", 1))
         if op == "editorEvent":
@@ -751,23 +765,32 @@ def device(db, b, lookup):
             check(incident["due"] <= current < incident["deadline"] and
                   b.get("attempt") == incident["attempt"], "等待输入复核")
         if op in ("confirmed", "uncertain"):
-            # A confirmed click can be reconciled after connectivity returns.
+            # A late receipt is evidence for the operator, never an automatic exit from review.
             if state in ("confirmed", "verified", "unsent"):
                 return dict(ok=True)
-            check(state in ("submitted", "review", "reserved") or (state == "queued" and row["grant_at"] > 0))
+            check(state in ("submitted", "review", "reserved"))
             if op == "confirmed":
                 check(row["grant_at"] > 0)
+                if state == "review":
+                    log(db, row["id"], "late-receipt")
+                    return {"ok": True, "review": True}
                 transition(db, row, "confirmed")
                 put(db, "cool", current + int(task.get("gap",30)))
             else:
-                transition(db, row, "review", "草稿或气泡待核对")
+                if state != "review":
+                    failure = b.get("failure")
+                    check(failure is None or failure in DELIVERY_FAILURES)
+                    transition(db, row, "review", DELIVERY_FAILURES.get(failure, "草稿或气泡待核对"))
+                    if failure:
+                        log(db, row["id"], failure)
+                return {"ok": True, "isolated": row["id"] if row["grant_at"] else None}
             return dict(ok=True)
     pilot=center.session(db)
     if cfg(db,"paused",False) and not pilot:
         return dict(ok=False,reason="paused")
     if op!="poll" and pilot and row["batch"]!=pilot["batch"]:
         return dict(ok=False,reason="paused")
-    if op in ("found","missing","multiple","unresolved","take"):
+    if op in ("found","missing","multiple","unresolved","checkTake","take"):
         check(not db.execute("SELECT 1 FROM retries33 WHERE id=? AND due>?",(row["id"],current)).fetchone(),"等待重新定位")
     if op in ("found","missing","multiple","unresolved"):
         check(state=="queued" and current<row["until"] and row["grant_at"]==0)
@@ -785,14 +808,19 @@ def device(db, b, lookup):
         return dict(ok=state == "reserved" and current-row["updated"] <= 22)
     if op == "checkTake":
         check_binding(db, task)
-        return dict(ok=state == "queued" and row["until"] > current + (0 if "duty" in task else 25))
+        ready = state == "queued" and row["until"] > current + (0 if "duty" in task else 25)
+        if ready:
+            if "work_reminder" in task:
+                reminder_module(task).verify(db, row, task)
+            db.execute("INSERT OR IGNORE INTO editor_entry33 VALUES(?,?)", (row["id"], current))
+        return {"ok": ready}
     if op != "submit" and (
         cfg(db, "cool", 0) > current
         or db.execute("SELECT 1 FROM jobs WHERE state IN ('reserved','submitted')").fetchone()
     ):
         return dict(ok=False, reason="busy")
     if op == "poll":
-        row = db.execute("""SELECT * FROM jobs WHERE state='queued'
+        row = db.execute("""SELECT * FROM jobs WHERE state='queued' AND grant_at=0
             AND ((? IS NULL AND COALESCE(json_extract(data,'$.trial'),0)=0) OR batch=?)
             AND NOT EXISTS(SELECT 1 FROM retries33 WHERE id=jobs.id AND due>?)
             AND NOT EXISTS(SELECT 1 FROM editor36 WHERE job=jobs.id AND (due>? OR NOT ? OR station<>?))
@@ -1129,6 +1157,7 @@ def register(app, file, transaction, require):
             set(b)
             == (
                 {"op","worker","station","room","id","tag","kind","phase","since","attempt","eventId"} if b["op"]=="editorEvent"
+                else {"op","worker","station","room","id","tag","failure"} if b["op"]=="uncertain" and "failure" in b
                 else {"op","worker","station","room","id","tag","attempt"} if "attempt" in b and b["op"] in ("checkTake","take","missing","multiple","unresolved")
                 else {"op","worker","station","room","group","revision","config","events"} if b["op"]=="observe35"
                 else {"op","worker","station","snapshot"} if b["op"]=="qianniuSnapshot"

@@ -216,6 +216,8 @@ class Outbox:
                 data.update(task)
             elif task:
                 data.update({k: task[k] for k in ["id", "room", "tag"]})
+                if action == "uncertain" and task.get("_failure"):
+                    data["failure"] = task["_failure"]
                 if action=="editorEvent":
                     data.update({k:task[k] for k in ("eventId","kind","phase","since","attempt")})
                 elif action in ("checkTake","take","missing","multiple","unresolved") and task.get("_retry"):
@@ -399,8 +401,8 @@ import flow21
 from flow19 import ReplyRooms
 from flow18 import serve, Registry, adaptive
 from contract22 import TARGETS
-from inspect02 import inspect,single,composer,Box
-from scanner25 import Finder,PROBE,query_for,member_panel,unread_row,idle_center
+from inspect02 import inspect,single,composer
+from scanner25 import pure_name, similar_group, Finder,PROBE,query_for,member_panel,unread_row,idle_center
 from contract22 import group_name
 
 
@@ -409,6 +411,7 @@ class HeaderReader:
     def __init__(self, reader):
         self.reader=reader
         self.title=None
+        self.names=lambda: TARGETS
         self.status={}
 
     def __getattr__(self,key):
@@ -422,8 +425,19 @@ class HeaderReader:
             return [dict(size=len(s.text),score=round(float(s.score),3),
                          room=TARGETS.index(s.text)+1 if s.text in TARGETS else 0) for s in a[:4]]
         self.status={"detected":stats(spans)}
-        if len(spans)>1 or len(spans)==1 and spans[0].score>=.93:
-            return spans
+        if spans:
+            from types import SimpleNamespace
+            ordered = sorted(spans, key=lambda word: word.box.left)
+            label = "".join(word.text.strip() for word in ordered)
+            hits = [name for name in self.names() if pure_name(label) == pure_name(name)]
+            if not hits:
+                hits = [name for name in self.names() if similar_group(label, name)]
+            if len(hits) == 1:
+                return [SimpleNamespace(text=hits[0], score=1., box=box)]
+            if len(hits) > 1:
+                return []
+            if len(spans)>1 or spans[0].score>=.93:
+                return spans
         # Never cut the title at the expected name length. Require two high
         # confidence readings of the whole band with no suffix, plus agreement
         # with any previous detection. Unknown groups stay unbound.
@@ -1159,48 +1173,6 @@ class ChannelWatch:
         return ok
 
 
-def _norm_lines(text):
-    return [part.strip() for part in (text or "").replace("\r\n", "\n").split("\n") if part.strip()]
-
-
-def history_risk(rows, stamps, since, now, text, incomplete, *, line_matcher=None, failed_checker=None):
-    # Only a centered, unambiguous time marker preceding the fault can prove coverage.
-    # Match outbound bubbles line-by-line without red failure icons; ignore unrelated outbound bubbles.
-    import datetime
-    import re
-    if incomplete or not rows or not 0 <= now-since <= 600:
-        return "history_gap"
-    day=datetime.datetime.fromtimestamp(now)
-    anchor=None
-    for label,bottom in stamps:
-        if re.fullmatch(r"(?:[01]?\d|2[0-3]):[0-5]\d",label):
-            h,m=map(int,label.split(":"))
-            at=day.replace(hour=h,minute=m,second=0,microsecond=0).timestamp()
-            if 0 <= since-at <= 3600:
-                anchor=bottom if anchor is None else min(anchor,bottom)
-    if anchor is None or not any(x.box.top>=anchor for x in rows):
-        return "history_gap"
-    expected_lines=_norm_lines(text)
-    for msg in rows:
-        if msg.box.bottom<=anchor:
-            continue
-        if msg.direction=="OUTBOUND":
-            if msg.kind!="TEXT":
-                continue
-            failed=bool(failed_checker(msg)) if failed_checker is not None else bool(getattr(msg,"failed",False))
-            if failed:
-                continue
-            matched=bool(line_matcher(msg)) if line_matcher is not None else False
-            if not matched:
-                matched=bool(expected_lines) and _norm_lines(msg.text)==expected_lines
-            if matched:
-                return "confirmed"
-            continue
-        if msg.direction!="INBOUND":
-            return "history_gap"
-    return ""
-
-
 class PurchaseRooms(flow21.KnowledgeRooms):
     def __init__(self, *args, channel=None):
         super().__init__(*args)
@@ -1218,6 +1190,8 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         self.watch=DutyWatch(self.outbox)
         self.channel_watch=ChannelWatch(self.outbox)
         self.finder=Finder(self.outbox) if hasattr(self.outbox,"report") else None
+        if self.finder:
+            self.ocr.names = lambda: self.finder.names.values()
         self.preview=NoGeneration()
         self.purchase = None
         self.offer = None
@@ -1253,6 +1227,26 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         4:("ambiguous","V"),
     }
 
+    def finish_delivery(self, g, confirm, reason=None):
+        task = self.purchase
+        if not task or actual_room(task) != g or self.stage not in ("granting", "V", "observed"):
+            return {"state": "revoked"}
+        if confirm:
+            if self.stage != "observed":
+                return {"state": "revoked"}
+            self.outbox.received(task)
+            state = "confirmed"
+        else:
+            self.outbox.health.outcome(task, "unconfirmed")
+            self.outbox._invalidate_next()
+            answer = self.outbox.call("uncertain", {**task, "_failure": reason})
+            if answer.get("ok") is not True or answer.get("isolated") != task["id"]:
+                return {"state": "deferred"}
+            state = "isolated"
+        self.editor_candidate = self.offer = self.purchase = None
+        self.stage = ""
+        return {"state": state, "group": g, "ticket": task["id"]}
+
     def report_fault(self,g,code):
         if code in (5, 6):
             # The polling slot may already contain another job. Only unwind our offer.
@@ -1280,6 +1274,23 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         return {"state":"reported","kind":kind}
 
     def editor_gate(self,frame,g,mode):
+        if mode in (9, 10):
+            geo, mask = adaptive.locate(frame.pixels)
+            if mask != 15 or not geo or frame.dpi != 96 or not self.guard(frame, g):
+                return {"state": "revoked"}
+            state, entry, _ = composer(frame.pixels, geo, self.ocr, "")
+            ticket = ""
+            if mode == 10:
+                from flow19 import red_alert
+                if not self.purchase or self.stage != "V" or actual_room(self.purchase) != g:
+                    return {"state": "revoked"}
+                ticket = self.purchase["id"]
+                if red_alert(frame.pixels, geo.chat):
+                    return {"state": "failed", "vCode": "red_alert"}
+            if state == "empty" and entry:
+                return {"state": "clean", "group": g, "ticket": ticket, "layoutMask": mask, "entry": frame.physical(entry),
+                            "title": frame.physical(geo.title)}
+            return {"state": "busy", "vCode": "editor_not_empty"}
         if not hasattr(self,"heals"):
             self.heals={}
         if mode==5:
@@ -1439,8 +1450,6 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                     left=int(geo.title.left) if geo else 0,mask=int(mask),state=gate.get("state"),expected=expected)),encoding="utf8")
                 tmp.replace(self.outbox.folder/"title23.json")
             except (OSError,TypeError):pass
-        if gate.get("group")==4 and gate.get("state")=="pending" and hasattr(self.outbox,"folder") and not self.outbox.current():
-            self.check_internal(frame)
         if (self.finder and geo and mask==15 and not expected and frame.dpi==96
                 and gate.get("state")=="title" and out is None and self.finder.sync().get("monitor")):
             now=time.monotonic()
@@ -1456,44 +1465,13 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         else:self.unknown_since=0
         return dict(gate,layoutMask=int(mask)),out
 
-    def check_internal(self,frame):
-        # Optional, read-only investigation of the last outbound internal card.
-        # No task id, capability, click, draft, network request or chat text in the report.
-        import flow19
-        folder=self.outbox.folder
-        path=folder/"check23.json"
-        if not path.is_file() or time.monotonic()<getattr(self,"nextcheck",0):
-            return
-        self.nextcheck=time.monotonic()+10
-        try:
-            if path.stat().st_size>2048 or not 0<=time.time()-path.stat().st_mtime<=900:
-                return
-            task=json.loads(path.read_text("utf8"))
-            if task.get("room")!=4: return
-            from contract22 import render
-            text=render(task)
-            geo=self.guard(frame,4)
-            if not geo:return
-            px=frame.pixels
-            rows,away,_,_=flow19.w.read_chat(px,self.ocr,geo.chat)
-            info=dict(at=int(time.time()),ref=task["ref"],count=len(rows),away=bool(away))
-            if rows and not away:
-                msg=rows[-1].message
-                box=msg.box
-                info.update(direction=msg.direction,kind=msg.kind,width=int(box.width),height=int(box.bottom-box.top),
-                            full=flow19.norm(msg.text or "")==flow19.norm(text))
-                if msg.direction=="OUTBOUND" and msg.kind=="TEXT":
-                    icon=px[box.top:box.bottom,max(geo.chat.left,box.left-52):box.left].astype("int16")
-                    info["red"]=int(((icon[:,:,2]-icon[:,:,0]>55)&(icon[:,:,2]>188)).sum())
-                    info["exact"]=bool(flow19.exact_lines(self.ocr,px,box,text,diag=info))
-            if not away and not info.get("exact"):
-                info["matched"]=0
-                info["exact"]=bool(flow19.card_echo(self.ocr,px,geo,text,info))
-            tmp=folder/"last23.tmp"
-            tmp.write_text(json.dumps(info),encoding="utf8")
-            tmp.replace(folder/"last23.json")
-        except (ValueError,OSError,KeyError,TypeError,IndexError):
-            return
+    def lookup_failure(self, g, dest, reason):
+        current = self.outbox.current()
+        if (self.search_state.get("route") == (g, dest) and current and actual_room(current) == dest
+                and current["id"] == self.search_state.get("id")):
+            self.search_state.pop("route", None)
+            self.outbox.grant(current, {"no_match":"missing", "multiple":"multiple"}.get(reason, "unresolved"))
+        return {"state": "deferred"}
 
     def search(self, frame, g, dest, op, panel):
         f=self.finder
@@ -1513,6 +1491,8 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             navigation=(g,dest,table,query_for(table[dest]) if dest>4 else table[dest])
         elif (g and g not in self.readers) or dest not in self.readers or g==dest:
             return {"state":"scope"}
+        elif f:
+            navigation = (g, dest, dict(f.names), TARGETS[dest-1])
         key=(g,dest)
         if op=="S":
             self.search_state={"owned":self.search_state.get("owned","")}
@@ -1524,9 +1504,23 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         if self.search_state.get("observing") and (self.outbox.current() or not f.sync().get("monitor")):
             f.pending_visit=None
             return {"state":"busy"}
+        if op in ("q", "Q") and self.search_state.get("id"):
+            current = self.outbox.current()
+            if not current or current["id"] != self.search_state["id"]:
+                return {"state": "revoked"}
+        if op == "q":
+            # Pure observation. Never consume F or publish an intermediate miss.
+            if self.search_state.get("route") != key:
+                return {"state":"anchor"}
+            probe = inspect(frame, self.ocr, "Q", 3, self.search_state.copy(), panel, navigation)
+            if probe["state"] == "multiple":
+                self.search_state["multiple"] = True
+            return probe
         if op=="Q" and self.search_state.get("route")!=key:
             return {"state":"anchor"}
         answer=inspect(frame,self.ocr,op,3,self.search_state,panel,navigation)
+        if op == "Q" and self.search_state.get("multiple"):
+            answer = {"state": "multiple"}
         if g and f and f.pending_visit:
             state=answer["state"]
             if (op=="S" and state=="search_box" and dest!=PROBE and dest in f.hints
@@ -1558,15 +1552,12 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             return {"state":"not_group"}
         if op=="Q" and f and dest in f.catalog and answer["state"]!="result":
             f.report.event(f.names[dest],"定位",False,"定位待复核")
-            f.cool[dest]=time.monotonic()+100
+            f.cool[dest]=time.monotonic()+12
         if op=="F" and answer["state"]=="search_focus":
             self.search_state["route"]=key
             self.search_state["owned"]=navigation[3] if len(navigation)==4 else TARGETS[dest-1]
         if op=="Q" and answer["state"] in ("no_match","multiple","name_count","structure","no_section","incomplete","query"):
-            # Report failures before touching the conversation or its composer.
-            current=self.outbox.current()
-            if current and actual_room(current)==dest and current["id"]==self.search_state.get("id"):
-                self.outbox.grant(current,{"no_match":"missing","multiple":"multiple"}.get(answer["state"],"unresolved"))
+            self.lookup_failure(g, dest, answer["state"])
         if op=="S":
             current=self.outbox.current()
             self.search_state["id"]=current["id"] if current else None
@@ -1676,39 +1667,14 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         return bool(f and f.sync().get("monitor") and f.catalog.get(task["room"],[])[:4]==
                     [target["group"],"进货群",target["revision"],False])
 
-    def receipt_route(self, frame, g):
-        # Identify a known intervening conversation without sampling a new job or
-        # replacing the original offer / pre-send mask. Never leave a user's draft.
-        task = self.purchase
-        if not (task and self.stage == "V" and self.offer and self.offer[1] == task["id"]
-                and actual_room(task) == g and self.finder and self.finder.sync()):
-            return {"state": "revoked"}
-        geo, mask = adaptive.locate(frame.pixels)
-        if not geo or mask != 15 or frame.dpi != 96:
-            return {"state": "layout"}
-        spans = self.ocr.read(frame.pixels, geo.title)
-        if len(spans) != 1 or spans[0].score < .97:
-            return {"state": "title"}
-        matches = [i for i, name in self.finder.names.items() if name == spans[0].text]
-        if len(matches) != 1 or matches[0] == g or not self.guard(frame, matches[0]):
-            return {"state": "title"}
-        state, entry, _ = composer(frame.pixels, geo, self.ocr, "")
-        if state != "empty" or not entry:
-            return {"state": "busy"}
-        return dict(state="route", ticket=task["id"], group=matches[0], dest=g,
-                    title=frame.physical(geo.title), chat=frame.physical(geo.chat),
-                    entry=frame.physical(entry))
-
     def action(self, frame, g, op):
-        recovering = op == "Y"
-        if recovering:
-            op = "V"
         task = self.purchase
         if (
             not task
             or op != self.stage
             or g != actual_room(task)
             or not self.offer
+            or self.offer[1] != task["id"]
             or self.offer[2] != validate(task)["text"]
         ):
             return {"state": "expired"}
@@ -1725,7 +1691,12 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             f=self.finder
             if not f or not f.sync() or f.catalog.get(x["room"],[])[:4]!=[x["group"],"客户群",x["revision"],True]:
                 return {"state":"revoked"}
-        response = ReplyRooms.action(self, frame, g, "Y" if recovering else op, require_change=True)
+        retry = task.get("_retry") or {}
+        if retry.get("ambiguous") or retry.get("kind") in ("ambiguous", "suspected"):
+            return {"state": "revoked"}
+        if op == "V" and getattr(self, "verification", (None,))[0] != (task["id"], self.offer[3]):
+            return {"state": "expired"}
+        response = ReplyRooms.action(self, frame, g, op)
         if op=="E":
             self.send_error=None
         if op=="D":
@@ -1734,45 +1705,9 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             self.outbox.health.outcome(task,"editor_busy")
             self.outbox.editor_event(task,"editor_busy","E")
             self.offer=self.purchase=None
-        retry_info=task.get("_retry") or {}
-        need_history=bool(retry_info.get("ambiguous") or retry_info.get("kind") in ("ambiguous","suspected"))
-        if op=="E" and response["state"]=="blank" and need_history:
-            import flow19
-            geo=self.guard(frame,g)
-            if not geo:return {"state":"revoked"}
-            px=frame.pixels
-            rows,away,missing,diag=flow19.w.read_chat(px,self.ocr,geo.chat)
-            mid=(geo.chat.left+geo.chat.right)//2
-            stamps=[(s.text,s.box.bottom) for s in flow19.w.read_bands(px,self.ocr,geo.chat)
-                    if s.score>=.95 and abs((s.box.left+s.box.right)//2-mid)<20
-                    and not any(x.message.box.contains(s.box.center) for x in rows)]
-            def _has_red_alert(msg):
-                box=msg.box
-                icon=px[box.top:box.bottom,max(geo.chat.left,box.left-52):box.left].astype("int16")
-                return int(((icon[:,:,2]-icon[:,:,0]>55)&(icon[:,:,2]>188)).sum())>=6
-            def _exact_match(msg):
-                if "\n" in task["text"]:
-                    return bool(flow19.exact_lines(self.ocr,px,msg.box,task["text"]))
-                return bool(flow19.norm(msg.text or "")==flow19.norm(task["text"]) or
-                            flow19.exact(self.ocr,px,msg.box,task["text"]))
-            incomplete=away or missing or any(diag.get(k) for k in ("cut","noDir","unknownKind","ocrHold","longCut"))
-            risk=history_risk([x.message for x in rows],stamps,retry_info["since"],
-                              time.time(),task["text"],incomplete,
-                              line_matcher=_exact_match,failed_checker=_has_red_alert)
-            if risk=="confirmed":
-                self.outbox.received(task)
-                try:self.outbox.call("confirmed",task)
-                except (OSError,ValueError):pass
-                self.offer=self.purchase=None
-                self.stage=""
-                return {"state":"revoked"}
-            if risk:
-                self.outbox.editor_event(task,risk,"E")
-                self.offer=self.purchase=None
-                return {"state":"revoked"}
         if op == "V" and response["state"] == "received":
-            self.outbox.received(task)
-            self.stage = ""
+            # C# must still verify the foreground, focus and ticket after the read.
+            self.stage = "observed"
         elif op in ("E", "D") and response["state"] == ("blank" if op == "E" else "ready"):
             # Keep the job queued until the worker has checked the actual draft.
             if op == "E" and not self.outbox.grant(task, "checkTake"):
@@ -1788,16 +1723,13 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                 or time.monotonic() - self.offer[3] > 25):
             return {"state": "expired"}
         self.stage = "granting"
-        if not self.outbox.grant(task, "take") or not self.outbox.grant(task, "submit"):
+        if not self.outbox.grant(task, "take"):
             return {"state": "revoked"}
+        if not self.outbox.grant(task, "submit"):
+            # A lost response can hide a committed grant. Require explicit isolation.
+            return {"state": "grant_unknown", "group": g, "ticket": task["id"]}
         self.verification = ((self.offer[1], self.offer[3]), time.monotonic())
         self.stage = "V"
-        if g==4 and not task.get("duty") and hasattr(self.outbox,"folder"):
-            try:
-                public={k:task[k] for k in ("kind","items","room","ref","alert","event") if k in task}
-                (self.outbox.folder/"check23.json").write_text(json.dumps(public),encoding="utf8")
-            except OSError:
-                pass
         return dict(state="authorized", group=g, ticket=task["id"])
 
 

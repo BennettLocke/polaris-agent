@@ -96,7 +96,7 @@ sealed class Service28 : IDisposable {
     internal static string BlockedPoll(){
         return Lab.Json(new{op="poll",station="ec2b1005",worker="0.25.1",desk="blocked",current=0,
             cards29=true,supplier30=true,ops31=true,ops33=true,
-            health33=new{v="0.35.3",age=0,pending=File.Exists(Pending)?1:0,restarts=0,uptime=0}});
+            health33=new{v="0.35.3",age=0,drained=1,pending=File.Exists(Pending)?1:0,restarts=0,uptime=0}});
     }
     internal void ProtectedHealth(){
         if(!Protected||Running)return;

@@ -39,6 +39,7 @@ sealed partial class Observer {
                 Require(GetAncestor(WindowFromPoint(p),2)==owner,"搜索浮窗有遮挡。");
             }
         using(var g=Graphics.FromImage(frame)){
+            g.Clear(Color.White);
             g.CopyFromScreen(new Point(origin.X+crop.Left,origin.Y+crop.Top),crop.Location,crop.Size,
                              CopyPixelOperation.SourceCopy);
         }
@@ -50,23 +51,60 @@ sealed partial class Observer {
     bool SearchSame(Bitmap frame,bool bootstrap){
         return bootstrap?frame!=null&&title.SequenceEqual(Pixels(frame,head)):Same(frame);
     }
-    async Task<Frame> SearchStep(int dest,char op,string state,bool bootstrap){
+    async Task<Frame> SearchStep(int dest,char op,string state,bool bootstrap,IntPtr focus=default(IntPtr)){
+
         CheckObserver();CheckNow();
         using(var panel=op=='Q'?new Bitmap(390,405):null)
         using(var b=bound.Paint(3)){
             Require(SearchSame(b,bootstrap),"screen");
-            if(panel!=null)popup=Overlay(panel);
+            if(panel!=null){
+                // Compare the entire owned result area, including potential second matches.
+                byte[] previous=null;
+                var area=new Rectangle(81,63,308,342);
+                for(int sample=0;sample<8;sample++){
+                    await Task.Delay(sample==0?450:250);
+                    CheckNow();
+                    Require(Front()&&FocusedControl()==focus,"query-focus");
+                    using(var latest=bound.Paint(3)){
+                        Require(SearchSame(latest,bootstrap),"changed");
+                        var owner=Overlay(panel);
+                        // WeCom may create its dropdown after the first main-window frame.
+                        if(popup==bound.Handle&&owner!=bound.Handle)previous=null;
+                        else Require(popup==IntPtr.Zero||popup==owner,"owner");
+                        popup=owner;
+                        var pixels=Pixels(panel,area);
+                        if(previous!=null&&pixels.SequenceEqual(previous)){
+                            if(sample>=6)break;
+                            var probe=await Call('q',active,dest,latest,false,panel);
+                            CheckNow();
+                            Require(Front()&&FocusedControl()==focus,"query-focus");
+                            if(probe.state=="result"||probe.state=="multiple")break;
+                        }
+                        previous=pixels;
+                    }
+                    Require(sample<7,"unstable");
+                }
+                using(var latest=bound.Paint(3)){
+                    Require(SearchSame(latest,bootstrap)&&Overlay(panel)==popup&&
+                        previous.SequenceEqual(Pixels(panel,area)),"unstable");
+                    using(var graphics=Graphics.FromImage(b))graphics.DrawImageUnscaled(latest,0,0);
+                }
+            }
+            if(panel!=null)Require(Front()&&FocusedControl()==focus,"query-focus");
             var answer=await Call(op,active,dest,b,false,panel);
             CheckNow();
+            if(panel!=null)Require(Front()&&FocusedControl()==focus,"query-focus");
             Require(answer.state==state||(op=='S'&&(answer.state=="clear_fixed"||answer.state=="sidebar")),op+"-"+answer.state);
             Require(answer.group==active&&answer.dest==dest&&BoundsOf(answer.title)==head&&
                 (bootstrap?answer.entry==null:BoundsOf(answer.entry)==entry),"identity");
             var box=BoundsOf(answer.guard);
-            if(answer.state=="clear_fixed")box=Rectangle.FromLTRB(answer.x-9,answer.y-9,answer.x+9,answer.y+9);
             using(var fresh=op=='Q'?new Bitmap(390,405):null)
             using(var now=bound.Paint(3)){
                 Require(SearchSame(now,bootstrap),"changed");
-                if(fresh!=null)Require(Overlay(fresh)==popup,"owner");
+                if(fresh!=null){
+                    var area=new Rectangle(81,63,308,342);
+                    Require(Overlay(fresh)==popup&&Pixels(panel,area).SequenceEqual(Pixels(fresh,area)),"unstable");
+                }
                 var prev=Pixels(panel??b,box);var curr=Pixels(fresh??now,box);
                 Require(op=='F'?SameEntry(prev,curr,box.Width):prev.SequenceEqual(curr),"unstable");
             }
@@ -134,7 +172,7 @@ sealed partial class Observer {
         if(dest<=4)query=GroupName(dest);
         else if(String.IsNullOrEmpty(query)||!System.Text.RegularExpressions.Regex.IsMatch(query,
             @"\A[\u3400-\u9fffA-Za-z0-9（）()【】· _\-&+]{1,14}\z"))return;
-        string why="";int matches=0,chosen=0;bool direct=false;
+        string why="";int matches=0,chosen=0;bool direct=false,reportUnstable=false;
         try{
             Update("search",dest==250?"检查群聊分类，私聊跳过":"正在定位会话");
             var box=await SearchStep(dest,'S',"search_box",bootstrap);
@@ -168,14 +206,14 @@ sealed partial class Observer {
                 Require(FocusedControl()==focus&&SendMessageTimeout(focus,0x102,new IntPtr(ch),
                     new IntPtr(1),0x22,400,out result)!=IntPtr.Zero,"query-focus");
             }
-            await Task.Delay(1750);
             Frame hit;
             popup=IntPtr.Zero;
             try{
-                hit=await SearchStep(dest,'Q',"result",bootstrap);
+                hit=await SearchStep(dest,'Q',"result",bootstrap,focus);
             }catch(InvalidOperationException err){
+                reportUnstable=err.Message=="unstable"&&Quiet()&&Front()&&FocusedControl()==focus;
                 // Dismiss only the dropdown this worker opened. Never type over a user query.
-                if(err.Message.StartsWith("Q-")&&popup!=IntPtr.Zero&&Quiet()&&Front()&&FocusedControl()==focus){
+                if(err.Message.StartsWith("Q-")&&err.Message!="Q-query"&&popup!=IntPtr.Zero&&Quiet()&&Front()&&FocusedControl()==focus){
                     using(var verify=new Bitmap(390,405)){
                         if(Overlay(verify)==popup){
                             CheckNow();
@@ -185,13 +223,14 @@ sealed partial class Observer {
                         }
                     }
                 }
+                if(err.Message=="Q-multiple")matches=2;
                 if(dest==250 && (err.Message=="Q-registered"||err.Message=="Q-not_group")){
                     why=err.Message;return;
                 }
                 throw;
             }
             Require(dest!=250,"probe-only");
-            matches=hit.matches;Require(matches>=1,"no-exact-match");
+            matches=hit.matches;Require(matches==1&&FocusedControl()==focus,"no-unique-match");
             ClickResult(hit);chosen=1;
             expected=dest;
             totals.switches++;
@@ -199,13 +238,14 @@ sealed partial class Observer {
         }catch(InvalidOperationException e){
             why=e.Message.Length<=35?e.Message:"search";
             nextSearch[dest]=Now+(why=="S-search"||why=="F-query_busy"?4500:12000);
-            Update("defer",why=="Q-name_count"?"群名或人数未读全，暂缓本次定位":
+            Update("defer",why=="Q-name_count"?"群名未读全，暂缓本次定位":
                 why=="Q-structure"?"搜索结果布局不清，暂缓本次定位":
                 why=="Q-no_section"?"未看到群聊分类，跳过本次定位":
                 "本次定位未完成，继续处理其他任务",why);
         }finally{
             Lab.Log("search23",new{at=Lab.Now,active,dest,why,matches,chosen,direct});
         }
+        if(reportUnstable)await Call('U',active,dest,null);
     }
 }
 #endif

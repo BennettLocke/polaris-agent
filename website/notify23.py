@@ -413,7 +413,8 @@ def after_state(db,row,state):
             group = group or (TARGETS[task["room"]-1] if 1 <= task["room"] <= len(TARGETS) else str(task["room"]))
             detail.update(title=group + " · " + task["text"].splitlines()[0][:80], group=group)
         register(db,"task-"+row["id"],reason,detail,job=row["id"],
-                 alert=state=="lookup_failed" and task["room"]!=4 and not task.get("trial"))
+                 alert=state=="lookup_failed" and task["room"]!=4 and not task.get("trial")
+                 and not p.assurance.formal_work(task))
         if task.get("trial") and session(db).get("batch")==row["batch"]:
             stop(db)
     if state=="unsent":

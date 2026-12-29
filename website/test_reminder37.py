@@ -366,6 +366,74 @@ class Reminder37Tests(unittest.TestCase):
                 self.assertEqual(ok_res.status_code, 200)
                 self.assertTrue(ok_res.json["queued"])
 
+    def formal_job(self, now):
+        self.set_time(now)
+        scan = {"visible": 4, "dots": 1, "other": 0, "total": 1, "skipped": 0, "page": 0}
+        self.b("scan25", scan=scan, events=[["UV制作群", "群聊", True, "有未读"]])
+        cfg = self.save_config(target_group="UV制作群", enabled=True).json["workReminder"]["config"]
+        self.b("scan25", scan=scan, events=[["UV制作群", "群聊", False, "", cfg["pending"]]])
+        self.poll_b()
+        r37.tick(self.orders_path, now, fetcher=lambda d, *a, **kw: sample_summary(date=d))
+        return self.poll_b().json["job"]
+
+    def test_formal_bounded_search(self):
+        now = bj("2026-12-25 18:05:00")
+        with patch.object(p, "clock", side_effect=lambda: now):
+            job = self.formal_job(now)
+            for op, delay in zip(("missing", "unresolved", "missing"), (30, 45, 60), strict=True):
+                self.assertTrue(self.b(op, job).json["deferred"])
+                now += delay - 1
+                self.set_time(now)
+                self.assertIsNone(self.poll_b().json["job"])
+                for blocked in ("checkTake", "take", "missing"):
+                    self.assertEqual(self.b(blocked, job).status_code, 409)
+                now += 1
+                self.assertEqual(self.poll_b().json["job"], job)
+            self.assertTrue(self.b("missing", job).json["ok"])
+            self.assertIsNone(self.poll_b().json["job"])
+            self.assert_lookup_alert(job, now)
+
+    def assert_lookup_alert(self, job, now):
+        import sqlite3
+        with sqlite3.connect(self.orders_path) as db:
+            db.row_factory = sqlite3.Row
+            row = db.execute("SELECT * FROM jobs WHERE id=?", (job["id"],)).fetchone()
+            self.assertEqual((row["state"], row["grant_at"]), ("lookup_failed", 0))
+            self.assertEqual(p.alerts.claim(db, now)[0]["job"], job["id"])
+            self.assertIsNone(p.alerts.claim(db, now))
+
+    def test_successful_editor_preflight_disables_search_retry(self):
+        now = bj("2026-12-25 18:05:00")
+        with patch.object(p, "clock", return_value=now):
+            job = self.formal_job(now)
+            self.assertTrue(self.b("checkTake", job).json["ok"])
+            self.assertTrue(self.b("missing", job).json["ok"])
+            self.assert_lookup_alert(job, now)
+
+    def test_multiple_is_terminal(self):
+        now = bj("2026-12-25 18:05:00")
+        with patch.object(p, "clock", return_value=now):
+            job = self.formal_job(now)
+            self.assertTrue(self.b("multiple", job).json["ok"])
+            self.assert_lookup_alert(job, now)
+
+    def test_search_never_retries_tests_grants_changed_config_or_editor(self):
+        now = bj("2026-12-25 18:05:00")
+        with patch.object(p, "clock", return_value=now):
+            job = self.formal_job(now)
+            with p.store(self.orders_path) as db:
+                row = dict(db.execute("SELECT * FROM jobs WHERE id=?", (job["id"],)).fetchone())
+                task = json.loads(row["data"])
+                work = task["work_reminder"]
+                for changed, data in (
+                    (dict(row, grant_at=now), task), (dict(row, until=now+20), task),
+                    (row, dict(task, reminder_revision=999)), (row, dict(task, config=999)), (row, dict(task, work_reminder=dict(work, is_test=True))),
+                    (row, dict(task, work_reminder=dict(work, revision=999))),
+                ):
+                    self.assertFalse(p.assurance.retry(db, changed, data, "missing"))
+                db.execute("INSERT INTO editor36(job) VALUES(?)", (job["id"],))
+                self.assertFalse(p.assurance.retry(db, row, task, "unresolved"))
+
     # 6. Purchase notices ALWAYS have higher priority and are never preempted
     def test_purchase_priority_not_preempted(self):
         self.assertEqual(self.save_config(enabled=True).status_code, 200)

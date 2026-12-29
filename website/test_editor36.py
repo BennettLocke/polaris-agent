@@ -1,6 +1,5 @@
 import json
 import sqlite3
-import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -120,36 +119,59 @@ class Editor(unittest.TestCase):
                 self.assertEqual(row["editorDue"], now + delay)
                 now += delay
 
-    def test_ambiguous_retry_and_auto_confirm(self):
+    def test_grant_isolated_once_and_next_job_can_send(self):
         job = self.queue()
-        self.b(editor36=True)
         now = p.clock()
         with patch.object(p, "clock", side_effect=lambda: now):
             self.advance(now)
-            self.assertTrue(self.b("checkTake", job).json["ok"])
-            self.assertTrue(self.b("take", job).json["ok"])
-            self.assertTrue(self.b("checkSubmit", job).json["ok"])
-            self.assertTrue(self.b("submit", job).json["ok"])
-            # Click happened, receipt uncertain -> report ambiguous (phase V)
-            self.assertTrue(self.busy(job, 0, kind="ambiguous", phase="V").json["ok"])
-            row = next(j for j in self.get()["jobs"] if j["id"] == job["id"])
-            self.assertEqual(row["state"], "queued")
-            self.assertEqual(row["editorKind"], "ambiguous")
-            self.assertEqual(row["editorDue"], now + 5)
-            # Clear cooldown & advance 5s -> poll delivers job with ambiguous=True
+            for op in ("checkTake", "take", "checkSubmit", "submit"):
+                self.assertTrue(self.b(op, job).json["ok"])
+            for _ in range(2):
+                self.assertTrue(self.busy(job, kind="ambiguous", phase="V").json["ok"])
+                self.assertEqual(self.b("uncertain", job).json["isolated"], job["id"])
             with p.store(self.path + ".orders") as db:
-                p.put(db, "cool", 0)
-            now += 5
+                row = db.execute("SELECT * FROM jobs WHERE id=?", (job["id"],)).fetchone()
+                self.assertEqual((row["state"], row["grant_at"]), ("review", now))
+                # Simulate an old installation interrupted while queued with a grant.
+                db.execute("UPDATE jobs SET state='queued' WHERE id=?", (job["id"],))
+            now += 31
             self.advance(now)
-            polled = self.b(editor36=True).json
-            self.assertEqual(polled["job"]["id"], job["id"])
-            self.assertTrue(polled["editorRetry"]["ambiguous"])
-            self.assertEqual(polled["editorRetry"]["kind"], "ambiguous")
-            # Bubble verification proved it WAS sent -> confirmed succeeds even from queued because grant_at > 0!
-            self.assertTrue(self.b("confirmed", job).json["ok"])
-            done = next(j for j in self.get()["jobs"] if j["id"] == job["id"])
-            self.assertEqual(done["state"], "confirmed")
-            self.assertTrue(done["editorClosed"])
+            for op in ("checkTake", "take", "checkSubmit", "submit"):
+                self.assertEqual(self.b(op, job).status_code, 409)
+            other = self.b(editor36=True).json["job"]
+            self.assertNotEqual(other["id"], job["id"])
+            for op in ("take", "submit", "confirmed"):
+                self.assertTrue(self.b(op, other).json["ok"])
+            with sqlite3.connect(self.path + ".orders") as db:
+                db.row_factory = sqlite3.Row
+                api = Mock()
+                api.card.return_value = "mid"
+                self.assertTrue(alerts.tick(db, api, now))
+                self.assertFalse(alerts.tick(db, api, now))
+                api.card.assert_called_once()
+
+    def test_red_alert_immediate_review_and_dedup(self):
+        job = self.queue()
+        for op in ("take", "submit"):
+            self.assertTrue(self.b(op, job).json["ok"])
+        self.assertEqual(self.b("uncertain", job, failure="private").status_code, 409)
+        for _ in range(2):
+            self.assertEqual(self.b("uncertain", job, failure="red_alert").json["isolated"], job["id"])
+        with sqlite3.connect(self.path + ".orders") as db:
+            db.row_factory = sqlite3.Row
+            api = Mock()
+            api.card.return_value = "mid"
+            self.assertTrue(alerts.tick(db, api, p.clock()))
+            self.assertIn("红色发送失败", api.card.call_args.args[2])
+            self.assertFalse(alerts.tick(db, api, p.clock()))
+
+    def test_protected_poll_alert_once_until_recovery(self):
+        with p.store(self.path + ".orders") as db:
+            for now in (100, 105):
+                alerts.protection(db, True, now)
+            self.assertEqual(db.execute("SELECT count(*) FROM feishu_incidents").fetchone()[0], 1)
+            alerts.protection(db, False, 106)
+            self.assertEqual(db.execute("SELECT closed FROM feishu_incidents").fetchone()[0], 106)
 
     def test_healed_never_creates_feishu_incident(self):
         job = self.queue()

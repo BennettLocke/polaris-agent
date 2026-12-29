@@ -14,10 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_send_recovery_transaction(tmp_path):
     source = (ROOT / "desktop/lab19/AutoReply.cs").read_text("utf8")
     delivery = source[source.index("sealed class DeliveryAttempt"):source.index("sealed partial class Observer")]
-    wait = source[source.index("    async Task WaitForIdle"):source.index("#if LAB22\n    async Task ReturnForReceipt")]
-    send = source[source.index("    async Task<bool> AutoReply"):]
+    send = source[source.index("    async Task WaitForIdle"):]
     # Replace only the clock, key timestamp and non-deterministic cursor observation.
-    transaction = (wait + send).replace("Task.Delay(", "Delay(").replace(
+    transaction = send.replace("Task.Delay(", "Delay(").replace(
         "Environment.TickCount", "Now"
     ).replace("Cursor.Position", "cursor")
     driver = tmp_path / "Run.cs"
@@ -39,8 +38,8 @@ static class PurchaseFormat {public static bool ForRoom(string s,int g){return t
 class Observer {
     class Frame {
         public int ambiguous=0,retry=0,group=4,fresh=0,source=7,x=1,y=1;
-        public string ticket="test",reply="abc",state,vCode="",query="";
-        public int title=1,entry=3;
+        public string ticket=new string('a',32),reply="abc",state,vCode="",query="";
+        public int title=1,entry=3,layoutMask=15;
     }
     class Ledger {
         public bool Used(int a,string b,int c){return false;}
@@ -73,7 +72,6 @@ class Observer {
     void DismissOpenMenuSafe(){}
     bool NoticeInputReady(){return true;}
     Task RecoverForegroundDedicated(){return Task.FromResult(true);}
-    Task ReturnForReceipt(Frame f,Bitmap b){throw new Exception("wrong route");}
     IntPtr FocusedControl(){return new IntPtr(1);}
     void EditorReady(IntPtr e){CheckNow();}
     void PauseIme(IntPtr e,ref IntPtr i){}
@@ -81,7 +79,7 @@ class Observer {
     void ImeCommand(IntPtr e,int k,int v,out IntPtr z){z=IntPtr.Zero;}
     int BoundsOf(int x){return x;}
     void Press(Point p,int e,IntPtr z){}
-    bool Same(Bitmap b){return true;}
+    bool Same(Bitmap b,bool checkChat=true){return scenario!="dirty"||sends==0;}
     void ChatSame(Bitmap b){Require(!Changed(),"changed");}
     bool SameEntry(byte[] a,byte[] b,int width){return a.SequenceEqual(b);}
     bool Changed(){return sends>0 && (scenario=="before"||scenario=="received"||(scenario=="retained"&&sends>1));}
@@ -90,14 +88,28 @@ class Observer {
         Console.WriteLine(scenario+" "+Now+" "+a+" "+cause);
         if(a=="confirmed")confirmed++;
     }
-    Task<bool> ClearOwnDraft(IntPtr e,byte[] d){return Task.FromResult(false);}
+    Task<bool> ClearOwnDraft(IntPtr e,byte[] d){return Task.FromResult(scenario=="retained");}
     Task ReportFault(int n){throw new Exception("unexpected requeue");}
     Task<Frame> Inspect(Frame v,char op){return Task.FromResult(v);}
     Task<Frame> Call(char op,int g,int d,Bitmap b){
-        if(op=='G'){grants++;return Task.FromResult(new Frame{state="authorized",ticket=grants==1?"test":"next"});}
-        checks++;
-        return Task.FromResult(new Frame{ticket=grants==1?"test":"next",state=Changed()?"received":
-            (scenario=="retained"||scenario=="stuck")&&d==1?"retained":"missing"});
+        if(op=='G')grants++;
+        var answer=new Frame{group=active,ticket=new string(grants==1?'a':'b',32)};
+        if(op=='G')answer.state="authorized";
+        else if(op=='X')answer.state=d==8?"confirmed":scenario=="offline"?"deferred":"isolated";
+        else if(op=='H'&&d==9){
+            answer.state="clean";
+            if(scenario=="layout")answer.layoutMask=3;
+        }else{
+            checks++;
+            if(scenario=="timeout"&&op=='V')Now+=14000;
+            answer.state=op=='H'?"clean":"received";
+            if(scenario=="retained"||scenario=="stuck"){
+                answer.state="busy";answer.vCode="editor_not_empty";
+            }else if(op=='V'&&scenario!="received"&&scenario!="before"){
+                answer.state="failed";answer.vCode="red_alert";
+            }
+        }
+        return Task.FromResult(answer);
     }
     Task PasteNotice(IntPtr e,string s,int source){pastes++;return Task.FromResult(true);}
     IntPtr SendMessageTimeout(IntPtr e,int a,IntPtr c,IntPtr l,int x,int y,out IntPtr z){
@@ -117,31 +129,41 @@ class Observer {
         if(scenario=="moving"&&sends>0)cursor.X+=10;
         return Task.FromResult(true);
     }
-    void Run(string mode,int expected,bool success){
+    void Run(string mode,bool success,bool isolate){
+        Service28.Pending=mode+".pending";
         scenario=mode;Lab.Now=0;
         Require(!Quiet(),"startup");Now=2999;
         Require(!Quiet()&&!guard.SendIdle(Now),"startup too early");
         Now=3001;Require(Quiet()&&guard.SendIdle(Now),"idle");
+        bool stopped=false;
         try{AutoReply(new Frame{reply="abc\ndef"}).GetAwaiter().GetResult();}
-        catch(OperationCanceledException){Require(!success,"unexpected stop");}
-        Require(sends==expected&&grants==1&&pastes==1&&confirmed==(success?1:0),mode);
-        Require(File.Exists(Service28.Pending)!=success,"marker");
-        Require(Now<30000,"bounded");
+        catch(OperationCanceledException){stopped=true;}
+        Require(stopped==(!success&&!isolate),"drain "+mode);
+        Require(sends==1&&grants==1&&pastes==1&&confirmed==(success?1:0),mode);
+        Require(File.Exists(Service28.Pending)==stopped,"marker");
+        Require(Now<35000,"bounded");
         if(mode=="before")Require(firstSend>=8261,"early send");
-        if(mode=="received")Require(checks==1&&Now-firstSend>=5000,"readback");
-        if(success){
-            scenario="before";sends=0;
-            AutoReply(new Frame{ticket="next",reply="abc\ndef"}).GetAwaiter().GetResult();
-            Require(confirmed==2&&sends==1,"queue did not continue");
-        }else File.Delete(Service28.Pending);
+        if(mode=="received")Require(checks==2&&Now-firstSend>=5000,"readback");
+        if(isolate){
+            DeliveryAttempt.Validate(Service28.Pending);
+            Require(new DeliveryAttempt(Service28.Pending,new string('a',32)).Frozen(),"restart");
+            Require(!AutoReply(new Frame{reply="abc\ndef"}).Result&&sends==1,"duplicate");
+        }
+        if(!stopped){
+            scenario="before";sends=0;active=3;
+            AutoReply(new Frame{group=3,ticket=new string('b',32),reply="abc\ndef"}).GetAwaiter().GetResult();
+            Require(confirmed==(success?2:1)&&sends==1,"queue did not continue");
+        }
+        if(isolate){
+            File.WriteAllText(Path.Combine(mode+".pending.jobs",new string('a',32)),"broken");
+            try{DeliveryAttempt.Validate(Service28.Pending);throw new Exception("corruption");}
+            catch(InvalidDataException){}
+        }
     }
     static void Main(){try{
-        new Observer().Run("before",1,true);
-        new Observer().Run("received",1,true);
-        new Observer().Run("retained",2,true);
-        new Observer().Run("unknown",1,false);
-        new Observer().Run("stuck",2,false);
-        new Observer().Run("moving",1,false);
+        foreach(string mode in new[]{"before","received"})new Observer().Run(mode,true,false);
+        foreach(string mode in new[]{"red","retained","timeout"})new Observer().Run(mode,false,true);
+        foreach(string mode in new[]{"dirty","stuck","moving","layout","offline"})new Observer().Run(mode,false,false);
         }catch(Exception e){Console.WriteLine(e.Message);Environment.Exit(1);}
     }
 """ + transaction.replace("entry.Width", "400"), encoding="utf8")
@@ -151,3 +173,75 @@ class Observer {
                     "/r:System.Drawing.dll", f"/out:{exe}", str(driver),
                     str(ROOT / "desktop/lab18/Guard18.cs")], check=True, cwd=tmp_path)
     subprocess.run([str(exe)], check=True, cwd=tmp_path, timeout=15)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows C# compiler")
+def test_dropdown_stability_and_focus_loss(tmp_path):
+    source = (ROOT / "desktop/lab22/NoticeSearch.cs").read_text("utf8")
+    method = source[source.index("    async Task<Frame> SearchStep"):source.index("    void ClickResult")]
+    driver = tmp_path / "Search.cs"
+    driver.write_text(r"""
+using System;
+using System.Drawing;
+using System.Linq;
+using System.Threading.Tasks;
+class Observer {
+    class Frame {
+        public string state;
+        public int group=1,dest=2;
+        public Rectangle title,entry,guard;
+    }
+    class Window {
+        public IntPtr Handle=new IntPtr(42);
+        public Bitmap Paint(int n){return new Bitmap(390,405);}
+    }
+    Window bound=new Window();
+    int active=1, ticks, probes, decisions;
+    IntPtr popup;
+    Rectangle head,entry;
+    string scenario;
+    Task Delay(int ms){ticks++;return Task.FromResult(true);}
+    bool Front(){return true;}
+    IntPtr FocusedControl(){return new IntPtr(scenario=="blur"&&ticks>=2?2:1);}
+    IntPtr Overlay(Bitmap b){
+        // The first frame, and only the first frame, has a stale second candidate.
+        if(ticks==1 || (scenario=="late"&&decisions>0))b.SetPixel(250,180,Color.Red);
+        else b.SetPixel(250,180,Color.White);
+        return new IntPtr(9);
+    }
+    bool SearchSame(Bitmap b,bool boot){return true;}
+    Rectangle BoundsOf(Rectangle r){return r;}
+    byte[] Pixels(Bitmap b,Rectangle r){return new[]{b.GetPixel(250,180).G};}
+    bool SameEntry(byte[] a,byte[] b,int w){return true;}
+    void CheckObserver(){}
+    void CheckNow(){}
+    void Require(bool ok,string reason){if(!ok)throw new InvalidOperationException(reason);}
+    Task<Frame> Call(char op,int g,int dest,Bitmap b,bool returning,Bitmap panel){
+        Require(ticks>=3,"early");
+        if(op=='q'){
+            probes++;
+            return Task.FromResult(new Frame{state=probes==1?"no_match":"result"});
+        }
+        Require(op=='Q',"protocol");
+        decisions++;
+        return Task.FromResult(new Frame{state="result"});
+    }
+    void Run(string mode,string failure){
+        scenario=mode;
+        try{
+            SearchStep(2,'Q',"result",false,new IntPtr(1)).GetAwaiter().GetResult();
+            Require(failure=="","unsafe");
+        }catch(InvalidOperationException e){if(e.Message!=failure)throw;}
+        if(mode=="blur")Require(decisions==0&&probes==0,"focus");
+        else Require(probes==2&&decisions==1,"sampling");
+    }
+    static void Main(){
+        new Observer().Run("ok","");
+        new Observer().Run("blur","query-focus");
+        new Observer().Run("late","unstable");
+    }
+""" + method.replace("Task.Delay(", "Delay(") + "}", encoding="utf8")
+    compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    subprocess.run([compiler, "/nologo", "/warn:0", "/r:System.Drawing.dll", driver],
+                   cwd=tmp_path, check=True)
+    subprocess.run([tmp_path / "Search.exe"], cwd=tmp_path, check=True, timeout=15)

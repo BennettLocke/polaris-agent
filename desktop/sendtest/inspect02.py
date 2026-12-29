@@ -71,7 +71,7 @@ def composer(px, geo, reader, marker, *, notice_draft=False):
         return 'composer', None, None
     white=np.mean(body.min(2)>248)
     if white<.94:
-        # Dense multiline drafts must still pass exact_lines and button guards.
+        # Dense multiline drafts must still pass draft_matches and the input guards.
         # Never relax the empty-editor requirement before taking a job.
         if notice_draft and white>=.82:return 'draft',entry,None
         return 'composer', entry, None
@@ -158,7 +158,7 @@ def search_result(px, reader, target, names=NAMES, selection=None):
     hits = []
     def selected():
         selection["matches"]=len(hits)
-        return "result",hits[0]
+        return ("result",hits[0]) if len(hits)==1 else ("multiple",None)
     for row in range(5):
         cy = 121+row*64
         isolated = popup_group(px, reader, cy, names)
@@ -178,13 +178,13 @@ def search_result(px, reader, target, names=NAMES, selection=None):
             footer = reader.read(px, Box(132, cy-10, 365, cy+32))
             if row and any('进入全局搜索' in w.clean(el.text) and el.score >= .80 for el in footer):
                 break
-            return selected() if selection is not None and hits else ('structure', None)
+            return 'structure', None
         group = ''.join(item.text.strip() for item in sorted(labels,key=lambda z:z.box.left))
         suffix = re.fullmatch(r'(北极星测试群[23]?|北极星通知中心)\s*(?:外部\s*)?[(（]\s*\d{1,5}\s*[)）](?:\s*外部)?',group)
         if not suffix or suffix.group(1) not in names or min(el.score for el in labels)<.88:
-            return selected() if selection is not None and hits else ('name_count', None)
+            return 'name_count', None
         if any(abs(item.box.center[1]-cy)>9 for item in labels):
-            return selected() if selection is not None and hits else ('structure', None)
+            return 'structure', None
         name = suffix.group(1)
         if name == target:
             hits.append(Box(142,cy-10,219,cy+11))
@@ -258,13 +258,11 @@ def recover_search(px,reader,query,owned=""):
         return ""
     cross=(np.minimum(abs(x-10-(y-9)),abs(x-10+(y-9)))<=2).mean()
     if cross<.78 or abs(x.mean()-10)>3 or abs(y.mean()-9)>3:return ""
-    # A probe can leave a clipped name. The physical cross on the dedicated
-    # station is sufficient without reconstructing the clipped query text.
-    if cross>.9 and len(x)>=12 and abs(x.mean()-10)<2 and abs(y.mean()-9)<2 and np.ptp(x)>=6 and np.ptp(y)>=6:
-        return "fixed"
-    names=NAMES+("北极星通知中心",)+((owned,) if owned else ())
+    # Only a query typed by this worker can be cleared after an interruption.
+    if not owned:
+        return ""
     words=reader.read(px,field,single_line=True)
-    if len(words)==1 and words[0].score>=.95 and words[0].text.strip() in names:
+    if len(words)==1 and words[0].score>=.95 and words[0].text.strip() == owned:
         return "fixed"
     return ""
 
@@ -338,7 +336,7 @@ def inspect(frame, reader, op, step, session=None, popup=None, navigation=None):
                 if bootstrap and not (search_bar(px,query) or focused_search(px,query)):
                     return dict(state="search")
                 recovery=recover_search(px,reader,query,(session or {}).get("owned","")) if navigation else ""
-                if recovery=="fixed" or (navigation and recovery!="blank" and (search_bar(px,query) or focused_search(px,query))):
+                if recovery=="fixed":
                     return point("clear_fixed",query,(query.right-21,38))
                 if recovery!="blank":
                     return dict(state='search')
@@ -390,7 +388,7 @@ def inspect(frame, reader, op, step, session=None, popup=None, navigation=None):
             session['focus'] = (key,geo)
             return point('query_visible',query)
         selection={} if navigation is not None else None
-        if navigation and len(navigation)==4 and target>4:
+        if navigation and len(navigation)==4:
             from scanner25 import confirmed_result
             kind,box=confirmed_result(popup.pixels,reader,names[target-1],selection)
         else:
@@ -400,7 +398,7 @@ def inspect(frame, reader, op, step, session=None, popup=None, navigation=None):
             payload.update(selection)
         if box is None:
             return dict(state=kind)
-        right=388 if navigation and len(navigation)==4 and target>4 else 362
+        right=388 if navigation else 362
         return point(kind, Box(135, box.top-3, right, box.bottom+3), box.center)
     if op == 'V':
         kind, box = outgoing(px, geo, reader, marker)

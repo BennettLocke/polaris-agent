@@ -146,7 +146,6 @@ static class PurchaseFormat {
         if(s.IndexOf('\r')>=0||s.IndexOf('@')>=0||s.IndexOf('＠')>=0)return false;
         foreach(char c in s)if(c!='\n'&&Char.IsControl(c))return false;
         string[] rows=s.Split('\n');
-        if(rows.Length<1||rows.Length>12)return false;
         if(rows.Length==1)return rows[0].Length>=1&&rows[0].Length<=28&&rows[0]==rows[0].Trim();
         foreach(string row in rows)if(row.Length==0||row.Length>36||row!=row.Trim())return false;
         return true;

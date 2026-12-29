@@ -51,10 +51,11 @@ def test_contract22_channel_reply_rendering_and_whitelist():
     t_single = sample_channel_task(reply="当前权限不支持修改订单。", denied=True)
     assert validate(t_single)["text"] == "当前权限不支持修改订单。"
 
+    assert len(sample_channel_task(reply="\n".join(["清单"]*20))["text"].splitlines()) == 20
     t_formal = sample_channel_task(formal=True, group="星光客户群", revision=3)
     assert validate(t_formal)["room"] == 5
 
-    # Reject tampered text, room 4, @ / ＠ mentions, >12 lines, >36 chars, single line >28 chars
+    # Reject tampered text, room 4, @ / ＠ mentions, >36 chars, single line >28 chars
     with pytest.raises(ValueError):
         validate(t_multi | {"text": "被篡改的文本"})
     with pytest.raises(ValueError):
@@ -65,7 +66,7 @@ def test_contract22_channel_reply_rendering_and_whitelist():
         {"reply": "第一行\r\n第二行"},
         {"reply": "单" * 29},
         {"reply": "行1\n" + "字" * 37},
-        {"reply": "\n".join(f"第{i}行" for i in range(1, 14))},
+        {"reply": "\n".join("单" * 28 for _ in range(20))},
         {"reply": ""},
         {"token": "short"},
     ):
@@ -93,7 +94,7 @@ class CheckChannelFormat {
         Require(!PurchaseFormat.ChannelReply(multi, 4), "room 4 blocked");
         Require(!PurchaseFormat.ChannelReply(multi, 0), "room 0 blocked");
         Require(!PurchaseFormat.ChannelReply(multi, 205), "room 205 blocked");
-        // Reject @ / ＠ / CR / >28 single / >36 multi / >12 lines / empty line
+        // Reject @ / ＠ / CR / >28 single / >36 multi / empty line
         Require(!PurchaseFormat.ChannelReply("@北极星 查库存", 1), "at sign blocked");
         Require(!PurchaseFormat.ChannelReply("＠北极星 查库存", 1), "fullwidth at blocked");
         Require(!PurchaseFormat.ChannelReply("第一行\r\n第二行", 1), "cr blocked");
@@ -102,7 +103,7 @@ class CheckChannelFormat {
         Require(!PurchaseFormat.ChannelReply("标题\n\n正文", 1), "empty line blocked");
         string many = "第1行";
         for(int i=2;i<=13;i++) many += "\n第" + i + "行";
-        Require(!PurchaseFormat.ChannelReply(many, 1), ">12 lines blocked");
+        Require(PurchaseFormat.ChannelReply(many, 1), "long list");
         Console.WriteLine("OK");
     }
 }
@@ -264,7 +265,7 @@ def test_desktop_channel_watch_staff_gate_dedupe_and_anti_loop():
     api = (ROOT / "desktop/lab22/PurchaseApi.cs").read_text("utf8")
     assert "source==9?PurchaseFormat.ChannelReply(text,active):" in paste
     assert "if(v.source==9)return PurchaseFormat.ChannelReply(v.reply,v.group);" in auto
-    assert "v.source==5||v.source==8||v.source==9" in auto
+    assert "await IsolateDelivery(v,delivery,editor,draft,cause)" in auto
     assert 'j.S("kind")=="大脑回复"' in api
 
 
