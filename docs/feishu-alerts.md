@@ -1,21 +1,36 @@
-# 进货通知输入框告警（飞书三级升级）配置与联调
+# 北极星离线与发送告警（飞书三级升级）配置与联调
 
-告警完全由网站后台（`website/feishu_alert.py`）发出，不依赖 B 机企微。客户端只上报轻量
+告警完全由网站后台（`website/feishu_alert.py`）发出，不依赖 B 机企微。输入框异常由客户端上报轻量
 `editorEvent`（`id / room / tag / eventId / kind / phase / since / attempt`），**不上传草稿正文或任何聊天内容**。
 
 ## 一、触发与升级规则
 
-| 时间（自首次占用 `since` 起） | 动作 |
+三类故障共用专用飞书应用和以下时间表。计时起点分别为
+
+- B 工位离线从最后一次有效轮询心跳计算。网站每轮独立检查 `config.device.at`，超过 90 秒建立周期，下一次轮询自动关闭。没有历史心跳时不推送。
+- 领取或提交后 90 秒未确认的任务从转入 `review` 开始计时。按任务去重，人工核实、已处理或结单后关闭。已有进行中的编辑器告警时沿用该周期。
+- 编辑器异常从首次受阻开始计时。原有退避和处理规则见下文。
+
+| 时间（自各自的 `since` 起） | 动作 |
 | --- | --- |
-| 0 ~ 5 分钟 | 纯空白自愈成功只记 `INFO editor healed` 审计；短暂占用按 15s→30s→60s→120s 退避复查，不推手机 |
+| 0 ~ 5 分钟 | 等待恢复。编辑器纯空白自愈成功只记 `INFO editor healed` 审计；短暂占用按 15s→30s→60s→120s 退避复查，不推手机 |
 | 满 5 分钟（L1） | 发送红头飞书私聊卡片（`POST /open-apis/im/v1/messages`），保存 `message_id` |
 | 满 15 分钟（L2） | 对 L1 消息调用短信加急（`PATCH /open-apis/im/v1/messages/:message_id/urgent_sms`） |
 | 满 30 分钟（L3） | 再发一条升级私聊卡片，并对该消息短信加急，随后封顶停催 |
 
-- 聚合去重：每个任务一个故障周期（`editor36` 表，按 `站点 + 任务 + since` 生成飞书 `uuid`），重复事件不重复推送。
+- 编辑器聚合去重：每个任务一个故障周期（`editor36` 表，按 `站点 + 任务 + since` 生成飞书 `uuid`），重复事件不重复推送。
 - 自动止停：客户端恢复取单（`take`）、任务进入 `confirmed / verified / cancelled / unsent / expired`、
   网站点「已处理」「已人工发送」或在核对页确认后，立即关闭周期，后续升级全部取消。
 - 排队任务占用最长 10 分钟且不越过 `until - 25s`，耗尽后转 `review` 人工核对。
+
+离线和超时任务保存在 `feishu_incidents`，编辑器继续使用 `editor36`。`fault232.alert` 仅关联企微提醒任务。飞书各次请求的结果记录在 `feishu_attempts`，可在只读数据库中查看以下字段。
+
+```sql
+SELECT datetime(at,'unixepoch','localtime'), source, step, attempt, status, reason
+FROM feishu_attempts ORDER BY rowid DESC LIMIT 50;
+```
+
+步骤 0、1、2、3 依次对应首次卡片、首次加急、升级卡片、再次加急。`accepted` 表示接口受理，无法证明手机已收到。明确拒绝记 `failed`，60 秒和 180 秒后各重试一次。连续三次失败后该周期停在当前步骤（`retry=-1`），需人工排查。短信接口没有幂等键，丢失响应或发送中断时记 `unknown` 并暂停，避免重复扣费。请在飞书应用后台核对调用记录、机器人权限、收件人范围和短信额度。恢复或处理后关闭周期。
 
 ## 二、环境变量（仅通过服务器私有配置注入，严禁写入仓库）
 
@@ -55,7 +70,7 @@ FEISHU_ALERT_SITE_URL=https://<网站域名>/<进货通知页>
 1. 本地离线合约测试（mock 网络，不发送任何真实消息）：
 
    ```powershell
-   cd website; python -m pytest -q test_editor36.py
+   cd website; python -m pytest -q test_editor36.py test_feishu_incidents.py
    ```
 
 2. 服务器单条测试卡片（只发一张联调卡片，**不触发短信加急**）：

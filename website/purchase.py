@@ -111,6 +111,8 @@ def store(path):
                 for old in db.execute(f"SELECT * FROM jobs WHERE state=? AND {col}<=?",
                                       (status,clock()-timeout)).fetchall():
                     transition(db,old,new,reason)
+                    if new == "review":
+                        alerts.review_timeout(db, old["id"], clock())
             center.tick(db)
             duty.tick(db)
             yield db
@@ -726,6 +728,7 @@ def device(db, b, lookup):
             if "layout" in health:desk["layout"]=health["layout"]
             put(db,"desk24",desk)
         center.recovered(db)
+        alerts.online(db, current)
         put(db, "device", dict(version=b["worker"], client_version=b.get("client_version",""), at=current, station=b["station"],editor36=b.get("editor36") is True,ops33=b.get("ops33") is True,health33=health,ops31=b.get("ops31") is True,supplier30=b.get("supplier30") is True,cards29=b.get("cards29") is True,bagSilkscreenReminder=b.get("bagSilkscreenReminder") is True,reminderCycle=b.get("reminderCycle") is True,qianniu=b.get("qianniu") is True,channel38=b.get("channel38") is True))
         channel38.deliver_pending(db, current)
     else:
