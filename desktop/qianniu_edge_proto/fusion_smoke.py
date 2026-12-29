@@ -7,6 +7,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 from receiver import Handler, day, server
+from uplink import project, validate_wire
 
 EXT = Path(__file__).resolve().parent / "extension"
 HEADERS = (
@@ -241,6 +242,19 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
                 assert f"{expected or '规格待核'} × 2（快递单未打）" in read()
                 assert json.loads(payloads[-1])["rows"][0]["sku"] == expected
                 assert "internalSKU" not in payloads[-1] and "138-1234-5678" not in payloads[-1]
+            sku = "坑涧肉桂-SJ00900;100个;55MM×150MM"
+            decorated = (
+                markup.replace("商品信息", "商品信息<button>设置</button>")
+                .replace("示例泡袋-AB12345;50个;80mm×120mm", sku)
+                .replace("<span>2</span>", "<span>1</span>")
+            )
+            page.evaluate("html => document.body.innerHTML=html", decorated)
+            visible = read()
+            assert f"B001 {sku} × 1（快递单未打）" in visible, visible
+            msg = json.loads(payloads[-1])
+            wire = project(msg, msg.pop("captured_at"))
+            validate_wire(wire)
+            assert wire["rows"] == [{"code": "B001", "sku": sku, "qty": 1, "printing": "unprinted"}]
             page.evaluate(
                 "document.body.insertAdjacentHTML('beforeend','<div id=nocaptcha>滑块</div>')"
             )
@@ -248,7 +262,7 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
             page.evaluate("document.body.dataset.block = 'login'")
             page.wait_for_timeout(750)
             assert [json.loads(p).get("alert") for p in payloads].count("slider") == 1
-            assert len(payloads) == 12
+            assert len(payloads) == 13
             stamps = [json.loads(raw)["captured_at"] for raw in payloads]
             assert stamps == sorted(stamps) and min(stamps) >= http.started * 1000
             for secret in ("虚构", "13812345678", "12345678901234", "987654321", "neverSend"):
