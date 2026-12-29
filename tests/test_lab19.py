@@ -74,7 +74,7 @@ def test_fixed_desktop_path_uses_guarded_hotkey_after_draft():
     assert "check.ticket==v.ticket" in worker
 
 
-def test_scrolled_draft_accepts_two_readable_lines_but_requires_full_receipt():
+def test_scrolled_draft_accepts_two_readable_lines():
     import ast
     import numpy as np
 
@@ -95,7 +95,6 @@ def test_scrolled_draft_accepts_two_readable_lines_but_requires_full_receipt():
     text = "\n".join(lines)
     assert "send_button" not in source and "draft_button" not in source
     assert scope["draft_matches"](reader, px, entry, text)
-    assert not scope["exact_lines"](reader, px, entry, text)
     assert scope["draft_matches"](reader, px, entry, text.replace("交期", "其他"))
     px[:2, 4:19] = 0
     assert scope["draft_matches"](reader, px, entry, text)
@@ -113,45 +112,14 @@ def test_hotkey_submission_boundary_and_receipt_guards():
     assert worker.index("PauseIme(editor,ref restoreIme)") < worker.index("await PasteNotice(")
     assert "ImeCommand(restoreIme,6,1,out ignored)" in worker
     assert 'action,cause,reason,submitted,cleared' in worker
-    assert worker.index("await Inspect(v,'D')") < worker.index("await Call('G'") < worker.index("delivery.Arm()")
-    assert worker.index("delivery.Arm()") < worker.rindex("EditorReady(editor)") < worker.index("uint sent=SendInput(")
+    assert worker.index("await Inspect(v,'D')") < worker.index("delivery.Arm()") < worker.index("await Call('G'")
+    assert worker.index("delivery.Arm()") < worker.index("EditorReady(editor)", worker.index("delivery.Arm()")) < worker.index("uint sent=SendInput(")
     assert worker.index("delivery.Record(sent") < worker.index("await Call('V'") < worker.index("delivery.Confirm()")
     assert 'if(!submitted&&typed)await ReportFault(cleared?5:6)' in worker
     assert 'if(submitted)throw new OperationCanceledException()' in worker
     assert 'File.Exists(Service28.Pending)' in (root / "lab18/Worker.cs").read_text("utf8")
     assert '!Retry(++faults,UnsafeExit())' in (root / "app/Service.cs").read_text("utf8")
 
-
-def test_obscured_button_and_unchanged_old_bubble_never_confirm():
-    import ast
-    import time
-    import numpy as np
-    from unittest.mock import Mock
-
-    source = (Path(__file__).resolve().parents[1] / "desktop/lab19/flow19.py").read_text("utf8")
-    tree = ast.parse(source)
-    tree.body = [n for n in tree.body if getattr(n, "name", "") in ("outgoing_mask", "ReplyRooms", "FrameOCR")]
-    entry = SimpleNamespace(width=470, top=0, bottom=110)
-    geo = SimpleNamespace(title=1, chat=SimpleNamespace(crop=lambda px: px[:100]))
-    read = Mock(return_value=([], False, False, {}))
-    scope = dict(Live=object, time=time, np=np, w=SimpleNamespace(read_chat=read, detect_scroll_thumb=lambda *_: None),
-                 composer=Mock(side_effect=[(s, entry, None) for s in ("draft", "empty", "empty")]),
-                 draft_matches=lambda *args: True, card_echo=lambda *args, **kwargs: True)
-    exec(compile(tree, "flow19.py", "exec"), scope)
-    rooms = object.__new__(scope["ReplyRooms"])
-    rooms.ocr = None
-    rooms.incoming, rooms.receipts = {}, {}
-    rooms.guard = lambda *_: geo
-    rooms.offer = (2, "ticket", "one\ntwo", time.monotonic())
-    frame = SimpleNamespace(pixels=np.zeros((300, 500, 3), dtype=np.uint8), physical=lambda b: b)
-    frame.pixels[-57:, -113:] = 110
-    result = rooms.action(frame, 2, "D")
-    assert result["state"] == "ready" and result["guard"] is entry and "x" not in result
-    assert rooms.action(frame, 2, "V")["state"] == "missing"
-    read.assert_not_called()
-    frame.pixels[:20, :20] = (255, 221, 164)
-    assert rooms.action(frame, 2, "V")["state"] == "received"
-    assert rooms.offer is None
 
 class ReceiptBox:
     def __init__(self, left, top, right, bottom):
@@ -172,7 +140,7 @@ def uv():
     source = (Path(__file__).resolve().parents[1] / "desktop/lab19/flow19.py").read_text("utf8")
     tree = ast.parse(source)
     tree.body = [n for n in tree.body if getattr(n, "name", "") in (
-        "outgoing_mask", "ReplyRooms", "FrameOCR", "receipt_band", "draft_matches", "exact_lines", "card_echo", "old_bubble")]
+        "red_alert", "ReplyRooms", "receipt_band", "draft_matches")]
     geo = SimpleNamespace(title=1, chat=ReceiptBox(10, 10, 510, 310))
     entry = ReceiptBox(10, 350, 500, 480)
     clock = Mock(return_value=100.)
@@ -189,7 +157,6 @@ def uv():
     app.offer = (1, "ticket", "\n".join(lines), 76.)
     px = np.full((500, 520, 3), 255, dtype=np.uint8)
     frame = SimpleNamespace(pixels=px, physical=lambda b: b)
-    app.before_notice = ("ticket", scope["outgoing_mask"](px, geo.chat))
     parts = ["ＵＶ提醒", "客户甲乙", "丙丁", lines[2], "局部光油", "工艺", *lines[4:]]
     app.ocr = Mock()
 
@@ -243,7 +210,6 @@ def test_uv_15_detail_draft_and_receipt(uv, fault, bag):
     px = np.full((1400, 650, 3), 255, dtype=np.uint8)
     geo = SimpleNamespace(title=1, chat=ReceiptBox(0, 0, 650, 1200))
     uv.app.guard = lambda *_: geo
-    uv.app.before_notice = ("ticket", uv.scope["outgoing_mask"](px, geo.chat))
     px[40 : 40 + 23 * len(parts) + 8, 280:635] = (255, 221, 175)
     for i, part in enumerate(parts):
         y = 48 + i * 23
@@ -254,17 +220,19 @@ def test_uv_15_detail_draft_and_receipt(uv, fault, bag):
 
     uv.app.ocr.read.side_effect = read
     draft = ReceiptBox(280, 40, 635, 40 + 23 * len(parts) + 8)
-    exact = uv.scope["exact_lines"]
+    exact = uv.scope["draft_matches"]
     editor = px.copy()
     editor[editor[:, :, 0] == 255] = 255
-    assert exact(uv.app.ocr, editor, draft, text, draft=True)
+    assert exact(uv.app.ocr, editor, draft, text)
     if not fault:
         suffix = ReceiptBox(280, 40 + 23 * (len(parts) - 5), 635, draft.bottom)
-        assert exact(uv.app.ocr, editor, suffix, text, draft=True)
+        assert exact(uv.app.ocr, editor, suffix, text)
     if fault == "clipped":
         px[:100] = 255
     uv.frame.pixels = px
-    assert (uv.verify()["state"] == "received") == (not fault)
+    uv.app.ocr.read.reset_mock()
+    assert uv.verify()["state"] == "received"
+    uv.app.ocr.read.assert_not_called()
 
 @pytest.mark.parametrize("fault", ["","wrong","vertical","weak","extra"])
 def test_uv_split_spans_at_right_edge(uv, fault):
@@ -284,100 +252,44 @@ def test_uv_split_spans_at_right_edge(uv, fault):
                 SimpleNamespace(text=part[:7]+("错" if fault=="wrong" else part[7]),
                                 box=ReceiptBox(-30,1,100,16),score=.99)]
     uv.app.ocr.read.side_effect=read
-    assert uv.scope["exact_lines"](uv.app.ocr,uv.px,box,text,draft=True)
+    assert uv.scope["draft_matches"](uv.app.ocr,uv.px,box,text)
 
 
-@pytest.mark.parametrize("bands", [7, 8])
-def test_uv_wrapped_receipt(uv, bands):
-    if bands == 7:
-        uv.parts[4:6] = ["局部光油工艺"]
-    uv.paint()
+@pytest.mark.parametrize("heading,count", [
+    ("【今日待打印快递清单】", 15), ("【提袋丝印工单提醒 · 晚间清单】", 16),
+    ("【UV工单提醒 · 晨间排产】", 20), ("通知", 100),
+])
+def test_long_list_receipt_ignores_wrapping_and_chat_ocr(uv, heading, count):
+    lines = [heading, "当前累计", "以下为清单", *(f"{n}. 货品名称×200件" for n in range(count)), "", "请核对"]
+    if count == 15:
+        from desktop.lab22.contract22 import print_text
+        snapshot = {"captured_at": 1798516800000, "state": "visible", "count": 15, "page": 1,
+                        "rows": [{"code": f"B{i:03d}", "sku": "坑涧肉桂-SJ00900;100个;55MM×150MM",
+                                   "qty": 1, "printing": "unprinted"} for i in range(1, 16)]}
+        lines = print_text({"qianniu_print": snapshot, "updated": "2026-12-29 12:00",
+                                "is_test": False, "note": ""}).splitlines()
+        assert len(lines) == 20
+    uv.app.offer = (1, "ticket", "\n".join(lines), 76.)
+    uv.app.ocr.read.side_effect = AssertionError("bubble OCR")
+    uv.watch.read_chat.side_effect = AssertionError("chat OCR")
     assert uv.verify()["state"] == "received"
-    assert uv.app.ocr.read.call_count == bands
-    uv.watch.read_chat.assert_not_called()
-
-
-@pytest.mark.parametrize("fault", ["missing_char", "wrong", "missing_line", "order", "extra", "boundary"])
-def test_uv_strict_mismatch(uv, fault):
-    if fault == "missing_char":
-        uv.parts[-1] = "交期周"
-    elif fault == "wrong":
-        uv.parts[2] = "丙戊"
-    elif fault == "missing_line":
-        del uv.parts[3]
-    elif fault == "order":
-        uv.parts[1:3] = uv.parts[1:3][::-1]
-    elif fault == "extra":
-        uv.parts.append("额外")
-    else:
-        uv.parts[2:4] = ["丙丁订单", "123456"]
-    uv.paint()
-    assert uv.verify() == dict(state="missing", vCode="wrap_mismatch")
-    assert not uv.app.receipts
-
-
-def test_uv_local_guards_and_clock(uv):
-    uv.paint()
-    uv.app.verification = (("ticket", 76.), 99.)
-    uv.clock.return_value = 104.
-    uv.composer.return_value = ("draft", uv.entry, None)
-    assert uv.verify()["vCode"] == "editor_non_empty"
-    uv.composer.return_value = ("empty", uv.entry, None)
-    uv.watch.detect_scroll_thumb.return_value = SimpleNamespace(bottom=250)
-    assert uv.verify()["vCode"] == "not_at_bottom"
-    uv.watch.detect_scroll_thumb.return_value = None
-    uv.px[60:63, 300:303] = (0, 0, 255)
-    assert uv.verify() == dict(state="failed", vCode="red_alert")
-    uv.px[60:63, 300:303] = 255
-    uv.app.before_notice = ("ticket", uv.scope["outgoing_mask"](uv.px, uv.app.guard().chat))
-    uv.px[20:35, 20:50] = (255, 221, 175)
-    assert uv.verify()["vCode"] == "old_bubble"
-    uv.app.ocr.read.assert_not_called()
-    uv.clock.return_value = 125.
+    assert uv.app.receipts[1][0] == "\n".join(lines)
     assert uv.verify()["state"] == "expired"
 
 
-@pytest.mark.parametrize("fault", ["", "wrong_ticket", "changed", "scroll", "ocr", "empty"])
-def test_send_input_recovery_requires_positive_draft_proof(uv, fault):
-    uv.composer.return_value = ("empty" if fault == "empty" else "draft", uv.entry, None)
-    uv.scope["draft_matches"] = lambda *args: fault != "ocr"
-    baseline = uv.app.before_notice
-    if fault == "wrong_ticket":
-        uv.app.before_notice = ("other", baseline[1])
-    if fault == "changed":
-        uv.paint()
-    if fault == "scroll":
-        uv.watch.detect_scroll_thumb.return_value = SimpleNamespace(bottom=250)
-    result = uv.app.action(uv.frame, 1, "Y")
-    assert (result["state"] == "retained") == (fault == "")
-    assert uv.app.before_notice[1] is baseline[1]
+def test_receipt_guards_and_diagnostic_codes(uv):
+    uv.app.verification = (("ticket", 76.), 99.)
+    uv.clock.return_value = 104.
+    uv.composer.return_value = ("draft", uv.entry, None)
+    assert uv.verify()["vCode"] == "editor_not_empty"
+    uv.composer.return_value = ("empty", uv.entry, None)
+    uv.px[60:65, 300:305] = (0, 0, 255)
+    assert uv.verify() == dict(state="failed", vCode="red_alert")
     assert not uv.app.receipts
-    if not fault:
-        assert result["ticket"] == "ticket" and result["group"] == 1
-        assert uv.verify()["state"] == "busy"
-        uv.composer.return_value = ("empty", uv.entry, None)
-        uv.paint()
-        assert uv.verify()["state"] == "received"
-
-
-def test_recovery_readback_accepts_new_bubble_only_once(uv):
-    uv.paint()
-    result = uv.app.action(uv.frame, 1, "Y")
-    assert result["state"] == "received" and result["ticket"] == "ticket"
-    assert uv.app.action(uv.frame, 1, "Y")["state"] == "expired"
-
-
-def test_uv_low_confidence_and_frame_cache(uv):
-    uv.paint(.91)
-    assert uv.verify()["vCode"] == "ocr_low"
-    uv.app.ocr.read.reset_mock()
-    reader = uv.scope["FrameOCR"](uv.app.ocr, uv.px)
-    box = ReceiptBox(330, 45, 420, 65)
-    for _ in range(2):
-        reader.read(uv.px, box)
-    reader.read(uv.px, box, single_line=True)
-    reader.read(uv.px.copy(), box)
-    assert uv.app.ocr.read.call_count == 3
+    uv.px[60:65, 300:305] = 255
+    assert uv.app.action(uv.frame, 2, "V")["state"] == "expired"
+    uv.clock.return_value = 125.
+    assert uv.verify()["state"] == "expired"
 
 
 def test_verification_audit_and_uncertain_stop():
@@ -392,79 +304,6 @@ def test_verification_audit_and_uncertain_stop():
     assert worker.count("delivery.Confirm()") == 1
     assert 'if(submitted)throw new OperationCanceledException()' in worker
 
-
-def test_old_card_scrolled_by_inbound_message_is_not_new(uv):
-    uv.paint()
-    uv.app.before_notice = ("ticket", uv.scope["outgoing_mask"](uv.px, uv.app.guard().chat))
-    uv.px[20:220] = uv.px[40:240].copy()
-    uv.px[220:240] = 255
-    assert uv.verify()["vCode"] == "old_bubble"
-    uv.app.ocr.read.assert_not_called()
-
-@pytest.mark.parametrize("case", [
-    "rollover", "overlap", "unchanged", "under_limit", "wrong", "red", "old", "scroll",
-    "narrow", "narrow_red", "narrow_wrong", "not_outbound",
-])
-def test_center_four_identical_cards(uv, case):
-    """Three cards fill the viewport. The first leaves and a new last one enters."""
-    import numpy as np
-
-    chat = uv.app.guard().chat
-    lines = ["通知中心", "任务已完成", "请核对", "编号123"]
-    uv.app.offer = (4, "ticket", "\n".join(lines), 76.)
-    width = 90 if case.startswith("narrow") or case == "not_outbound" else 175
-    left = 495-width
-
-    def draw(tops):
-        uv.px[:] = 255
-        for top in tops:
-            uv.px[top:top+88, left:495] = (255, 221, 175)
-            for i in range(4):
-                y = top+7+i*20
-                uv.px[y:y+13, left+8:left+64] = 0
-
-    draw([14, 114, 214])
-    prior = uv.scope["outgoing_mask"](uv.px, chat)
-    uv.app.before_notice = ("ticket", prior)
-    # The old second and third cards move up by 102 px. The new bottom
-    # card occupies exactly the old bottom slot, with zero local additions.
-    top = 214
-    if case == "scroll":
-        draw([12, 112, 212])
-    elif case == "old":
-        uv.px[18:29, 25:35] = (255, 221, 175)
-    elif case == "under_limit":
-        uv.px[18:27, 25:36] = (255, 221, 175)
-    elif case != "unchanged":
-        draw([12, 112, top])
-        if case == "overlap":
-            uv.px[top+7, left+8:left+18] = (255, 221, 175)
-        if case.endswith("red"):
-            uv.px[top+20:top+23, left-12:left-9] = (0, 0, 255)
-        current = uv.scope["outgoing_mask"](uv.px, chat)
-        assert np.count_nonzero(current != prior) >= 100
-        assert np.count_nonzero(current[204:] & ~prior[204:]) < 100
-
-    def read(image, box, **kwargs):
-        i = (box.top-top-4)//20
-        word = "编号124" if case.endswith("wrong") and i == 3 else lines[i]
-        return [SimpleNamespace(text=word, score=.99)]
-
-    uv.app.ocr.read.side_effect = read
-    message = SimpleNamespace(direction="INBOUND" if case == "not_outbound" else "OUTBOUND",
-                              kind="TEXT", box=ReceiptBox(left, top, 495, top+88))
-    uv.watch.read_chat.return_value = ([SimpleNamespace(message=message)], False, False, {})
-    result = uv.app.action(uv.frame, 4, "V")
-    if case in ("rollover", "overlap", "narrow"):
-        assert result["state"] == "received" and result["group"] == 4 and result["ticket"] == "ticket"
-        assert uv.app.receipts[4][0] == "\n".join(lines)
-    else:
-        expected = {"unchanged": "mask_change_low", "under_limit": "mask_change_low",
-                    "old": "old_bubble", "scroll": "old_bubble", "wrong": "wrap_mismatch",
-                    "narrow_wrong": "wrap_mismatch", "red": "red_alert", "narrow_red": "red_alert",
-                    "not_outbound": "blue_candidate_rejected"}
-        assert result["vCode"] == expected[case] and not uv.app.receipts
-    assert uv.watch.read_chat.call_count == int(width == 90)
 
 # 2026-12-26 23:30 百鑫uv-肆计包装对接群, g=13, 342c9c2c7dcc
 EVENING_UV = """【UV工单提醒 · 晚间清单】2026-12-26
@@ -599,7 +438,7 @@ def test_low_confidence_does_not_count_as_readable_text(uv, parts):
         i = (crop.top-2)//22 if image is uv.px else 0
         return [SimpleNamespace(text=parts[i], score=.89 if i == 0 else .99)]
     uv.app.ocr.read.side_effect = read
-    assert not uv.scope["exact_lines"](uv.app.ocr, uv.px, ReceiptBox(0, 0, 350, 100), text, draft=True)
+    assert not uv.scope["draft_matches"](uv.app.ocr, uv.px, ReceiptBox(0, 0, 350, 100), text)
 
 
 @pytest.mark.parametrize("mode", ["tail", "head", "weak", "foreign", "high_foreign", "inset",

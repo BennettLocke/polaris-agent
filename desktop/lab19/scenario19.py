@@ -115,7 +115,7 @@ def run(root):
     assert app.action(painted(question, "我的草稿"), 1, "D")["state"] != "ready"
     draft = app.action(painted(question, reply), 1, "D")
     assert draft["state"] == "ready", draft["state"]
-    assert app.action(question, 1, "V")["state"] != "received"
+    assert app.action(question, 2, "V")["state"] == "expired"
     ack = painted(question, reply, True)
     assert app.action(ack, 1, "V")["state"] == "received"
     assert app.action(ack, 1, "V")["state"] == "expired"

@@ -1,5 +1,7 @@
 """B only. List OCR is a hint. Only group search results or the members pane prove a group."""
 import collections
+import unicodedata
+from difflib import SequenceMatcher
 import hashlib
 import json
 import re
@@ -730,57 +732,43 @@ def group_header(px,reader):
             return y
     return None
 
-def split_result(px,reader,y,name,right=364):
-    # The coloured external badge sometimes merges with the parentheses.
-    # Require a complete isolated label and a separate numeric count.
-    row=px[y-12:y+14,135:right]
-    cols=np.flatnonzero((row.min(2)<185).any(0))+135
-    if not len(cols) or not 138<=cols[0]<=146 or cols[-1]>=right-3:return False
-    pieces=np.split(cols,np.where(np.diff(cols)>6)[0]+1)
-    if len(pieces) not in (2,3):return False
-    words=[]
-    for part in pieces:
-        line=reader.read(px,Box(int(part[0])-4,y-14,int(part[-1])+4,y+15),single_line=True)
-        if len(line)!=1 or line[0].score<.91:return False
-        words.append(line[0].text.strip())
-    if words[0]!=name:return False
-    rest=words[1:]
-    if "外部" in rest:rest.remove("外部")
-    return len(rest)==1 and bool(re.fullmatch(r"[(（]\s*[1-9]\d{0,4}\s*[)）]",rest[0]))
+def pure_name(label):
+    text = "".join(unicodedata.normalize("NFKC", label).casefold().split())
+    return re.sub(r"(?:外部(?:群)?|\([0-9]+\))+$", "", text)
 
-def confirmed_result(px,reader,name,selection):
-    """Require a literal group category and full title followed by a member count."""
-    header=group_header(px,reader)
+
+def similar_group(label, target):
+    expected = pure_name(target)
+    return bool(expected) and SequenceMatcher(None, pure_name(label), expected, autojunk=False).ratio() >= .90
+
+
+def confirmed_result(px, reader, name, selection):
+    """Count every visible candidate in the group section before allowing a click."""
+    header = group_header(px, reader)
     if not group_name(name) or header is None:
-        return "no_section",None
-    for j in range(5):
-        y=header+45+64*j
-        if y+23>px.shape[0]:break
-        line=sorted(reader.read(px,Box(134,y-21,365,y+23)),key=lambda x:x.box.left)
-        label="".join(x.text.strip() for x in line)
-        if "进入全局搜索" in label:return "no_match",None
-        pattern=r"\s*(?:外部\s*)?[(（]\s*([1-9][0-9]{0,4})\s*[)）](?:\s*外部)?"
-        match=re.fullmatch(r"(.+?)"+pattern,label)
-        exact=bool(match and match[1].strip()==name and min(x.score for x in line)>=.89
-                   and all(abs(x.box.center[1]-y)<=10 for x in line)
-                   and line[0].box.left<=155 and max(x.box.right for x in line)<363)
-        if not exact and not split_result(px,reader,y,name) and not split_result(px,reader,y,name,387):
-            # Overlapping detector boxes can repeat a character, especially 一 or a dash.
-            # Read all ink again in one line, including the trailing member count.
-            core=Box(135,y-14,387,y+15)
-            cols=np.flatnonzero((core.crop(px).min(2)<175).any(0))
-            if not len(cols) or not 3<=cols[0]<=11 or cols[-1]>=248:
-                if match and match[1].strip()!=name:continue
-                return "structure",None
-            def whole(box):
-                found=reader.read(px,box,single_line=True)
-                if len(found)!=1 or found[0].score<.90:return None
-                ok=re.fullmatch(re.escape(name)+pattern,found[0].text.strip())
-                return ok[1] if ok else None
-            count=whole(core)
-            if not count or whole(Box(135,y-12,139+int(cols[-1]),y+14))!=count:
-                if match and match[1].strip()!=name:continue
-                return "name_count",None
-        selection["matches"]=1
-        return "result",Box(142,y-10,167,y+11)
-    return "no_match",None
+        return "no_section", None
+    hits = []
+    for y in range(header + 45, px.shape[0] - 22, 64):
+        # A new category may begin between row centres, in the left icon column.
+        section = reader.read(px, Box(81, y-32, 168, y+23))
+        if any(word.box.left < 110 and word.text.strip() in
+               ("联系人", "聊天记录", "文件", "公众号", "小程序", "群聊") for word in section):
+            break
+        box = Box(134, y-21, 388, y+23)
+        line = sorted(reader.read(px, box), key=lambda word: word.box.left)
+        label = "".join(word.text.strip() for word in line)
+        if "进入全局搜索" in label or label in ("联系人", "聊天记录"):
+            break
+        if not line:
+            if (box.crop(px).min(2) < 175).any():
+                return "structure", None
+            break
+        if (line[0].box.left > 155 or max(word.box.right for word in line) >= 386
+                or any(abs(word.box.center[1]-y) > 10 for word in line)):
+            return "structure", None
+        if similar_group(label, name):
+            hits.append(Box(142, y-10, 167, y+11))
+            selection["matches"] = len(hits)
+            if len(hits) > 1:
+                return "multiple", None
+    return ("result", hits[0]) if hits else ("no_match", None)

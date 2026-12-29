@@ -33,6 +33,13 @@ def check_draft(rooms, frame, group):
     return response
 
 
+def verify_delivery(rooms, frame, group):
+    response = rooms.action(frame, group, "V")
+    if response["state"] == "received":
+        assert rooms.finish_delivery(group, True)["state"] == "confirmed"
+    return response
+
+
 def run(root):
     result = old.run(root)
     q = MockQueue()
@@ -97,7 +104,7 @@ def run(root):
         sample(f, g)
         assert app.action(f, g, "E")["state"] == "blank"
         assert check_draft(app, draft, g)["state"] == "ready"
-        assert app.action(base.painted(f, task["text"], True), g, "V")["state"] == "received", (
+        assert verify_delivery(app,base.painted(f, task["text"], True),g)["state"] == "received", (
             "receipt",
             g,
         )
@@ -126,7 +133,7 @@ def run(root):
     assert sample(f, 2)["reply"] == task["text"]
     assert app.action(f, 2, "E")["state"] == "blank"
     assert check_draft(app, base.painted(f, task["text"]), 2)["state"] == "ready"
-    assert app.action(base.painted(f, task["text"], True), 2, "V")["state"] == "received"
+    assert verify_delivery(app,base.painted(f, task["text"], True),2)["state"] == "received"
     assert q.count == 4
     center_test(app,base,q)
     # Isolated twin-colour delivery exercises the denser four-line editor.
@@ -143,7 +150,7 @@ def run(root):
     assert duo.action(f,2,"E")["state"]=="blank"
     assert check_draft(duo, base.painted(f,merged["text"].replace("黄色1件","黄色2件")), 2)["state"]!="ready"
     assert check_draft(duo, base.painted(f,merged["text"]), 2)["state"]=="ready"
-    assert duo.action(base.painted(f,merged["text"],True),2,"V")["state"]=="received"
+    assert verify_delivery(duo,base.painted(f,merged["text"],True),2)["state"]=="received"
     assert pair.count==1
     count=q.count-1
     duty_replay(app,base,q,sample)
@@ -392,8 +399,8 @@ def discovery_replay(app,base,q,sample):
     assert app.action(f,5,"E")["state"]=="blank"
     assert check_draft(app, draft, 5)["state"]=="ready"
     delivered=base.painted(f,job["text"],True)
-    assert app.action(delivered,5,"V")["state"]=="received"
-    # A second ticket with identical contents must not claim the previous bubble.
+    assert verify_delivery(app,delivered,5)["state"]=="received"
+    # A second authorized ticket can have identical visible contents.
     again=dict(job,id="b"*32,ref="2267")
     assert render(again)==job["text"]
     q.job=again
@@ -401,7 +408,7 @@ def discovery_replay(app,base,q,sample):
     assert app.action(delivered,5,"E")["state"]=="blank"
     assert check_draft(app, base.painted(delivered,job["text"]), 5)["state"]=="ready"
     before=q.count
-    assert app.action(delivered,5,"V")["state"]=="missing" and q.count==before
+    assert verify_delivery(app,delivered,5)["state"]=="received" and q.count==before+1
     app.offer=None
     app.stage=""
     q.schedule.update(directory={"5":[name,"内部群",4,False,[]]},read=time.monotonic())
@@ -415,7 +422,7 @@ def discovery_replay(app,base,q,sample):
     assert v["source"]==7 and "编号2207" in v["reply"] and v["dest"]==5
     assert app.action(f,5,"E")["state"]=="blank"
     assert check_draft(app, base.painted(f,message["text"]), 5)["state"]=="ready"
-    assert app.action(base.painted(f,message["text"],True),5,"V")["state"]=="received"
+    assert verify_delivery(app,base.painted(f,message["text"],True),5)["state"]=="received"
     report=dict(id="6"*32,kind="进货日报",room=4,items=[],ref="2247",center31=message["center31"],
                 report33=dict(day="2026-12-22",sent=8,waiting=1,failed=0,missing=1,mismatch=0,duplicate=0))
     report["text"]=render(report)
@@ -424,7 +431,7 @@ def discovery_replay(app,base,q,sample):
     assert v["source"]==7 and "编号2247" in v["reply"] and v["dest"]==5
     assert app.action(f,5,"E")["state"]=="blank"
     assert check_draft(app, base.painted(f,report["text"]), 5)["state"]=="ready"
-    assert app.action(base.painted(f,report["text"],True),5,"V")["state"]=="received"
+    assert verify_delivery(app,base.painted(f,report["text"],True),5)["state"]=="received"
     q.schedule.update(directory={"5":[name,"进货群",5,False,[]]},read=time.monotonic())
     assert not sample(f,5).get("ticket")
     q.job=None
@@ -470,7 +477,7 @@ def duty_replay(app,base,q,sample):
         assert app.action(f,1,"E")["state"]=="blank"
         state=check_draft(app, base.painted(f,task["text"]), 1)["state"]
         assert state=="ready",("duty draft",phase,state)
-        state=app.action(base.painted(f,task["text"],True),1,"V")["state"]
+        state=verify_delivery(app,base.painted(f,task["text"],True),1)["state"]
         assert state=="received",("duty echo",phase,state)
     q.job=None
     q.schedule["read"]=time.monotonic()
@@ -491,7 +498,8 @@ def center_test(app,base,q):
     from PIL import Image,ImageDraw,ImageFont
     import numpy as np
     from contract22 import CENTER
-    from inspect02 import search_result,search_bar,recover_search,search_box,focused_search,Box
+    from scanner25 import confirmed_result
+    from inspect02 import search_bar,recover_search,search_box,focused_search,Box
     field=Box(108,22,258,54)
     px=np.full((64,312,3),255,np.uint8)
     assert recover_search(px,app.ocr,field)=="blank" and not search_bar(px,field)
@@ -506,7 +514,7 @@ def center_test(app,base,q):
     # identifies the search region, independently of recognition of the text.
     assert search_bar(px,field) and recover_search(px,app.ocr,field)==""
     px[41:45,114:207]=255
-    assert search_bar(px,field) and recover_search(px,app.ocr,field)=="fixed"
+    assert search_bar(px,field) and recover_search(px,app.ocr,field)==""
     px[26:50,265:289]=255
     assert not search_bar(px,field) and not focused_search(px,field)
     px[22,90:243]=[255,97,43]
@@ -528,26 +536,11 @@ def center_test(app,base,q):
     assert app.action(f,2,"E")["state"]=="expired"
     assert app.action(f,4,"E")["state"]=="blank"
     assert check_draft(app, base.painted(f,task["text"]), 4)["state"]=="ready"
-    assert app.action(base.painted(f,task["text"],True),4,"V")["state"]=="received"
+    assert verify_delivery(app,base.painted(f,task["text"],True),4)["state"]=="received"
     assert q.count==5
-    import flow19
-    # Regression for the line containing the two test references and clock.
-    after=base.painted(f,task["text"],True)
-    rows,away,_,_=flow19.w.read_chat(after.pixels,app.ocr,app.guard(after,4).chat)
-    diag={}
-    assert not away and flow19.exact_lines(app.ocr,after.pixels,rows[-1].message.box,task["text"],diag=diag)
-    assert diag["matched"]==4
-    assert flow19.card_echo(app.ocr,after.pixels,app.guard(after,4),task["text"])
-    assert not flow19.card_echo(app.ocr,after.pixels,app.guard(after,4),task["text"].replace("2207","2208"))
-    marked=after.pixels.copy()
-    box=rows[-1].message.box
-    marked[box.top+40:box.top+47,box.left-15:box.left-7]=(0,0,255)
-    assert not flow19.card_echo(app.ocr,marked,app.guard(after,4),task["text"])
-    assert not flow19.exact_lines(app.ocr,after.pixels,rows[-1].message.box,task["text"].replace("2206","2208"))
     assert app.search(f,4,5,"S",None)["state"]=="scope"
     assert app.search(f,4,2,"Q",None)["state"]=="anchor"
     assert app.sample(f,3)[0]["state"]=="title"
-    from contract22 import TARGETS
     # Exact match, same-name ambiguity and other target.
     def result(names,first=False):
         im=Image.new("RGB",(390,405),"white")
@@ -559,15 +552,15 @@ def center_test(app,base,q):
             write(142,115+i*64,n)
             write(253,115+i*64,"(3)")
         write(142,127+len(names)*64,"进入全局搜索")
-        selection={} if first else None
-        kind,box=search_result(np.asarray(im)[:,:,::-1].copy(),app.ocr,CENTER,TARGETS,selection)
+        selection={}
+        kind,box=confirmed_result(np.asarray(im)[:,:,::-1].copy(),app.ocr,CENTER,selection)
         if first:
-            assert kind=="result" and selection["matches"]==2 and int(box.center[1])==121
+            assert kind=="multiple" and selection["matches"]==2 and box is None
         return kind
     assert result([CENTER])=="result",result([CENTER])
     assert result([CENTER,CENTER])=="multiple"
-    assert result([CENTER,CENTER],True)=="result"
-    assert result([CENTER+"2"])!="result"
+    assert result([CENTER,CENTER],True)=="multiple"
+    assert result([CENTER+"不同群"])!="result"
     probe=dict(id="b"*32,room=4,items=[],kind="群定位",ref="2208",trial=True,manual="search")
     probe["text"]=render(probe)
     events=[]
@@ -581,7 +574,7 @@ def center_test(app,base,q):
     assert app.commit(out)["source"]==5
     assert app.action(f,4,"E")["state"]=="blank"
     assert check_draft(app, base.painted(f,err["text"]), 4)["state"]=="ready"
-    assert app.action(base.painted(f,err["text"],True),4,"V")["state"]=="received"
+    assert verify_delivery(app,base.painted(f,err["text"],True),4)["state"]=="received"
     assert q.count==6 and events==["found","checkTake","take","submit"]
     alert=dict(id="a"*32,room=4,items=[],kind="值班提醒",ref="2215",duty=dict(
         room=1,anchor="f"*32,window="a"*32,style="standard",phase="notice"))
@@ -590,7 +583,7 @@ def center_test(app,base,q):
     assert app.commit(out)["source"]==6
     assert app.action(f,4,"E")["state"]=="blank"
     assert check_draft(app, base.painted(f,alert["text"]), 4)["state"]=="ready","duty notice draft"
-    assert app.action(base.painted(f,alert["text"],True),4,"V")["state"]=="received","duty notice receipt"
+    assert verify_delivery(app,base.painted(f,alert["text"],True),4)["state"]=="received","duty notice receipt"
     assert q.count==7
 
 

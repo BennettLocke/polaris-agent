@@ -322,24 +322,30 @@ def serve(link, *, factory=Live, archive="Lab18Archive", inspect_action=None):
                 return
             op, g, d = request
             try:
+                if op == ord("U") and hasattr(rooms, "lookup_failure"):
+                    reply(rooms.lookup_failure(g, d, "unstable"))
+                    continue
                 if op == ord("G") and hasattr(rooms, "authorize"):
                     reply(rooms.authorize(g))
                     continue
                 if op == ord("X") and hasattr(rooms, "report_fault"):
-                    reply(rooms.report_fault(g, d))
+                    if d in (7, 8, 11, 12, 13, 14):
+                        reason = {11: "red_alert", 12: "editor_not_empty", 13: "window_changed",
+                                  14: "submit_timeout"}.get(d)
+                        reply(rooms.finish_delivery(g, d == 8, reason))
+                    else:
+                        reply(rooms.report_fault(g, d))
                     continue
                 frame = adaptive.receive(pipe)
                 if op==ord("H") and hasattr(rooms,"editor_gate") and not frame.scan:
                     reply(rooms.editor_gate(frame,g,d))
                 elif op==ord("P") and hasattr(rooms,"page25"):
                     reply(rooms.page25(frame,g,d))
-                elif op in b"SFQ" and hasattr(rooms, "search"):
-                    panel = adaptive.receive(pipe) if op==ord("Q") else None
+                elif op in b"SFQq" and hasattr(rooms, "search"):
+                    panel = adaptive.receive(pipe) if op in b"Qq" else None
                     reply(rooms.search(frame, g, d, chr(op), panel))
-                elif op == ord("J") and hasattr(rooms, "receipt_route") and not frame.scan:
-                    reply(rooms.receipt_route(frame, g))
                 elif inspect_action is not None and op in b"EDV" and not frame.scan:
-                    reply(inspect_action(rooms,frame,g,"Y" if op == ord("V") and d == 1 else chr(op)))
+                    reply(inspect_action(rooms,frame,g,chr(op)))
                 elif op == ord("L") and not frame.scan:
                     reply(rooms.label(frame, g, d))
                 elif op == ord("B") and g in rooms.readers:

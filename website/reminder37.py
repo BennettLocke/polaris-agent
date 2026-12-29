@@ -476,7 +476,7 @@ def deliver_pending(db, now):
     until = min(now + 1800, base_ts + GRACE_SECONDS + 1200)
     if until <= now + 60:
         until = now + 1800
-    full_task = dict(task, id=key, config=p.cfg(db, "revision", 1))
+    full_task = dict(task, id=key, config=p.cfg(db, "revision", 1), reminder_revision=cfg["revision"])
     db.execute(
         """INSERT INTO jobs(id,batch,ord,rev,state,created,until,updated,data,actor)
            VALUES(?,?,?,1,'queued',?,?,?,?,0)""",
@@ -496,6 +496,7 @@ def verify(db, row, task):
     check(entry is not None, "工作提醒记录不存在")
     cfg = settings(db)
     if not entry["is_test"]:
+        check(task.get("reminder_revision", cfg["revision"]) == cfg["revision"], "提醒配置已变化")
         check(cfg["enabled"], "工作提醒已关闭")
     check(entry["target_group"] == cfg["target_group"], "工作提醒目标群已变更")
     dest = resolve_destination(db, cfg)

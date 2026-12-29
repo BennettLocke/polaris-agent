@@ -27,7 +27,7 @@ from urllib.parse import urlsplit, urlunsplit
 from urllib.request import Request, urlopen
 
 import purchase as p
-from contract22 import MAX_ROOM, ROOMS, TARGETS, check, render
+from contract22 import MAX_ROOM, ROOMS, check, render
 
 LOGGER = logging.getLogger("polaris.channel38")
 
@@ -38,7 +38,6 @@ GATEWAY_TIMEOUT = 20
 MAX_CONTENT_LEN = 2000
 MAX_RAW_TEXT_LEN = 2200
 MAX_REPLY_LEN = 500
-MAX_REPLY_LINES = 12
 SINGLE_LINE_WRAP = 28
 MULTI_LINE_WRAP = 32
 DEDUPE_WINDOW_SEC = 60
@@ -313,7 +312,7 @@ def format_reply(raw_reply):
     Guarantees:
     - No @ or ＠ (prevents mention loops / @所有人)
     - No CR or non-printable control characters
-    - 1..12 non-empty lines; single-line <= 28 chars, multi-line <= 32 chars/line
+    - Non-empty lines, single-line <= 28 chars, multi-line <= 32 chars/line
     - Total length <= 500 chars
     """
     if not isinstance(raw_reply, str):
@@ -344,9 +343,6 @@ def format_reply(raw_reply):
     if not wrapped:
         return ""
 
-    if len(wrapped) > MAX_REPLY_LINES:
-        wrapped = wrapped[: MAX_REPLY_LINES - 1] + ["……内容较长，其余请看北极星网站"]
-
     msg = "\n".join(wrapped)
     if len(msg) > MAX_REPLY_LEN:
         trimmed = []
@@ -360,7 +356,7 @@ def format_reply(raw_reply):
             trimmed.append(ln)
             total += cost
         trimmed.append(tail)
-        msg = "\n".join(trimmed[:MAX_REPLY_LINES])
+        msg = "\n".join(trimmed)
     return msg
 
 

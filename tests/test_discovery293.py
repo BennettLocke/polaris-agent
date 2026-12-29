@@ -127,19 +127,47 @@ def test_recovery_reacquires_unread_but_keeps_baseline(sc, tmp_path, monkeypatch
     assert not f.report.pending
 
 
-def test_literal_section_and_count_required(sc, monkeypatch):
+@pytest.mark.parametrize("rows,status", [
+    (["百鑫uv-肆计包装对接群"], "result"),
+    (["百金UV-肆计包装对接群 外部（23）"], "result"),
+    (["百鑫uv-肆计包装对接群(6)外部"], "result"),
+    (["百鑫uv-肆计包装对接群", "百鑫uv-肆计包装对接群"], "multiple"),
+    (["百鑫uv-肆计包装对接1群", "百鑫uv-肆计包装对接2群"], "multiple"),
+    (["其他群", "联系人", "百鑫uv-肆计包装对接群"], "no_match"),
+    (["聊天记录", "百鑫uv-肆计包装对接群"], "no_match"),
+])
+def test_group_section_unique_similarity(sc, monkeypatch, rows, status):
     px = np.full((405, 390, 3), 255, np.uint8)
-    title = "开发交流"
-    field = Obj(text=title + "(5)", score=.99, box=Box(142, 110, 255, 132))
-    ocr = Obj(read=lambda *a, **k: [field])
+    title = "百鑫uv-肆计包装对接群"
+    def read(px, box):
+        for i, label in enumerate(rows):
+            y = 121 + i*64
+            x = 90 if label in ("联系人", "聊天记录") else 142
+            if box.top <= y < box.bottom and box.left <= x < box.right:
+                return [Obj(text=label, score=.99, box=Box(x, y-10, x+100, y+10))]
+        return []
+    ocr = Obj(read=read)
     assert sc.confirmed_result(px, ocr, title, {})[0] == "no_section"
     monkeypatch.setattr(sc, "single", lambda *a: True)
-    assert sc.confirmed_result(px, ocr, title, {})[0] == "result"
-    for label in (title, title+"2(5)", title+"(0)", "讨论"+title+"(5)"):
-        field.text = label
-        assert sc.confirmed_result(px, ocr, title, {})[0] != "result"
-    field.text = title+"外部(5)"
-    assert sc.confirmed_result(px, ocr, title, {})[0] == "result"
+    kind, hit = sc.confirmed_result(px, ocr, title, {})
+    assert kind == status and bool(hit) == (kind == "result")
+    assert sc.similar_group("123456789A", "123456789B")
+    assert not sc.similar_group("12345678A", "12345678B")
+
+
+def test_title_canonicalization_only_in_header(sc):
+    from test_desktop_editor36 import load_unit
+    unit = load_unit("HeaderReader", extra_scope={"similar_group": sc.similar_group, "pure_name": sc.pure_name})
+    spans = [Obj(text="百金uv-肆计包装对接群", score=.97, box=Box(1, 1, 150, 20)),
+             Obj(text="外部（10）", score=.95, box=Box(155, 1, 211, 20))]
+    reader = unit.HeaderReader(Obj(read=lambda *a, **kw: spans))
+    reader.title = Box(0, 0, 250, 30)
+    target = "百鑫uv-肆计包装对接群"
+    reader.names = lambda: [target]
+    assert reader.read(None, reader.title)[0].text == target
+    assert reader.read(None, Box(0, 50, 250, 80)) is spans
+    reader.names = lambda: [target, "百银uv-肆计包装对接群"]
+    assert not reader.read(None, reader.title)
 
 
 def test_old_badge_cannot_start_a_new_timer(sc):

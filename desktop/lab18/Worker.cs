@@ -219,7 +219,7 @@ sealed partial class Observer : StationDesktop {
         var task=Task.Run(()=>{
             var output=new BinaryWriter(p.StandardInput.BaseStream);
             output.Write((byte)op);
-            if(op=='X'||op=='G'){
+            if(op=='X'||op=='G'||op=='U'){
                 output.Write((byte)g);output.Write((byte)dest);
             }else if(raw!=null){
                 output.Write((byte)g);output.Write((byte)dest);
@@ -319,7 +319,7 @@ sealed partial class Observer : StationDesktop {
                 Update("standby","输入框连续 3 次自愈失败，已熔断保号。请切回可发言群并清除遮挡，恢复后自动解除","composer_not_visible");
                 if(gate.state=="pending")await Call('N',0,0,null);
                 if(failed)await ReportFault(2,breaker.room);
-                return null;
+                throw new OperationCanceledException();
             }
             if(gate.state=="editor"){
                 if(bouncingEditor)return null;
@@ -501,9 +501,16 @@ sealed partial class Observer : StationDesktop {
 #endif
     async Task Run(){
         try{
+#if UNIFIED
+            try{DeliveryAttempt.Validate(Service28.Pending);}
+            catch(Exception){Update("guarded","待核账本损坏，请人工核对","ledger_corrupt");throw new OperationCanceledException();}
+#endif
             Update("ready","准备三群档案");Launch();
 #if LAB22 && !UNIFIED
             OpenDesktop29();
+#endif
+#if UNIFIED
+            long unavailable=0;
 #endif
             while(true){
                 bool recover=false;
@@ -520,6 +527,10 @@ sealed partial class Observer : StationDesktop {
                         if(!Front()){
                             Quiet();
 #if LAB22
+#if UNIFIED
+                            if(unavailable==0)unavailable=Now;
+                            if(Now-unavailable>=90000)throw new OperationCanceledException();
+#endif
                             if(await RecoverForegroundDedicated())continue;
 #else
                             Update("standby","等待企微前台和解锁");
@@ -527,6 +538,9 @@ sealed partial class Observer : StationDesktop {
                             await Task.Delay(1200);continue;
                         }
                     }
+#if UNIFIED
+                    unavailable=0;
+#endif
                     CheckObserver();
                     var v=await Observe();
                     if(v==null){await Task.Delay(phase=="confirm"?350:1200);continue;}

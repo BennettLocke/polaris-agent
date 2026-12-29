@@ -66,18 +66,49 @@ sealed class DeliveryAttempt {
     readonly string path;
     bool ownsMarker;
     public bool Submitted {get;private set;}
-    public DeliveryAttempt(string pending){path=pending;}
+    readonly string job;
+    public DeliveryAttempt(string pending,string ticket){
+        path=pending;job=ticket;
+        if(!System.Text.RegularExpressions.Regex.IsMatch(job??"", @"\A[a-f0-9]{32}\z"))
+            throw new InvalidDataException("job_id");
+    }
+    static string Journal(string pending){return pending+".jobs";}
+    public static void Validate(string pending){
+        var folder=Journal(pending);
+        Directory.CreateDirectory(folder);
+        foreach(var file in Directory.GetFiles(folder)){
+            var id=Path.GetFileName(file);
+            if(!System.Text.RegularExpressions.Regex.IsMatch(id,@"\A[a-f0-9]{32}\z")||
+                File.ReadAllText(file)!="job_id="+id)
+                throw new InvalidDataException("ledger_corrupt");
+        }
+    }
+    public bool Frozen(){
+        return path!=null&&File.Exists(Path.Combine(Journal(path),job));
+    }
+    public void Isolate(){
+        if(!ownsMarker||File.ReadAllText(path)!="job_id="+job)
+            throw new InvalidDataException("ledger_corrupt");
+        Directory.CreateDirectory(Journal(path));
+        File.Move(path,Path.Combine(Journal(path),job));
+        ownsMarker=false;
+    }
     public void Arm(){
         if(path==null)return;
         using(var marker=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.Read)){
-            ownsMarker=true;marker.WriteByte(1);marker.Flush(true);
+            byte[] record=System.Text.Encoding.ASCII.GetBytes("job_id="+job);
+            marker.Write(record,0,record.Length);marker.Flush(true);ownsMarker=true;
         }
     }
     public void Record(uint inserted,int length){
         // SendInput inserts in order. A lone Ctrl-down did not issue Return.
         Submitted=inserted>=(length==2?1:2);
     }
-    void RemoveMarker(){if(ownsMarker){File.Delete(path);ownsMarker=false;}}
+    void RemoveMarker(){
+        if(!ownsMarker)return;
+        if(File.ReadAllText(path)!="job_id="+job)throw new InvalidDataException("ledger_corrupt");
+        File.Delete(path);ownsMarker=false;
+    }
     public void Confirm(){if(!Submitted)throw new InvalidOperationException("not_submitted");RemoveMarker();}
     public async Task<bool> Abort(Action release,Func<Task<bool>> clear){
         if(Submitted)return false;
@@ -96,10 +127,8 @@ sealed class DeliveryAttempt {
     }
     public static string VerificationCode(string state,string code){
         switch(code){
-            case "wrap_mismatch": case "ocr_low": case "ocr_mismatch":
-            case "editor_non_empty": case "no_new_bubble": case "not_at_bottom":
-            case "baseline_invalid": case "mask_change_low": case "old_bubble":
-            case "blue_candidate_rejected": case "red_alert":return code;
+            case "editor_not_empty": case "window_changed": case "submit_timeout":
+            case "red_alert":return code;
         }
         switch(state){
             case "expired": case "title": case "size": case "revoked":return state;
@@ -110,21 +139,21 @@ sealed class DeliveryAttempt {
     public static bool Test(){
         string file=Path.Combine(Path.GetTempPath(),"polaris-"+Guid.NewGuid().ToString("N")+".pending");
         try{
-            if(VerificationCode("missing","wrap_mismatch")!="wrap_mismatch"||
+            if(VerificationCode("failed","red_alert")!="red_alert"||
                VerificationCode("private","secret")!="reader_error")return false;
             int released=0,cleared=0;
             Action release=()=>released++;
             Func<Task<bool>> clear=()=>Task.FromResult(++cleared>0);
             foreach(int length in new[]{2,4}){
                 for(uint n=0;n<=length;n++){
-                    var a=new DeliveryAttempt(file);
+                    var a=new DeliveryAttempt(file,new string('a',32));
                     a.Arm();a.Record(n,length);
                     bool submitted=length==2?n>0:n>1;
                     released=cleared=0;
                     if(a.Abort(release,clear).Result==submitted||File.Exists(file)!=submitted||
                         released!=(submitted?0:1)||cleared!=released)return false;
                     if(submitted){
-                        new DeliveryAttempt(file).Abort(release,clear).Wait();
+                        new DeliveryAttempt(file,new string('a',32)).Abort(release,clear).Wait();
                         if(!File.Exists(file))return false;
                         a.Confirm();
                     }
@@ -320,29 +349,32 @@ sealed partial class Observer {
         throw new InvalidOperationException("idle-timeout");
     }
 #if LAB22
-    async Task ReturnForReceipt(Frame v,Bitmap screen){
-        var route=await Call('J',active,0,screen);
-        CheckNow();
-        Require(route.state=="route"&&route.ticket==v.ticket&&route.dest==active&&
-            route.group>0&&route.group<=LastRoom&&route.group!=active,"receipt-route");
-        int target=active;
-        var oldHead=head;var oldChat=chat;var oldEntry=entry;
-        var oldTitle=title;var oldBody=body;var oldBlank=blank;
+    async Task<bool> IsolateDelivery(Frame v,DeliveryAttempt delivery,IntPtr editor,byte[] draft,string cause){
         try{
-            active=route.group;
-            head=BoundsOf(route.title);chat=BoundsOf(route.chat);entry=BoundsOf(route.entry);
-            title=Pixels(screen,head);body=Pixels(screen,chat);blank=Pixels(screen,entry);
-            await SearchRoom(target,v.query);
-        }finally{
-            active=target;expected=0;
-            head=oldHead;chat=oldChat;entry=oldEntry;
-            title=oldTitle;body=oldBody;blank=oldBlank;
-        }
+            int reason=cause=="red_alert"?11:cause=="editor_not_empty"?12:
+                       cause=="window_changed"?13:cause=="submit_timeout"?14:7;
+            var ack=await Call('X',active,reason,null);
+            Require(ack.state=="isolated"&&ack.ticket==v.ticket&&ack.group==active,"isolation");
+            if(cause=="send_keys_partial")return false;
+            CheckObserver();EditorReady(editor);
+            if(cause=="editor_not_empty"&&!await ClearOwnDraft(editor,draft))return false;
+            using(var b=bound.Paint(3)){
+                Require(b!=null&&title.SequenceEqual(Pixels(b,head)),"window_changed");
+                var clean=await Call('H',active,9,b);
+                Require(clean.state=="clean"&&clean.group==active&&clean.layoutMask==15&&
+                        BoundsOf(clean.title)==head&&BoundsOf(clean.entry)==entry,"not_clean");
+                CheckObserver();EditorReady(editor);
+                using(var now=bound.Paint(3))Require(Same(now,false),"not_clean");
+            }
+            delivery.Isolate();
+            return true;
+        }catch(Exception){return false;}
     }
 #endif
     async Task<bool> AutoReply(Frame v){
 #if LAB22
-        int attempt=v.ambiguous>0?Math.Min(3,Math.Max(1,v.retry)):0;
+        int attempt=0;
+        if(v.ambiguous!=0)return false;
         // The original three rooms require 请勿备货. A verified supplier accepts only a numbered ERP card.
         if(v.group!=active||!CurrentSource(v)||v.fresh!=0||(v.source==5&&!PurchaseFormat.ForRoom(v.reply,active))
            ||ledger.Used(active,v.ticket,attempt)||ledger.Cooling())return false;
@@ -353,7 +385,8 @@ sealed partial class Observer {
            ||ledger.Used(active,v.ticket)||ledger.Cooling())return false;
 #endif
         Exception failure;
-        SendRecovery recovery=null;
+        long deadline=0;
+        bool granted=false;
         string verifyFailure=null;
         bool typed=false;
         IntPtr editor=IntPtr.Zero,restoreIme=IntPtr.Zero;
@@ -362,9 +395,13 @@ sealed partial class Observer {
         int attempt=0;
 #endif
 #if UNIFIED
-        var delivery=new DeliveryAttempt(Service28.Pending);
+        var delivery=new DeliveryAttempt(Service28.Pending,v.ticket);
+        try{
+            DeliveryAttempt.Validate(Service28.Pending);
+            if(delivery.Frozen())return false;
+        }catch(Exception){throw new OperationCanceledException();}
 #else
-        var delivery=new DeliveryAttempt(null);
+        var delivery=new DeliveryAttempt(null,v.ticket);
 #endif
         try{
 #if LAB22
@@ -420,27 +457,22 @@ sealed partial class Observer {
             CheckObserver();EditorReady(editor);
             Require(CurrentSource(v),"revoked");
 #if LAB22
+            delivery.Arm();
+            granted=true; // The request can commit even if its response is lost.
             var grant=await Call('G',active,0,null);
+            if(grant.state=="revoked"||grant.state=="expired")granted=false;
             Require(grant.state=="authorized"&&grant.group==active&&grant.ticket==v.ticket,"grant-revoked");
 #endif
-            recovery=new SendRecovery(Now);
-#if LAB22
-            bool routed=false;
-#endif
-            await WaitForIdle(recovery.deadline-6000,"before-send");
+            granted=true;
+            deadline=Now+22000;
+            await WaitForIdle(deadline-6000,"before-send");
             ledger.Cool();
-            delivery.Arm();
-        SendCheckedDraft:
             uint before,when;
             Point pos;
             Stroke[] keys;
             // A pre-injection interruption can repeat the checks, never the grant or paste.
             while(true){
-                if(delivery.Submitted){
-                    // The last proof is invalid as soon as input changes. Do not wait
-                    // and then reuse it for another keystroke.
-                    Require(Quiet()&&guard.SendIdle(Now)&&Now<recovery.deadline-5000,"retry-input");
-                }else await WaitForIdle(recovery.deadline-5000,"send-check");
+                await WaitForIdle(deadline-5000,"send-check");
                 try{
                     CheckObserver();EditorReady(editor);
                     using(var b=bound.Paint(3)){
@@ -454,7 +486,7 @@ sealed partial class Observer {
                     Require(when!=0&&when!=before&&before==Lab.Tick()&&Front(),"input");
                     break;
                 }catch(InvalidOperationException ex){
-                    if(ex.Message!="input"||delivery.Submitted)throw;
+                    if(ex.Message!="input")throw;
                 }
                 await Task.Delay(100);
             }
@@ -468,79 +500,62 @@ sealed partial class Observer {
             Require(sent==keys.Length,"send_keys_partial");
             Audit(v,"submit","",true);
             await Task.Delay(80);
+            deadline=Now+6000;
             if(!guard.RecordSyntheticInput(before,when,Lab.Tick(),pos,Cursor.Position,Now,"send")){
-                recovery.Interrupted=true;
                 Audit(v,"wait-idle","send-input",true);
-                await WaitForIdle(recovery.deadline,"send-input");
+                deadline=Now+12000;
+                while(!Quiet()&&Now<deadline-2000){
+                    Require(Front()&&FocusedControl()==editor,"window_changed");
+                    await Task.Delay(150);
+                }
             }
-            preview="";Update("verifying","已触发发送，正在核对本群右侧气泡");
-#if LAB22
-            for(int i=0;i<4;i++){
-#else
-            for(int i=0;i<3;i++){
-#endif
-                await Task.Delay(900);
+            preview="";Update("verifying","已触发发送，正在核对输入框和失败标记");
+            for(int i=0;i<2;i++){
+                await Task.Delay(i==0?450:900);
                 var timer=System.Diagnostics.Stopwatch.StartNew();
-                string code="guard";
+                string code="window_changed";
                 try{
-                    if(!Quiet()){
-                        recovery.Interrupted=true;
-                        recovery.BlockRetry();
-                        await WaitForIdle(recovery.deadline,"verify-input");
-                    }
-                    Require(Now<recovery.deadline,"recovery-timeout");
-                    CheckNow();
-                    code="screen";
+                    CheckObserver();EditorReady(editor);
                     using(var b=bound.Paint(3)){
-                        Require(b!=null,"screen");
-                        code="title";
-                        if(!title.SequenceEqual(Pixels(b,head))){
+                        Require(b!=null&&title.SequenceEqual(Pixels(b,head)),"window_changed");
+                        code="submit_timeout";
+                        Require(Now<deadline,code);
 #if LAB22
-                            if(recovery.Interrupted&&!routed){
-                                routed=true;
-                                recovery.BlockRetry();
-                                await ReturnForReceipt(v,b);
-                                continue;
-                            }
+                        var check=i==0?await Call('H',active,10,b):await Call('V',active,0,b);
+#else
+                        if(i==0)continue;
+                        var check=await Call('V',active,0,b);
 #endif
-                            throw new InvalidOperationException("title");
+                        Require(Now<deadline,code);
+                        code="window_changed";
+                        CheckObserver();EditorReady(editor);
+                        if(check.state=="failed"||check.state=="busy"){
+                            code=DeliveryAttempt.VerificationCode(check.state,check.vCode);
+                            throw new InvalidOperationException(code);
                         }
-                        code="chat_unchanged";
-                        bool unchanged=body.SequenceEqual(Pixels(b,chat));
-                        // Once any change is seen, even a later identical frame cannot authorize a retry.
-                        if(!unchanged)recovery.BlockRetry();
-                        if(unchanged&&!recovery.CanRetry)continue;
-                        code="reader_error";
-                        var check=await Call('V',active,recovery.CanRetry?1:0,b);
-                        if(check.state=="retained"){
-                            code="draft_retained";
-                            bool proof=check.group==active&&check.ticket==v.ticket&&
-                                BoundsOf(check.entry)==entry&&BoundsOf(check.title)==head&&
-                                SameEntry(draft,Pixels(b,entry),entry.Width)&&Quiet()&&editor==FocusedControl();
-                            if(recovery.RetryDraft(Now,proof)){
-                                Audit(v,"retry-once","draft-retained",true);
-                                goto SendCheckedDraft;
-                            }
-                            continue;
-                        }
-                        recovery.BlockRetry();
-                        if(check.state=="received"&&check.group==active&&check.ticket==v.ticket){
-                            code="received";
-                            ledger.Cool();Audit(v,"confirmed","",true);
-                            delivery.Confirm();
-                            Update("sent","已自动发送，本群右侧气泡已核对");return true;
-                        }
-                        code=DeliveryAttempt.VerificationCode(check.state,check.vCode);
-                        Require(check.state=="busy"||check.state=="missing","V-"+code);
+                        Require(check.group==active&&check.ticket==v.ticket&&BoundsOf(check.title)==head&&
+                                BoundsOf(check.entry)==entry,"identity");
+                        using(var latest=bound.Paint(3))Require(Same(latest,false),"window_changed");
+                        if(i==0){Require(check.state=="clean","window_changed");code="observing";continue;}
+                        Require(check.state=="received","window_changed");
+#if LAB22
+                        code="receipt_error";
+                        var ack=await Call('X',active,8,null);
+                        Require(ack.state=="confirmed"&&ack.group==active&&ack.ticket==v.ticket,code);
+#endif
+                        code="received";
+                        ledger.Cool();Audit(v,"confirmed","",true);
+                        delivery.Confirm();
+                        Update("sent","已提交，输入框已清空且未见失败标记");return true;
                     }
                 }catch(Exception){
-                    verifyFailure=Now>=recovery.deadline?"recovery-timeout":"V-"+code;
+                    verifyFailure=code;
                     throw;
                 }finally{
                     delivery.LogVerification(v.group,v.source,i+1,timer.ElapsedMilliseconds,code);
                 }
             }
-            throw new InvalidOperationException(recovery.Interrupted?"recovery-unconfirmed":"no-receipt");
+            throw new InvalidOperationException("submit_timeout");
         }catch(Exception error){failure=error;}
         finally{
             if(restoreIme!=IntPtr.Zero&&ImmGetDefaultIMEWnd(editor)==restoreIme){
@@ -550,18 +565,30 @@ sealed partial class Observer {
         }
         preview="";
         bool submitted=delivery.Submitted,cleared=false;
-        if(!submitted&&typed){
+        if(!submitted&&typed&&!granted){
             try{
                 cleared=await delivery.Abort(()=>ledger.ReleaseUnsent(active,v.ticket,attempt),
                     ()=>ClearOwnDraft(editor,draft));
             }catch(InvalidOperationException){}
         }
         string cause=verifyFailure??(failure is InvalidOperationException&&failure.Message.Length<=32?failure.Message:failure.GetType().Name);
+        if(submitted&&(cause=="idle-timeout"||cause=="reader-timeout"))cause="submit_timeout";
         Audit(v,submitted?"uncertain":typed?"draft-stop":"defer",cause,submitted,cleared);
         if(failure is OperationCanceledException)throw failure;
 #if LAB22
+        if(granted){
+            if(!submitted){
+                try{cleared=await ClearOwnDraft(editor,draft);}catch(InvalidOperationException){}
+            }
+            if(await IsolateDelivery(v,delivery,editor,draft,cause)){
+                Audit(v,"isolated",cause,submitted,true);
+                Update("listening","本单已隔离待核对，继续处理其他任务");
+                return true;
+            }
+            throw new OperationCanceledException();
+        }
         if(!submitted&&typed)await ReportFault(cleared?5:6);
-        if(submitted&&recovery!=null&&!recovery.Interrupted&&(v.source==5||v.source==8||v.source==9))await ReportFault(4);
+        if(typed&&!cleared)throw new OperationCanceledException();
 #endif
         if(!submitted&&failure is InvalidOperationException&&
             (cause=="input"||cause=="idle-timeout"||cause=="paste-input")){

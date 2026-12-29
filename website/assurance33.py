@@ -12,6 +12,14 @@ DAY = 86400
 GRACE = 90
 COUNTERS = ("sent", "waiting", "failed", "missing", "mismatch", "duplicate")
 RETRY = (45, 120)
+WORK_RETRY = (30, 45, 60)
+
+
+def formal_work(task):
+    work = task.get("work_reminder") or {}
+    return (task.get("origin") == "工作提醒" and work.get("formal") is True
+            and work.get("is_test") is False and not task.get("trial"))
+
 INCIDENTS = {"missing": "进货漏发", "mismatch": "进货差异", "duplicate": "疑似重复",
              "failed": "进货未送达"}
 
@@ -19,6 +27,8 @@ INCIDENTS = {"missing": "进货漏发", "mismatch": "进货差异", "duplicate":
 def init(db):
     db.execute("""CREATE TABLE IF NOT EXISTS retries33(
         id TEXT PRIMARY KEY, attempts INTEGER NOT NULL, due INTEGER NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS editor_entry33(
+        id TEXT PRIMARY KEY, entered INTEGER NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS reports33(
         code TEXT PRIMARY KEY, job TEXT UNIQUE, payload TEXT NOT NULL, created INTEGER NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS audit33(
@@ -84,16 +94,28 @@ def policy_at(policies,row):
 
 def retry(db,row,task,op):
     # Never retry a send, multi-match, expired order or any task that entered the editor.
-    if (op not in ("missing","unresolved") or task.get("origin")!="自动"
-            or not task.get("receipt") or task.get("trial") or row["grant_at"] or
-            row["state"]!="queued" or not p.cfg(db,"device",{}).get("ops33")):
+    if (op not in ("missing","unresolved") or task.get("trial") or row["grant_at"] != 0
+            or row["state"] != "queued" or db.execute(
+                "SELECT 1 FROM editor36 WHERE job=? UNION ALL SELECT 1 FROM editor_entry33 WHERE id=?",
+                (row["id"], row["id"])).fetchone()):
+        return False
+    if formal_work(task):
+        try:
+            p.check_binding(db, task)
+            p.reminder_module(task).verify(db, row, task)
+        except ValueError:
+            return False
+        delays = WORK_RETRY
+    elif task.get("origin") == "自动" and task.get("receipt") and p.cfg(db,"device",{}).get("ops33"):
+        delays = RETRY
+    else:
         return False
     old=db.execute("SELECT * FROM retries33 WHERE id=?",(row["id"],)).fetchone()
     now=p.clock()
     n=old["attempts"] if old else 0
-    if n>=len(RETRY) or row["until"]<=now+RETRY[n]+45:
+    if n>=len(delays) or row["until"]<=now+delays[n]+45:
         return False
-    due=now+RETRY[n]
+    due=now+delays[n]
     db.execute("INSERT OR REPLACE INTO retries33 VALUES(?,?,?)",(row["id"],n+1,due))
     db.execute("UPDATE jobs SET reason=?,updated=? WHERE id=?",
                ("定位待复核，第%d次将在%s重查群名"%(n+1,datetime.fromtimestamp(due,p.parallel.TZ).strftime("%H:%M:%S")),now,row["id"]))
@@ -273,7 +295,7 @@ def telemetries(b):
     if "health33" not in b:
         return {}
     h=b["health33"]
-    check(type(h) is dict and set(h)-{"layout"}=={"v","age","pending","restarts","uptime"})
+    check(type(h) is dict and h.get("drained", 0) in (0, 1) and set(h)-{"layout", "drained"}=={"v","age","pending","restarts","uptime"})
     if "layout" in h:
         detail=h["layout"]
         check(type(detail) is dict and set(detail)=={"reason","mask","failures"})

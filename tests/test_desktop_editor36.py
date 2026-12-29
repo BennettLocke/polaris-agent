@@ -1,6 +1,5 @@
 """No live workstation, clipboard, network, or OCR provider."""
 import ast
-import datetime
 import os
 from pathlib import Path
 import subprocess
@@ -32,57 +31,6 @@ def load_unit(*names, extra_scope=None):
         scope.update(extra_scope)
     exec(compile(tree, "flow22.py", "exec"), scope)
     return NS(**scope)
-
-
-def test_retry_history_exact_lines_and_ignores_unrelated_outbound():
-    unit = load_unit("_norm_lines", "history_risk")
-    risk = unit.history_risk
-    now = datetime.datetime(2026, 8, 1, 14, 5).timestamp()
-    expected = "商品：岩味半斤\n颜色：黄色\n进货：1件\n备注：送至百鑫"
-
-    # Inbound only -> confirmed not sent
-    inbound = NS(direction="INBOUND", kind="TEXT", text="好的收到", box=NS(top=100, bottom=140))
-    assert risk([inbound], [("14:01", 80)], now - 120, now, expected, False) == ""
-
-    # Unrelated outbound text bubble -> MUST NOT false-positive as history_gap!
-    unrelated = NS(
-        direction="OUTBOUND",
-        kind="TEXT",
-        text="商品：茶礼半斤\n颜色：红色\n进货：2件\n备注：送至百鑫",
-        box=NS(top=150, bottom=210),
-    )
-    unrelated_img = NS(direction="OUTBOUND", kind="IMAGE", text="", box=NS(top=220, bottom=260))
-    assert risk([inbound, unrelated, unrelated_img], [("14:01", 80)], now - 120, now, expected, False) == ""
-
-    # Matching outbound bubble WITH red exclamation (failed) -> confirmed not sent (safe to resend)
-    failed_match = NS(direction="OUTBOUND", kind="TEXT", text=expected, failed=True, box=NS(top=270, bottom=330))
-    assert risk([inbound, unrelated, failed_match], [("14:01", 80)], now - 120, now, expected, False) == ""
-    assert (
-        risk(
-            [NS(direction="OUTBOUND", kind="TEXT", text=expected, box=NS(top=270, bottom=330))],
-            [("14:01", 80)],
-            now - 120,
-            now,
-            expected,
-            False,
-            failed_checker=lambda m: True,
-        )
-        == ""
-    )
-
-    # Exact line-by-line match WITHOUT red exclamation -> confirmed already sent
-    exact_match = NS(
-        direction="OUTBOUND",
-        kind="TEXT",
-        text="商品：岩味半斤\r\n颜色：黄色\r\n进货：1件\r\n备注：送至百鑫",
-        box=NS(top=340, bottom=400),
-    )
-    assert risk([inbound, unrelated, exact_match], [("14:01", 80)], now - 120, now, expected, False) == "confirmed"
-
-    # Missing / invalid time anchor or incomplete chat -> history_gap
-    for stamps in ([], [("14:04", 80)], [("14:01", 170)], [("昨天", 80)]):
-        assert risk([inbound], stamps, now - 120, now, expected, False) == "history_gap"
-    assert risk([inbound], [("14:01", 80)], now - 120, now, expected, True) == "history_gap"
 
 
 @pytest.mark.parametrize("room", range(1,7))
@@ -398,131 +346,38 @@ def test_editor_gate_any_junk_bounce_and_fault_reporting():
         app.outbox.editor_event.assert_called_with(task, expected_kind, expected_phase)
 
 
-def test_receipt_recovery_preserves_offer_and_only_leaves_known_empty_group():
-    geo = NS(title=1, chat=2)
-    composer = Mock(return_value=("empty", 3, None))
-    verify = Mock(return_value={"state": "retained", "ticket": "ticket", "group": 4})
-    unit = load_unit("PurchaseRooms", extra_scope={
-        "adaptive": NS(locate=lambda px: (geo, 15)), "composer": composer,
-        "ReplyRooms": NS(action=verify), "validate": lambda task: task,
-    })
+@pytest.mark.parametrize("confirmed", [True, False])
+def test_commit_requires_matching_server_isolation_or_observed_receipt(confirmed):
+    unit = load_unit("PurchaseRooms")
     app = object.__new__(unit.PurchaseRooms)
-    app.finder = NS(names={1: "测试群", 4: "通知中心"}, sync=lambda: True)
-    app.ocr = Mock()
-    app.ocr.read.return_value = [NS(score=.99, text="测试群")]
-    app.guard = Mock(return_value=geo)
+    task = app.purchase = {"room": 2, "id": "b"*32}
     app.outbox = Mock()
-    task = app.purchase = {"id": "ticket", "room": 4, "text": "消息"}
-    offer = app.offer = (4, "ticket", "消息", time.monotonic())
-    frame = NS(pixels=None, dpi=96, physical=lambda box: box)
     app.stage = "V"
-    route = app.receipt_route(frame, 4)
-    assert (route["group"], route["dest"], route["ticket"]) == (1, 4, "ticket")
-    composer.return_value = ("draft", 3, None)
-    assert app.receipt_route(frame, 4)["state"] == "busy"
-    app.ocr.read.return_value = [NS(score=.99, text="陌生群")]
-    assert app.receipt_route(frame, 4)["state"] == "title"
-    assert app.action(frame, 4, "Y")["state"] == "retained"
-    assert app.stage == "V" and app.offer is offer
+    assert app.finish_delivery(2, True)["state"] == "revoked"
+    assert app.finish_delivery(3, False)["state"] == "revoked"
+    app.outbox.call.return_value = {"ok": True, "isolated": "other"}
+    assert app.finish_delivery(2, False)["state"] == "deferred"
     app.outbox.received.assert_not_called()
-    verify.return_value = {"state": "received", "group": 4, "ticket": "ticket"}
-    app.action(frame, 4, "V")
-    app.outbox.received.assert_called_once_with(task)
-    assert app.stage == ""
-    assert app.receipt_route(frame, 4)["state"] == "revoked"
+    app.outbox.call.return_value = {"ok": True, "isolated": task["id"]}
+    if confirmed:
+        app.stage = "observed"
+    result = app.finish_delivery(2, confirmed)
+    assert result == {"state": "confirmed" if confirmed else "isolated", "group": 2, "ticket": task["id"]}
+    assert app.outbox.received.call_count == int(confirmed)
+    assert app.finish_delivery(2, confirmed)["state"] == "revoked"
 
 
-def test_action_skips_history_for_normal_retry_and_auto_confirms_ambiguous():
-    now = datetime.datetime(2026, 8, 1, 14, 5).timestamp()
-    reply_action = Mock(return_value={"state": "blank"})
-    fake_flow19 = NS(
-        w=NS(
-            read_chat=Mock(),
-            read_bands=Mock(return_value=[NS(text="14:01", score=0.99, box=NS(left=495, right=505, bottom=80, center=(500, 75)))]),
-        ),
-        exact_lines=Mock(return_value=True),
-        norm=lambda s: s,
-        exact=Mock(return_value=True),
-    )
-
-    import sys
-
-    unit = load_unit(
-        "_norm_lines",
-        "history_risk",
-        "PurchaseRooms",
-        extra_scope={
-            "ReplyRooms": NS(action=reply_action),
-            "validate": lambda t: t,
-        },
-    )
-
+def test_old_ambiguous_job_cannot_reenter_editor():
+    reply = Mock(return_value={"state": "blank"})
+    unit = load_unit("PurchaseRooms", extra_scope={"ReplyRooms": NS(action=reply), "validate": lambda t:t})
     app = object.__new__(unit.PurchaseRooms)
-    text = "商品：岩味半斤\n颜色：黄色\n进货：1件\n备注：送至百鑫"
-    base_task = dict(id="a" * 32, room=2, text=text)
-    app.outbox = Mock(editor36=True)
-    app.outbox.grant.return_value = True
-    app.outbox.call.return_value = {"ok": True}
-    app.finder = None
-    app.ocr = None
-    geo = NS(chat=NS(left=300, right=700, top=60, bottom=500))
-    app.guard = Mock(return_value=geo)
-    px = np.full((600, 800, 3), 255, dtype=np.uint8)
-    frame = NS(pixels=px)
-
-    # 1) Normal retry (editor_clear_failed, NOT ambiguous): must skip history_risk and grant directly!
-    normal_retry = dict(base_task, _retry={"since": int(now - 120), "attempt": 1, "kind": "editor_clear_failed", "ambiguous": False})
-    app.purchase = normal_retry
-    app.offer = (2, normal_retry["id"], text, time.monotonic())
+    app.purchase = {"room": 2, "id": "b"*32, "text": "通知", "_retry": {"ambiguous": True}}
     app.stage = "E"
-    res = app.action(frame, 2, "E")
-    assert res["state"] == "blank"
-    app.outbox.grant.assert_called_once_with(normal_retry, "checkTake")
-    fake_flow19.w.read_chat.assert_not_called()
-
-    # 2) Ambiguous retry where matching bubble (no red alert) exists -> auto-confirm, NO duplicate send!
-    ambig_task = dict(base_task, _retry={"since": int(now - 120), "attempt": 1, "kind": "ambiguous", "ambiguous": True})
-    app.purchase = ambig_task
-    app.offer = (2, ambig_task["id"], text, time.monotonic())
-    app.stage = "E"
-    app.outbox.grant.reset_mock()
-    msg_box = NS(left=400, right=650, top=120, bottom=200, contains=lambda pt: False)
-    fake_flow19.w.read_chat.return_value = (
-        [NS(message=NS(direction="OUTBOUND", kind="TEXT", text=text, box=msg_box))],
-        False,
-        False,
-        {},
-    )
-    prev = sys.modules.get("flow19")
-    sys.modules["flow19"] = fake_flow19
-    try:
-        with pytest.MonkeyPatch.context() as mp:
-            mp.setattr(unit.time, "time", lambda: now)
-            res = app.action(frame, 2, "E")
-            assert res["state"] == "revoked"
-            app.outbox.received.assert_called_once_with(ambig_task)
-            app.outbox.call.assert_called_with("confirmed", ambig_task)
-            app.outbox.grant.assert_not_called()
-
-            # 3) Ambiguous retry where only unrelated outbound bubble exists -> confirmed NOT sent -> resends!
-            app.purchase = ambig_task
-            app.offer = (2, ambig_task["id"], text, time.monotonic())
-            app.stage = "E"
-            fake_flow19.exact_lines.return_value = False
-            fake_flow19.w.read_chat.return_value = (
-                [NS(message=NS(direction="OUTBOUND", kind="TEXT", text="商品：别的产品\n颜色：蓝\n进货：5件\n备注：送至百鑫", box=msg_box))],
-                False,
-                False,
-                {},
-            )
-            res2 = app.action(frame, 2, "E")
-            assert res2["state"] == "blank"
-            app.outbox.grant.assert_called_once_with(ambig_task, "checkTake")
-    finally:
-        if prev is None:
-            sys.modules.pop("flow19", None)
-        else:
-            sys.modules["flow19"] = prev
+    app.offer = (2, app.purchase["id"], "通知", time.monotonic())
+    app.outbox = Mock()
+    assert app.action(None, 2, "E")["state"] == "revoked"
+    reply.assert_not_called()
+    app.outbox.grant.assert_not_called()
 
 
 def test_composer_returns_entry_box_for_image_or_attachment_junk():
@@ -703,6 +558,22 @@ def test_authorize_once_after_draft_check():
     assert app.stage == "V"
 
 
+def test_lost_grant_response_needs_remote_isolation():
+    unit = load_unit("PurchaseRooms")
+    app = object.__new__(unit.PurchaseRooms)
+    task = app.purchase = {"id": "a"*32, "room": 2, "text": "ok"}
+    app.offer = (2, task["id"], "ok", time.monotonic())
+    app.stage = "checked"
+    app.outbox = Mock()
+    app.outbox.grant.side_effect = [True, False]
+    assert app.authorize(2)["state"] == "grant_unknown"
+    assert app.authorize(2)["state"] == "expired"
+    app.outbox.call.return_value = {"ok": True}
+    assert app.finish_delivery(2, False)["state"] == "deferred"
+    app.outbox.call.return_value = {"ok": True, "isolated": task["id"]}
+    assert app.finish_delivery(2, False)["state"] == "isolated"
+
+
 def test_submit_starts_own_clock_without_extending_authorization():
     clock = Mock(return_value=124.)
     unit = load_unit("PurchaseRooms", extra_scope={"time": NS(monotonic=clock)})
@@ -736,11 +607,10 @@ class Lab {
         File.AppendAllText(name+".jsonl",json.Serialize(row)+"\n");
     }
     static void Main(){
-        var a=new DeliveryAttempt("delivery.pending");
+        var a=new DeliveryAttempt("delivery.pending",new string('a',32));
         a.Arm();a.Record(2,2);
         int i=0;
-        foreach(string code in new[]{"wrap_mismatch","ocr_low","editor_non_empty","no_new_bubble",
-                                      "not_at_bottom","red_alert","private message and key"}){
+        foreach(string code in new[]{"editor_not_empty","window_changed","submit_timeout","red_alert","private message and key"}){
             a.LogVerification(1,8,++i,42,DeliveryAttempt.VerificationCode("missing",code));
         }
         if(a.Abort(()=>{throw new Exception();},()=>Task.FromResult(true)).Result)
@@ -751,10 +621,9 @@ class Lab {
     compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     subprocess.run([compiler, "/nologo", "/r:System.Web.Extensions.dll", driver], cwd=tmp_path, check=True)
     subprocess.run([tmp_path / "Verify.exe"], cwd=tmp_path, check=True)
-    assert (tmp_path / "delivery.pending").read_bytes() == b"\x01"
+    assert (tmp_path / "delivery.pending").read_bytes() == b"job_id=" + b"a"*32
     rows = (tmp_path / "delivery.jsonl").read_text("utf8").splitlines()
-    expected = ["wrap_mismatch", "ocr_low", "editor_non_empty", "no_new_bubble",
-                "not_at_bottom", "red_alert", "reader_error"]
+    expected = ["editor_not_empty", "window_changed", "submit_timeout", "red_alert", "reader_error"]
     assert [json.loads(row) for row in rows] == [
         dict(at=1, g=1, source=8, action="verify", round=i, elapsedMs=42, reason=reason, submitted=True)
         for i, reason in enumerate(expected, 1)]
@@ -808,9 +677,22 @@ def test_partial_geometry_search_only_and_task_revocation():
     assert app.search(frame,0,2,"F",None)["state"]=="search_focus"
     app.ocr.read.return_value=[NS(text="群二",score=.99)]
     popup=NS(width=390,height=405,dpi=96,pixels=None)
+    app.outbox.grant = Mock()
+    result.return_value = ("no_match", None)
+    for _ in range(2):
+        assert app.search(frame,0,2,"q",popup)["state"] == "no_match"
+    app.outbox.grant.assert_not_called()
+    result.return_value = ("result", Box(140,100,320,130))
     hit=app.search(frame,0,2,"Q",popup)
     assert hit["state"]=="result" and hit["dest"]==2 and "entry" not in hit
     assert app.search(frame,0,2,"Q",popup)["state"]=="anchor"
+    app.ocr.read.return_value=[NS(text="搜索",score=.99)]
+    assert app.search(frame,0,2,"S",None)["state"]=="search_box"
+    assert app.search(frame,0,2,"F",None)["state"]=="search_focus"
+    app.ocr.read.return_value=[NS(text="群二",score=.99)]
+    result.return_value = ("multiple", None)
+    assert app.search(frame,0,2,"Q",popup)["state"]=="multiple"
+    app.outbox.grant.assert_called_once_with(task, "multiple")
     task["id"]="replacement"
     assert app.search(frame,0,2,"S",None)["state"]=="revoked"
     for op in "EDV":
