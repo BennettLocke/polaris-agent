@@ -228,9 +228,12 @@ def test_probe_one_shot(tmp_path):
         assert manifest["permissions"] == ["storage"]
         assert manifest["host_permissions"] == ["http://127.0.0.1/*"]
         assert manifest["content_scripts"][0]["world"] == "ISOLATED"
-        assert http.batch.accept({"alert": "error"}, NOW)
+        with pytest.raises(ValueError):
+            http.batch.accept({"alert": "error"}, NOW)
+        alert = {"path": "/home.htm/qn-order", "alert": "slider"}
+        assert http.batch.accept(alert, NOW)
         assert not http.batch.accept({"alert": "error"}, NOW)
-        assert json.loads((tmp_path / "schema_probe.json").read_text()) == {"alert": "error"}
+        assert json.loads((tmp_path / "schema_probe.json").read_text()) == alert
         with pytest.raises(FileExistsError):
             probe.prepare(tmp_path)
 
@@ -248,6 +251,22 @@ def test_probe_one_shot(tmp_path):
         {"pagination": [{"classes": [], "data": [], "title": "secret"}]},
         {"headers": ["商品"] * 13},
         {"alert": "secret"},
+        {"error": {"name": "TypeError", "file": "schema", "line": 1, "message": "secret"}},
+        {"error": {"name": "secret", "file": "schema", "line": 1}},
+        {"error": {"name": "Error", "file": "watch", "line": True}},
+        {
+            "frames": [
+                {
+                    "classes": [],
+                    "data": [],
+                    "sandbox": True,
+                    "srcdoc": False,
+                    "parent": None,
+                    "src": "secret",
+                }
+            ]
+        },
+        {"containers": [{"classes": ["secret"], "data": []}]},
     ],
 )
 def test_probe_strict_schema(tmp_path, bad):
@@ -257,6 +276,8 @@ def test_probe_strict_schema(tmp_path, bad):
     msg = {
         "path": "/home.htm/qn-order",
         "tables": [],
+        "frames": [],
+        "containers": [],
         "rows": [],
         "pagination": [],
         "headers": ["商品"],
