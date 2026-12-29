@@ -70,6 +70,14 @@ static class PurchaseFormat {
         }
         return true;
     }
+    static bool PrintSpec(string value){
+        if(!Regex.IsMatch(value,@"\A[一-鿿A-Za-z0-9 +()（）\[\]【】,，、.:：;；_/×*·%\-]{1,80}\z")||
+           !Regex.IsMatch(value,@"[一-鿿A-Za-z]")||value!=value.Trim()||value.Contains("  "))return false;
+        if(Regex.IsMatch(value,@"收件|收货|收信|寄件|买家|客户姓名|地址|住址|电话|手机|旺旺|淘宝号|账号|备注|留言|联系|姓名|身份证|证件号|邮编|门牌|小区|单元|街道|先生|女士|微信|快递|物流|运单|订单|交易编号|[省市县路街巷村镇栋楼室]|区.{0,15}[0-9]|[0-9]号|https?|www|[0-9]{7}|[0-9](?:[^一-鿿A-Za-z0-9]*[0-9]){9}|打印状态",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant))return false;
+        if(Regex.IsMatch(Regex.Replace(value,@"[^一-鿿A-Za-z0-9]",""),
+            @"收件|收货|地址|电话|手机|旺旺|备注|留言|联系|姓名|买家|身份证|微信|订单"))return false;
+        return !Regex.IsMatch(value,@"\A[一-鿿]{1,3}\z")||Regex.IsMatch(value,@"[茶盒袋罐装包纸膜色]");
+    }
     static bool PrintChecklist(string[] rows){
         if(rows.Length<4||rows.Length>21||!Regex.IsMatch(rows[0],@"\A【今日待打印快递清单】(?:（试发）)?\z"))return false;
         int end=rows.Length;
@@ -94,20 +102,22 @@ static class PurchaseFormat {
         if(complete&&total!=end-start)return false;
         var seen=new bool[total+1];
         for(int i=start;i<end;i++){
-            if(!Regex.IsMatch(rows[i],@"\AB(?:0[0-9][0-9]|100) (?:坑涧肉桂-SJ00900;100个;55MM×150MM|规格待核) × (?:[1-9][0-9]{0,2}|\?)（(?:快递单未打|部分打印|已取号未打|打印状态不明)）\z"))return false;
+            Match line=Regex.Match(rows[i],@"\AB(?:0[0-9][0-9]|100) (.{1,80}) × ([1-9][0-9]{0,2}|\?)（(快递单未打|部分打印|已取号未打|打印状态不明)）\z");
+            if(!line.Success||!PrintSpec(line.Groups[1].Value))return false;
             int code=int.Parse(rows[i].Substring(1,3));
             if(code<1||code>total||(complete&&seen[code]))return false;
             seen[code]=true;
-            if(complete&&(rows[i].Contains("待核")||rows[i].Contains("?")||!rows[i].EndsWith("（快递单未打）")))return false;
+            if(complete&&(line.Groups[1].Value=="规格待核"||line.Groups[2].Value=="?"||line.Groups[3].Value!="快递单未打"))return false;
         }
         return true;
     }
     internal static bool WorkReminder(string s,int group){
-        if(String.IsNullOrEmpty(s)||s.Length>1200||group<1||group==4||group>204)return false;
+        if(String.IsNullOrEmpty(s)||s.Length>1800||group<1||group==4||group>204)return false;
         if(s.IndexOf('\r')>=0||s.IndexOf('@')>=0||Regex.IsMatch(s,@"[0-9]{7,}|https?|www",RegexOptions.IgnoreCase))return false;
         string[] rows=s.Split('\n');
         int n=rows.Length;
         if(rows[0].StartsWith("【今日待打印快递清单】",StringComparison.Ordinal))return PrintChecklist(rows);
+        if(s.Length>1200)return false;
         bool bag=rows[0].StartsWith("【提袋丝印工单提醒 · ",StringComparison.Ordinal);
         if(n<(bag?3:4)||n>21)return false;
         Match header=Regex.Match(rows[0],@"\A【(?:UV|提袋丝印)工单提醒 · (傍晚|晚间清单|晨间排产)】20[0-9]{2}-[01][0-9]-[0-3][0-9](?:（试发）)?\z");

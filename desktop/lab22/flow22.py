@@ -1651,6 +1651,12 @@ class PurchaseRooms(flow21.KnowledgeRooms):
 
     def reminder_allowed(self,task):
         x=task["work_reminder"]
+        if "qianniu_print" in x:
+            # Recheck the structured product rows and rendered text before routing a cached job.
+            try:
+                validate(task)
+            except (KeyError, TypeError, ValueError):
+                return False
         if not x.get("formal"):
             return task["room"] in (1,2,3) and x["group"]==TARGETS[task["room"]-1]
         f=self.finder

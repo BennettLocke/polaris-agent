@@ -50,7 +50,9 @@ def resolve_destination(db, cfg):
 
 
 def receive(db, s):
+    # Reject invalid wire values even when the browser or bridge was bypassed.
     check_print_snapshot(s)
+    check(all(r["sku"] != "规格待核" for r in s["rows"]), "请使用 unknown 标记缺失规格")
     now = p.clock()
     check(s["state"] != "missing" and 946684800000 <= s["captured_at"] < (now + 1) * 1000)
     old = p.cfg(db, "qianniuSnapshot")

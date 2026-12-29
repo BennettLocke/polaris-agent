@@ -11,22 +11,23 @@ import pytest
 from desktop.qianniu_edge_proto import receiver, uplink
 
 NOW = 1798516800
+SPEC = "坑涧肉桂-SJ00900;100个;55MM×150MM"
 MSG = {
     "filter": "fusion",
     "session": "12345678-1234-4abc-8abc-123456789abc",
     "state": "visible",
     "page": 1,
-    "rows": [{"order": 9987, "sku": uplink.SPEC, "qty": 1, "printing": "unprinted"}],
+    "rows": [{"order": 9987, "sku": SPEC, "qty": 1, "printing": "unprinted"}],
 }
 
 
-def test_only_catalog_and_anonymous_codes():
+def test_safe_product_and_anonymous_codes():
     projected = uplink.project(MSG, NOW * 1000)
     assert projected["state"] == "visible"
-    assert projected["rows"] == [
-        {"code": "B001", "sku": "SJ00900", "qty": 1, "printing": "unprinted"}
-    ]
-    other = uplink.project(dict(MSG, rows=[dict(MSG["rows"][0], sku="自由商品名称")]), NOW * 1000)
+    assert projected["rows"] == [{"code": "B001", "sku": SPEC, "qty": 1, "printing": "unprinted"}]
+    other = uplink.project(
+        dict(MSG, rows=[dict(MSG["rows"][0], sku="自由商品名称13812345678")]), NOW * 1000
+    )
     assert other["rows"][0]["sku"] == "unknown"
     assert not any(
         word in json.dumps(other, ensure_ascii=False) for word in ("自由", "9987", "session")
@@ -153,3 +154,75 @@ def test_loopback_204_while_post_is_blocked():
             release.set()
             http.shutdown()
             serve.join()
+
+
+@pytest.mark.parametrize(
+    "sku",
+    [
+        "喜悦 半斤-卡其色",
+        "纯色泡袋 170mm × 2",
+        "武夷礼盒-XY32109;80个;90mm×180mm",
+        "【春】[A款]（双罐）·茶_50%+1.5/2，金色、红色",
+        "茶" * 80,
+    ],
+)
+def test_safe_specs_roundtrip(sku):
+    from desktop.lab22.contract22 import check_print_snapshot, print_text
+
+    msg = dict(MSG, rows=[dict(MSG["rows"][0], sku=sku)])
+    receiver.validate(msg, NOW)
+    wire = uplink.project(msg, NOW * 1000)
+    uplink.validate_wire(wire)
+    check_print_snapshot(wire)
+    assert wire["rows"][0]["sku"] == sku
+    text = print_text(
+        {"qianniu_print": wire, "updated": "2026-12-29 12:00", "note": "", "is_test": True}
+    )
+    assert f"B001 {sku} × 1（快递单未打）" in text
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "茶叶13812345678",
+        "礼盒1234567890123456789",
+        "茶叶11010519991212345X",
+        "礼盒138-1234-5678",
+        "礼盒收 件 人王某",
+        "泡袋旺旺号abc",
+        "礼盒地-址",
+        "茶叶\nB002",
+        "泡袋\t半斤",
+        "茶叶\u200b包装",
+        "茶" * 81,
+        "礼盒@所有人",
+        "茶叶https://example.com",
+    ],
+)
+def test_privacy_filter_at_each_boundary(bad):
+    from desktop.lab22.contract22 import check_print_snapshot
+
+    msg = dict(MSG, rows=[dict(MSG["rows"][0], sku=bad)])
+    with pytest.raises(ValueError):
+        receiver.validate(msg, NOW)
+    wire = uplink.project(msg, NOW * 1000)
+    assert wire["rows"][0]["sku"] == "unknown"
+    wire["rows"][0]["sku"] = bad
+    for validate in (uplink.validate_wire, check_print_snapshot):
+        with pytest.raises(ValueError):
+            validate(wire)
+
+
+def test_full_chinese_page_fits_existing_request_limit(tmp_path):
+    token = tmp_path / "mock.key"
+    token.write_text("T" * 48)
+    rows = [dict(MSG["rows"][0], order=i, sku="茶" * 80) for i in range(1, 16)]
+    wire = uplink.project(dict(MSG, rows=rows), NOW * 1000)
+    with patch.object(uplink.http.client, "HTTPSConnection") as conn:
+        response = conn.return_value.getresponse.return_value
+        response.status = 200
+        response.read.return_value = b'{"ok":true}'
+        uplink.sender(uplink.URL, token)(wire)
+        raw = conn.return_value.request.call_args.args[2]
+        assert len(raw) <= 8192
+        assert json.loads(raw)["snapshot"] == wire

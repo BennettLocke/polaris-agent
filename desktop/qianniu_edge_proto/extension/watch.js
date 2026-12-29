@@ -58,7 +58,11 @@ function visibleGate(doc) {
     let page;
     try {
       if (live && document.hidden) page = {filter:"fusion", state:"hidden"};
-      else if (live) page = read(document, unstable);
+      else if (live) {
+        page = read(document, unstable);
+        // Apply the same spec-only guard immediately before crossing the extension boundary.
+        for (const row of page.rows || []) row.sku = spec(row.sku);
+      }
       else {
         const tables = document.querySelectorAll("table[data-fake-orders]");
         if (tables.length !== 1) return stop("error");

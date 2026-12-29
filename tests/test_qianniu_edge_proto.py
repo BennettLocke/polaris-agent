@@ -492,7 +492,7 @@ def test_live_product_and_structure():
         "礼盒138-1234-5678",
         "礼盒福建省福州市",
         "泡袋长安路8号",
-        "礼盒" * 21,
+        "礼盒" * 41,
         "泡袋备注王某",
     ):
         with pytest.raises(ValueError):

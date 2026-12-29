@@ -152,23 +152,7 @@ DOM_COUNTS = {"nextRowCount", "roleRowCount", "iframeCount", "cardCount"}
 TABLE_COUNTS = {"thCount", "trCount", "tbodyTrCount", "tdMaxInRow"}
 
 
-def safe_spec(value):
-    if not isinstance(value, str) or not re.fullmatch(
-        r"[一-鿿A-Za-z0-9 +()【】,.:;_/×*%-]{1,40}", value
-    ):
-        return False
-    pack = re.fullmatch(
-        r"[一-鿿]{2,8}-[A-Za-z]{2}\d{5};\d{1,3}个;\d{1,3}[mM]{2}×\d{1,3}[mM]{2}", value
-    )
-    if re.search(
-        r"收件|收货|买家|地址|电话|手机|旺旺|备注|留言|联系|姓名|省|市|区|县|街道|小区|单元|门牌|"
-        r"先生|女士|微信|快递|物流|运单|订单|[路街巷村镇栋楼室]|[0-9]号",
-        value,
-    ) or (not pack and (re.search(r"\d{5}", value) or len(re.findall(r"\d", value)) >= 10)):
-        return False
-    return bool(re.search(r"[一-鿿A-Za-z]", value)) and (
-        not re.fullmatch(r"[一-鿿]{1,3}", value) or bool(re.search("[茶盒袋罐装包纸膜色]", value))
-    )
+safe_spec = uplink.safe_spec
 
 
 def validate_structure(diag):

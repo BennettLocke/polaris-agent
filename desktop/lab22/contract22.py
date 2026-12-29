@@ -144,7 +144,22 @@ def _reminder_field(value, limit, optional=False):
     return value
 
 
-PRINT_SPECS = {"SJ00900": "坑涧肉桂-SJ00900;100个;55MM×150MM", "unknown": "规格待核"}
+# Standalone receiver and bundled contract22 have separate deployment roots.
+def safe_spec(value):
+    if type(value) is not str or not re.fullmatch(
+        r"[一-鿿A-Za-z0-9 +()（）\[\]【】,，、.:：;；_/×*·%\-]{1,80}", value
+    ):
+        return False
+    if value != value.strip() or "  " in value or not re.search("[一-鿿A-Za-z]", value):
+        return False
+    compact = re.sub("[^一-鿿A-Za-z0-9]", "", value)
+    if re.search(
+        r"收件|收货|收信|寄件|买家|客户姓名|地址|住址|电话|手机|旺旺|淘宝号|账号|备注|留言|联系|姓名|身份证|证件号|邮编|门牌|小区|单元|街道|先生|女士|微信|快递|物流|运单|订单|交易编号|[省市县路街巷村镇栋楼室]|区.{0,15}[0-9]|[0-9]号|https?|www|[0-9]{7}|[0-9](?:[^一-鿿A-Za-z0-9]*[0-9]){9}|打印状态", value, re.IGNORECASE
+    ) or re.search(r"收件|收货|地址|电话|手机|旺旺|备注|留言|联系|姓名|买家|身份证|微信|订单", compact):
+        return False
+    return not re.fullmatch("[一-鿿]{1,3}", value) or bool(re.search("[茶盒袋罐装包纸膜色]", value))
+
+
 PRINT_LABELS = {"unprinted": "快递单未打", "partial": "部分打印", "issued": "已取号未打",
                 "unknown": "打印状态不明"}
 PRINT_WARNINGS = {
@@ -178,7 +193,7 @@ def check_print_snapshot(s):
         check(type(r) is dict and set(r) == {"code", "sku", "qty", "printing"})
         check(type(r["code"]) is str and re.fullmatch("B[0-9]{3}", r["code"])
               and 1 <= int(r["code"][1:]) <= s["count"])
-        check(type(r["sku"]) is str and r["sku"] in PRINT_SPECS)
+        check(safe_spec(r["sku"]))
         check(type(r["printing"]) is str and r["printing"] in PRINT_LABELS)
         check(type(r["qty"]) is int and 0 <= r["qty"] <= 999)
     if state == "complete":
@@ -201,7 +216,8 @@ def print_text(x):
     else:
         rows.append(PRINT_WARNINGS[s["state"]])
     for r in s["rows"]:
-        rows.append(f"{r['code']} {PRINT_SPECS[r['sku']]} × {r['qty'] or '?'}（{PRINT_LABELS[r['printing']]}）")
+        sku = "规格待核" if r["sku"] == "unknown" else r["sku"]
+        rows.append(f"{r['code']} {sku} × {r['qty'] or '?'}（{PRINT_LABELS[r['printing']]}）")
     rows.append("上次更新：" + x["updated"])
     if s["state"] != "complete":
         rows.append("请人工核对千牛页面")

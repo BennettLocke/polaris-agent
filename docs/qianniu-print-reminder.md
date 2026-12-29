@@ -32,7 +32,7 @@ type Snapshot = {
   captured_at:number; page:number; count:number;
   state:"visible"|"complete"|"hidden"|"loading"|"empty"|"incomplete"|"login"|
         "qr"|"slider"|"captcha"|"error"|"conflict"|"stale";
-  rows:Array<{code:string;sku:"SJ00900"|"unknown";qty:number;
+  rows:Array<{code:string;sku:string;qty:number;
               printing:"unprinted"|"partial"|"issued"|"unknown"}>;
 }
 ```
@@ -47,13 +47,15 @@ type Snapshot = {
 `POST /api/polaris-agent/purchase` 沿用站点 Bearer（48 位字母数字、下划线或短横线）及 JSON、8 KiB 限制。station 与凭据匹配，设备未撤销、未暂停、桌面在线、90 秒内心跳且规则已应用。示例只展示结构，时间须来自 Edge 本次 DOM 读取。
 
 ```json
-{"op":"qianniuSnapshot","worker":"0.25.1","station":"ec2b1005","snapshot":{"state":"visible","captured_at":1798516802000,"page":1,"count":1,"rows":[{"code":"B001","sku":"SJ00900","qty":1,"printing":"unprinted"}]}}
+{"op":"qianniuSnapshot","worker":"0.25.1","station":"ec2b1005","snapshot":{"state":"visible","captured_at":1798516802000,"page":1,"count":1,"rows":[{"code":"B001","sku":"喜悦 半斤-卡其色","qty":1,"printing":"unprinted"}]}}
 ```
 
 200 返回 `{ok:true,received_at:number}`。认证失败 401，设备条件不符 403，外层结构错误 400，快照校验或倒序冲突 409 `{ok:false}`。上报不修改设备心跳、不入队。B 执行器沿用 poll 协商 `qianniuPrintReminder:true`，只给支持此能力的客户端下发 `work_reminder.qianniu_print`。
 
 - captured_at 是 Unix 毫秒，其余时间戳用 Unix 秒。received_at 记 114 首次接收该采集的时间。相同内容重试不会续期，同一时间仅允许降级为 stale。过期按采集时间判断，到阈值或跨北京时间自然日失效。state 为有效判定，snapshot 为最近上报，展示消息使用 preview_text。缺失时 is_stale 也为 true，除 complete 外 warning 均为 true。页面关闭或冻结可能没有最后一个事件，等待阈值兜底。DOM 采集时间不能证明平台后台已刷新。
-- visible 和 complete 要求 page、count 为 1 至 100 的整数。count 是可见订单去重数，含已打项，不等于包裹或待打数。匿名码 B001 至 B100 仅在当次有效，qty 为 1 至 999，0 表示待核。最多 15 行，已打印跳过。仅完整匹配已验证规格才映射为 SJ00900，其他自由文本一律 unknown。完整单页须页码、总数、行数、包裹归属、待发状态、发货期限、未打未取号和规格数量均可验证。三表模式只发 visible。其余状态 page=count=0、rows=[]，不接收任意备注、页面内容或额外字段。
+- visible 和 complete 要求 page、count 为 1 至 100 的整数。count 是可见订单去重数，含已打项，不等于包裹或待打数。匿名码 B001 至 B100 仅在当次有效，qty 为 1 至 999，0 表示待核。最多 15 行，已打印跳过。安全规格按原文显示，无需逐款登记。完整单页须页码、总数、行数、包裹归属、待发状态、发货期限、未打未取号和规格数量均可验证。三表模式只发 visible。其余状态 page=count=0、rows=[]，不接收任意备注、页面内容或额外字段。
+- sku 仅来自商品或规格列，保留“坑涧肉桂-SJ00900;100个;55MM×150MM”“喜悦 半斤-卡其色”“纯色泡袋 170mm × 2”等原文。扩展将普通、全角及不换行空格合并为一个空格，保留中英文、数字及常用规格标点，最多 80 字。空值、超长、控制字符、链接、疑似姓名、收件和地址特征、连续 7 位数字或标点隔开的 10 位以上数字降级为 unknown，群内显示“规格待核”。不截断后放行。短中文词可能误判，商品列内无标签的个人信息也可能无法由规则完全识别，试发前须核对预览。
+- 上报使用紧凑 UTF-8 JSON，15 行各 80 个汉字仍在原 8 KiB 限制内。伪造不合规规格的请求整份拒收。B 端按结构重渲染并独立校验行号、规格、购买数量和打印后缀，规格中的乘号不会改变购买数量。千牛清单最多 1800 字，UV 和提袋仍限 1200 字。
 - 环回端校验来源、配对码和原快照结构，重建匿名对象，再次校验后发送，服务端独立严格校验。上报线程只保留最新一份，变化或 120 秒心跳触发，失败从 5 秒指数退避至 300 秒，无磁盘积压、无重定向。旧版或演练页无真实时间戳，启用上报后拒收。隐藏页面只发隐藏状态。登录或验证锁定后需人工核实并重新配对。
 
 ## 离线预览实际输出

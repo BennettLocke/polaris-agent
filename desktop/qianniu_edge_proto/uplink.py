@@ -9,7 +9,6 @@ from datetime import datetime, timedelta, timezone
 
 URL = "https://ai.513sjbz.com/api/polaris-agent/purchase"
 ZONE = timezone(timedelta(hours=8))
-SPEC = "坑涧肉桂-SJ00900;100个;55MM×150MM"
 WARNINGS = (
     "hidden",
     "loading",
@@ -23,6 +22,26 @@ WARNINGS = (
     "conflict",
     "stale",
 )
+
+
+# Standalone receiver and bundled contract22 have separate deployment roots.
+def safe_spec(value):
+    if type(value) is not str or not re.fullmatch(
+        r"[一-鿿A-Za-z0-9 +()（）\[\]【】,，、.:：;；_/×*·%\-]{1,80}", value
+    ):
+        return False
+    if value != value.strip() or "  " in value or not re.search("[一-鿿A-Za-z]", value):
+        return False
+    compact = re.sub("[^一-鿿A-Za-z0-9]", "", value)
+    if re.search(
+        r"收件|收货|收信|寄件|买家|客户姓名|地址|住址|电话|手机|旺旺|淘宝号|账号|备注|留言|联系|姓名|身份证|证件号|邮编|门牌|小区|单元|街道|先生|女士|微信|快递|物流|运单|订单|交易编号|[省市县路街巷村镇栋楼室]|区.{0,15}[0-9]|[0-9]号|https?|www|[0-9]{7}|[0-9](?:[^一-鿿A-Za-z0-9]*[0-9]){9}|打印状态",
+        value,
+        re.IGNORECASE,
+    ) or re.search(
+        r"收件|收货|地址|电话|手机|旺旺|备注|留言|联系|姓名|买家|身份证|微信|订单", compact
+    ):
+        return False
+    return not re.fullmatch("[一-鿿]{1,3}", value) or bool(re.search("[茶盒袋罐装包纸膜色]", value))
 
 
 def day(ts):
@@ -50,7 +69,7 @@ def project(msg, captured, conflict=False):
         if printing == "printed" or row.get("status") == "skip":
             complete = False
             continue
-        sku = "SJ00900" if row["sku"] == SPEC else "unknown"
+        sku = row["sku"] if safe_spec(row["sku"]) and row["sku"] != "规格待核" else "unknown"
         if state == "orders":
             if not (
                 row["status"] == "pending"
@@ -103,7 +122,7 @@ def validate_wire(s):
             or set(r) != {"code", "sku", "qty", "printing"}
             or not re.fullmatch("B[0-9]{3}", r["code"])
             or not 1 <= int(r["code"][1:]) <= s["count"]
-            or r["sku"] not in ("SJ00900", "unknown")
+            or not safe_spec(r["sku"])
             or type(r["qty"]) is not int
             or not 0 <= r["qty"] <= 999
             or r["printing"] not in ("unprinted", "unknown", "partial", "issued")
@@ -121,7 +140,9 @@ def sender(url, token_file):
     def post(s):
         validate_wire(s)
         data = json.dumps(
-            {"station": "ec2b1005", "worker": "0.25.1", "op": "qianniuSnapshot", "snapshot": s}
+            {"station": "ec2b1005", "worker": "0.25.1", "op": "qianniuSnapshot", "snapshot": s},
+            ensure_ascii=False,
+            separators=(",", ":"),
         ).encode()
         conn = http.client.HTTPSConnection("ai.513sjbz.com", timeout=4)
         try:

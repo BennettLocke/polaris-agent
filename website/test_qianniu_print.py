@@ -9,7 +9,12 @@ import test_purchase
 from contract22 import ROOMS, validate
 
 qn = p.qianniu_print
-ROW = {"code": "B001", "sku": "SJ00900", "qty": 1, "printing": "unprinted"}
+ROW = {
+    "code": "B001",
+    "sku": "坑涧肉桂-SJ00900;100个;55MM×150MM",
+    "qty": 1,
+    "printing": "unprinted",
+}
 
 
 class PrintTests(unittest.TestCase):
@@ -75,7 +80,13 @@ class PrintTests(unittest.TestCase):
                 for r in (
                     {"phone": "123"},
                     {"sku": "张三"},
-                    {"sku": "SJ00900" * 10},
+                    {"sku": "SJ00900" * 12},
+                    {"sku": "茶叶13812345678"},
+                    {"sku": "茶叶1234567890123456789"},
+                    {"sku": "茶叶11010519991212345X"},
+                    {"sku": "礼盒138-1234-5678"},
+                    {"sku": "茶叶\n备注"},
+                    {"sku": "泡袋收件人姓名"},
                     {"qty": True},
                     {"code": "B000"},
                     {"qty": 9999},
@@ -236,3 +247,21 @@ class PrintTests(unittest.TestCase):
         self.now += 5
         self.assertFalse(self.b("submit", job).json["ok"])
         self.assertEqual(self.get()[qn.KEY]["runs"][0]["status"], "review")
+
+    def test_mixed_products_preview_and_queue(self):
+        names = [
+            "喜悦 半斤-卡其色",
+            "纯色泡袋 170mm × 2",
+            "【茶礼】[半斤]（红色）·50%+1",
+            "unknown",
+        ]
+        rows = [dict(ROW, code=f"B{i:03}", sku=name) for i, name in enumerate(names, 1)]
+        self.assertEqual(self.upload(state="visible", count=4, rows=rows).status_code, 200)
+        self.save(send_warnings=True)
+        self.poll()
+        text = self.post("qianniuPrintPreview", is_test=True).json["preview_text"]
+        for name in names[:-1]:
+            self.assertIn(name, text)
+        self.assertIn("B004 规格待核 × 1", text)
+        self.assertTrue(self.trial().json["ok"])
+        self.assertEqual(validate(self.poll()["job"])["text"], text)
