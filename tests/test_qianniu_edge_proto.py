@@ -246,6 +246,30 @@ def test_probe_one_shot(tmp_path):
         {"rows": [{"classes": [], "data": ["data-secret"]}]},
         {"tables": [{"classes": ["secret"], "data": []}]},
         {"headers": ["secret"]},
+        {"headers": ["王小明"]},
+        {"headers": ["订单号123456"]},
+        {"tables": [{"classes": ["row-13912345678"], "data": []}]},
+        {"rows": [{"classes": ["next-table-abcdef123456"], "data": []}]},
+        {"rowShape": {"count": True, "columns": []}},
+        {
+            "rowShape": {
+                "count": 1,
+                "columns": [{"classes": ["buyerSecret"], "badges": [], "quantity": False}],
+            }
+        },
+        {
+            "rowShape": {
+                "count": 1,
+                "columns": [{"classes": [], "badges": ["王小明"], "quantity": False}],
+            }
+        },
+        {"rowShape": {"count": 1, "columns": [{"classes": [], "badges": [], "quantity": "×3"}]}},
+        {
+            "rowShape": {
+                "count": 1,
+                "columns": [{"classes": [], "badges": [], "quantity": True, "text": "secret"}],
+            }
+        },
         {"totals": ["共123456条"]},
         {"badges": ["secret"]},
         {"pagination": [{"classes": [], "data": [], "title": "secret"}]},
@@ -279,6 +303,10 @@ def test_probe_strict_schema(tmp_path, bad):
         "frames": [],
         "containers": [],
         "rows": [],
+        "rowShape": {
+            "count": 1,
+            "columns": [{"classes": ["orderItem-title"], "badges": ["未打印"], "quantity": True}],
+        },
         "pagination": [],
         "headers": ["商品"],
         "totals": ["共#条"],
