@@ -10,7 +10,10 @@ async function handle(message, sender) {
     return true;
   }
   const base = "http://127.0.0.1:" + port;
-  if (!token || stopped || ![1,2].some(i => sender.url === base + "/fake/page" + i + ".html")) return false;
+  const live = sender.url?.startsWith("https://qn.taobao.com/home.htm/qn-order");
+  const fake = [1,2].some(i => sender.url === base + "/fake/page" + i + ".html");
+  if (!token || stopped || (!live && !fake)) return false;
+  if (message !== "ready" && !message.alert && live !== (message.filter === "fusion")) return false;
   if (message === "ready") return true;
   if (message.alert) await storage.set({stopped: true});
   const response = await fetch(base + "/snapshot", {

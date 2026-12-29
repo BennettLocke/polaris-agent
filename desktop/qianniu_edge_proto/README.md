@@ -1,15 +1,39 @@
-# 千牛待打印 · 离线假页原型
+# 千牛待打印 · 本机只读清单
 
-仅供本机演练。独立接收端用 Python 标准库，无数据库、桌面控制、订单接口或消息推送。扩展仅有 storage 权限和环回地址请求权限。清单里的千牛候选路径尚未核实，脚本在非本机域名立即返回，不会读取真实页面。接入实店还需另行授权、确认入口和表格字段、验证打印工具口径，并单独评审启用逻辑。
+`extension/` 在配对后观察 `https://qn.taobao.com/home.htm/qn-order*` 和本机两张演练页。仅使用 storage 与环回请求权限，顶层隔离脚本不点击、不翻页、不打印、不发群。接收端仅用 Python 标准库，数据保存在进程内。此版本待审，未部署到 B 工位。
+
+## 千牛页的核对口径
+
+0.3 探针确认了路由、Fusion 表格、部分列名和分页组件。采样时只有单格行，尚未验证实单、包裹标识、发货期限和筛选口径。下方样例来自本地合成回放。获准旁路对照时使用独立接收端和新配对码，在同一标签页、店铺和筛选条件下自然浏览。不要混用假页。更换页面、批次、筛选或配对时重启接收端并重新配对。
+
+- 等待 DOM 稳定 500 毫秒，按列名匹配单表或同一 next-table 下的拆表，跳过固定列副本。支持 rowspan 和全宽单格内的同列子表。列位有歧义或分页缺失时不报总数。空态和加载中单独显示，均不推断为 0 单。
+- 收件、买家、地址、电话、手机、旺旺、备注、留言等列不读取正文。订单号和包裹号仅在当前页面内映射为顺序码，运单只用于判断取号，合计只定位列位。两端仅接受受控颜色和尺码组合，含数字、自由文本或不支持的款式显示“规格待核”。
+- 分页按不同订单计数，按每页条数与总条数核算总页数，若有明示总页数则交叉检查。最多 100 页，每页最多 100 条明细。缺页、跨页重复、同页数据变化、混入另一文档或假页，均不报总数。首次有效采集后 300 秒或跨北京时间自然日失效。采集时间无法证明平台源数据新鲜度，页面未提供可验证的筛选版本，不能保证不同页来自同一时刻。
+- 仅纳入明确待发、未打印、未取号、包裹归属清楚且今日应发或逾期的记录。付款日期仅作标记。部分打印、已取号未打、疑似重复子单、合拆单冲突、缺包裹号或发货期限等列入人工核对。分页已核齐仅指当前页面范围。已核实数不含待核对项。
+- 可见登录、扫码、滑块、验证码或明确错误标记触发单次停读。普通提醒和隐藏验证节点不触发。恢复需人工核验后使用新配对码。
+
+`/checklist` 回放样例（请求方式见下文，原 JSON 接口为 `/summary`）：
+
+```text
+今日待打印快递清单
+分页已核齐
+1. B001 红色 M × 2、蓝色 L × 1
+已核实总包裹数 1（不含待核对项）
+需人工核对 2 项
+B003 规格待核 × 2（部分打印、规格或数量不明）
+B004 红色 M × 2（已取号未打）
+```
 
 ## 离线验证
 
-从仓库根目录执行，依赖需提前装好。最后一项可选，使用本机 Playwright、Chromium 和临时配置目录，不连接已有浏览器。
+从仓库根目录执行，依赖需提前装好。最后三项使用本机 Playwright、Chromium 和临时配置目录，不连接已有浏览器。
 
 ```sh
 python -m pytest tests/test_qianniu_edge_proto.py
-node --test desktop/qianniu_edge_proto/reader.test.js
+node --test desktop/qianniu_edge_proto/*.test.js
 python desktop/qianniu_edge_proto/smoke.py
+python desktop/qianniu_edge_proto/probe_smoke.py
+python desktop/qianniu_edge_proto/fusion_smoke.py
 ```
 
 ## 获准后在 Edge 演练假数据
@@ -20,12 +44,12 @@ python desktop/qianniu_edge_proto/smoke.py
 4. 在另一个终端输入以下命令，按提示输入端口和配对码。每次运行只查一次。查询超时或失败请停止使用旧清单。
 
 ```sh
-python -c "import getpass,urllib.request as u; p=int(input('Port ')); req=u.Request(f'http://127.0.0.1:{p}/summary',headers={'Authorization':'Bearer '+getpass.getpass()}); print(u.build_opener(u.ProxyHandler({})).open(req,timeout=3).read().decode())"
+python -c "import getpass,urllib.request as u; p=int(input('Port ')); req=u.Request(f'http://127.0.0.1:{p}/checklist',headers={'Authorization':'Bearer '+getpass.getpass()}); print(u.build_opener(u.ProxyHandler({})).open(req,timeout=3).read().decode())"
 ```
 
 5. Ctrl+C 结束接收端，关闭演练标签页，移除测试扩展以清除本机配对信息。登录、扫码、滑块、验证码或异常标记会断开观察并锁定上报，跨页保持。人工核验后重启接收端，用新码重新配对并手动打开新假页。无自动重试，接收端离线时告警可能无法送达。
 
-## 核对样例与边界
+## 假页核对样例与边界
 
 - 只见第 1 页应显示「清单不全」。两页各 6 行，按原始行数核页，同页完全重复的子单只计一次。预期 2 包裹，红色 M 2 件、蓝色 L 1 件、白色 S 3 件。B001 今日付款，B003 已取号未打，B008 部分打印，B009 合拆单冲突，B010 缺截止时间。后四项只列人工核对。
 - 假页用固定枚举、短编号及北京时间日期。按店铺和包裹分组，再按订单和子单去重。仅统计今日应发及逾期，排除已打印、取消、退款中和自提。匿名代号只在当前汇总内有效。
@@ -35,7 +59,7 @@ python -c "import getpass,urllib.request as u; p=int(input('Port ')); req=u.Requ
 
 ## 独立模式 · 一次性真实路由结构诊断
 
-以上 `extension/` 仍只处理假页。以下步骤会生成独立的 `schema-extension/`，其中没有订单解析器。仅在获准的电脑上使用。
+以下步骤会生成独立的 `schema-extension/`，其中没有订单解析器。仅在获准的电脑上使用。
 
 1. 准备人员从本目录先运行 `start-probe.cmd`（Windows 的 C:\Python314）或 `python -B probe_receiver.py`，保持终端运行。使用 SSH 时执行 `ssh win-build "C:\Python314\python.exe -B C:\Users\chuji\qianniu-edge-ext\probe_receiver.py"`，无需打开桌面窗口。可事先用 `--stage` 只生成目录，正式启动会重新生成本机配对信息。不要复制、输出或提交生成目录里的 config.js。
 2. 老板在 Edge 打开 `edge://extensions`，开启开发人员模式。选择「加载解压缩的扩展」，选中 `C:\Users\chuji\qianniu-edge-ext\schema-extension`。无需重启浏览器。已有标签页不会追溯注入，等正常业务下次自然打开匹配页即可，不要求刷新或翻页。

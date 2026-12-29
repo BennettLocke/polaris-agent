@@ -317,3 +317,108 @@ def test_probe_strict_schema(tmp_path, bad):
     assert not capture.path.exists()
     assert capture.accept(msg, NOW)
     assert json.loads(capture.path.read_text(encoding="utf8")) == msg
+
+
+def live_page(i=1, **changes):
+    item = {
+        "order": i,
+        "parcel": i,
+        "sku": "红色 M",
+        "qty": 2,
+        "printing": "none",
+        "status": "pending",
+        "paid": TODAY,
+        "due": TODAY,
+    }
+    item.update(changes)
+    return {
+        "filter": "fusion",
+        "session": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        "state": "orders",
+        "page": i,
+        "pages": 2,
+        "size": 1,
+        "total": 2,
+        "rows": [item],
+    }
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("sku", "红色 M 13812345678"),
+        ("sku", "张三"),
+        ("order", 13812345678),
+        ("qty", True),
+        ("printing", "未打印"),
+        ("buyer", "隐私"),
+    ],
+)
+def test_live_reject_untrusted_fields(field, value):
+    with pytest.raises(ValueError):
+        r.Batch().accept(live_page(**{field: value}), NOW)
+
+
+def test_live_review_group_and_ttl():
+    b = r.Batch()
+    first = live_page()
+    first["rows"].append(dict(first["rows"][0], sku="蓝色 L", qty=1))
+    assert b.accept(first, NOW)
+    assert "总包裹数" not in r.checklist(b.summary(NOW))
+    assert b.accept(live_page(2, printing="issued"), NOW + 1)
+    text = r.checklist(b.summary(NOW + 1))
+    assert "1. B001 红色 M × 2、蓝色 L × 1" in text
+    assert "总包裹数 1" in text and "已取号未打" in text
+    assert b.summary(NOW + 301)["状态"] == "数据过期"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"printing": "partial"},
+        {"status": "unknown"},
+        {"due": None},
+        {"parcel": None},
+        {"qty": None},
+        {"sku": None},
+        {"printing": "unknown"},
+    ],
+)
+def test_live_manual_review(change):
+    b = r.Batch()
+    b.accept(live_page(**change), NOW)
+    b.accept(live_page(2, printing="printed"), NOW)
+    summary = b.summary(NOW)
+    assert len(summary["需人工核对"]) == 1 and not summary["待打印包裹数"]
+
+
+@pytest.mark.parametrize("case", ["repeat", "changed", "mixed", "missing", "empty", "loading"])
+def test_live_fail_closed(case):
+    b = r.Batch()
+    first = live_page()
+    b.accept(first, NOW)
+    second = live_page(2)
+    if case == "repeat":
+        second["rows"] = first["rows"]
+    elif case == "mixed":
+        second["session"] = second["session"].replace("a", "b")
+    elif case == "missing":
+        second["total"] = 3
+    b.accept(second, NOW)
+    if case == "changed":
+        b.accept(live_page(qty=3), NOW)
+    if case in ("empty", "loading"):
+        b.accept({"filter": "fusion", "session": first["session"], "state": case}, NOW)
+    assert "待打印包裹数" not in b.summary(NOW)
+
+
+def test_live_loading_transition_and_duplicate_lines():
+    b = r.Batch()
+    first = live_page()
+    first["rows"] *= 2
+    b.accept(first, NOW)
+    b.accept({"filter": "fusion", "session": first["session"], "state": "loading"}, NOW)
+    assert b.summary(NOW)["状态"] == "加载中"
+    b.accept(live_page(2), NOW)
+    result = b.summary(NOW)
+    assert result["待打印包裹数"] == 1 and "重复子单" in result["需人工核对"][0]
