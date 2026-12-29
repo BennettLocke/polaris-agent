@@ -144,8 +144,90 @@ def _reminder_field(value, limit, optional=False):
     return value
 
 
+# Standalone receiver and bundled contract22 have separate deployment roots.
+def safe_spec(value):
+    if type(value) is not str or not re.fullmatch(
+        r"[一-鿿A-Za-z0-9 +()（）\[\]【】,，、.:：;；_/×*·%\-]{1,80}", value
+    ):
+        return False
+    if value != value.strip() or "  " in value or not re.search("[一-鿿A-Za-z]", value):
+        return False
+    compact = re.sub("[^一-鿿A-Za-z0-9]", "", value)
+    if re.search(
+        r"收件|收货|收信|寄件|买家|客户姓名|地址|住址|电话|手机|旺旺|淘宝号|账号|备注|留言|联系|姓名|身份证|证件号|邮编|门牌|小区|单元|街道|先生|女士|微信|快递|物流|运单|订单|交易编号|[省市县路街巷村镇栋楼室]|区.{0,15}[0-9]|[0-9]号|https?|www|[0-9]{7}|[0-9](?:[^一-鿿A-Za-z0-9]*[0-9]){9}|打印状态", value, re.IGNORECASE
+    ) or re.search(r"收件|收货|地址|电话|手机|旺旺|备注|留言|联系|姓名|买家|身份证|微信|订单", compact):
+        return False
+    return not re.fullmatch("[一-鿿]{1,3}", value) or bool(re.search("[茶盒袋罐装包纸膜色]", value))
+
+
+PRINT_LABELS = {"unprinted": "快递单未打", "partial": "部分打印", "issued": "已取号未打",
+                "unknown": "打印状态不明"}
+PRINT_WARNINGS = {
+    "missing": "尚无采集数据，请确认千牛页面已打开",
+    "stale": "数据已过期，请检查页面是否休眠或已关闭",
+    "hidden": "千牛页面已隐藏或最小化",
+    "login": "千牛登录拦截，已停读",
+    "qr": "千牛需扫码登录，已停读",
+    "slider": "千牛滑块验证拦截，已停读",
+    "captcha": "千牛验证码拦截，已停读",
+    "error": "千牛页面异常，已停读",
+    "loading": "页面加载中，清单不全",
+    "empty": "页面空表，订单总数未核实",
+    "incomplete": "清单不全，无法核实订单",
+    "conflict": "采集会话冲突，请重新配对",
+}
+
+
+def check_print_snapshot(s):
+    check(type(s) is dict and set(s) == {"state", "captured_at", "page", "count", "rows"})
+    check(type(s["captured_at"]) is int and 0 < s["captured_at"] < 4102444800000)
+    state = s["state"]
+    check(type(state) is str and state in (*PRINT_WARNINGS, "visible", "complete"))
+    check(type(s["rows"]) is list and len(s["rows"]) <= 15)
+    check(all(type(s[k]) is int and 0 <= s[k] <= 100 for k in ("page", "count")))
+    if state in PRINT_WARNINGS:
+        check(not s["page"] and not s["count"] and not s["rows"])
+        return
+    check(s["page"] and s["count"])
+    for r in s["rows"]:
+        check(type(r) is dict and set(r) == {"code", "sku", "qty", "printing"})
+        check(type(r["code"]) is str and re.fullmatch("B[0-9]{3}", r["code"])
+              and 1 <= int(r["code"][1:]) <= s["count"])
+        check(safe_spec(r["sku"]))
+        check(type(r["printing"]) is str and r["printing"] in PRINT_LABELS)
+        check(type(r["qty"]) is int and 0 <= r["qty"] <= 999)
+    if state == "complete":
+        check(s["page"] == 1 and len({r["code"] for r in s["rows"]}) == s["count"] == len(s["rows"]))
+        check(all(r["sku"] != "unknown" and r["qty"] and r["printing"] == "unprinted"
+                  for r in s["rows"]))
+
+
+def print_text(x):
+    s = x["qianniu_print"]
+    check_print_snapshot(s)
+    check(type(x["note"]) is str and re.fullmatch("[一-鿿，。！、]{0,24}", x["note"]))
+    check(type(x["updated"]) is str and re.fullmatch(r"未收到|20[0-9]{2}-[01][0-9]-[0-3][0-9] [0-2][0-9]:[0-5][0-9]", x["updated"]))
+    rows = ["【今日待打印快递清单】" + ("（试发）" if x["is_test"] else "")]
+    if s["state"] == "complete":
+        rows.append(f"已核实待打印 {s['count']} 笔")
+    elif s["state"] == "visible":
+        rows.append(f"清单不全，第 {s['page']} 页可见 {s['count']} 笔，分页总数待核对")
+        rows.append("仅列待打及待核项，最多 15 行")
+    else:
+        rows.append(PRINT_WARNINGS[s["state"]])
+    for r in s["rows"]:
+        sku = "规格待核" if r["sku"] == "unknown" else r["sku"]
+        rows.append(f"{r['code']} {sku} × {r['qty'] or '?'}（{PRINT_LABELS[r['printing']]}）")
+    rows.append("上次更新：" + x["updated"])
+    if s["state"] != "complete":
+        rows.append("请人工核对千牛页面")
+    if x["note"]:
+        rows.append("附言：" + x["note"])
+    return "\n".join(rows)
+
+
 def work_reminder_text(task):
-    """Structured UV or bag silkscreen work reminder. Server and B independently render and verify."""
+    """Structured work reminder. Server and B independently render and verify."""
     x = task["work_reminder"]
     keys = {
         "slot",
@@ -159,7 +241,10 @@ def work_reminder_text(task):
         "items",
     }
     bag = type(x) is dict and x.get("bag_silkscreen") is True
-    if bag:
+    printing = type(x) is dict and "qianniu_print" in x
+    if printing:
+        keys = {"qianniu_print", "group", "formal", "revision", "is_test", "note", "updated"}
+    elif bag:
         keys.add("bag_silkscreen")
     check(type(x) is dict and set(x) == keys, "工作提醒结构不完整")
     check(task.get("kind") == "工作提醒" and task.get("items") == [], "工作提醒任务类型错误")
@@ -184,10 +269,6 @@ def work_reminder_text(task):
         ),
         "工作提醒不可混用其他任务字段",
     )
-    slot = x["slot"]
-    check(slot in REMINDER_SLOTS, "工作提醒时段无效")
-    date = x["date"]
-    check(type(date) is str and bool(re.fullmatch(r"20[0-9]{2}-[01][0-9]-[0-3][0-9]", date)), "工作提醒日期无效")
     formal = x["formal"]
     check(type(formal) is bool and type(x["is_test"]) is bool, "工作提醒标记无效")
     room = task.get("room")
@@ -209,6 +290,12 @@ def work_reminder_text(task):
             and x["revision"] == 0,
             "测试工作群校验失败",
         )
+    if printing:
+        return print_text(x)
+    slot = x["slot"]
+    check(slot in REMINDER_SLOTS, "工作提醒时段无效")
+    date = x["date"]
+    check(type(date) is str and bool(re.fullmatch(r"20[0-9]{2}-[01][0-9]-[0-3][0-9]", date)), "工作提醒日期无效")
     total, made = x["unmade_total"], x["cycle_made"]
     check(all(type(n) is int and 0 <= n <= 99999 for n in (total, made)), "工作提醒计数无效")
     items = x["items"]

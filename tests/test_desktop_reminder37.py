@@ -142,6 +142,28 @@ def test_csharp_purchase_format_work_reminder_whitelist(tmp_path):
         for slot, items, total in (("evening", [], 2), ("night", bag_items, 2),
                                    ("morning", (bag_items * 8)[:15], 18), ("night", [], 0))
     ]
+    from desktop.lab22.contract22 import PRINT_WARNINGS, print_text
+
+    print_texts = []
+    for state in ("complete", "visible", *PRINT_WARNINGS):
+        snapshot = {"state": state, "captured_at": 1798516800000, "page": 0, "count": 0, "rows": []}
+        if state in ("complete", "visible"):
+            snapshot.update(page=1, count=1, rows=[
+                {"code": "B001", "sku": "喜悦 半斤-卡其色", "qty": 1, "printing": "unprinted"}
+            ])
+        print_texts.append(print_text({"qianniu_print": snapshot, "updated": "2026-12-29 12:00",
+                                       "is_test": True, "note": "辛苦啦！"}))
+    long_rows = [
+        {"code": f"B{i:03}", "sku": "茶" * 80, "qty": 999, "printing": "unprinted"}
+        for i in range(1,16)
+    ]
+    for sku in ("纯色泡袋 170mm × 2", "【茶礼】[双罐]（红色）·50%+1", "坑涧肉桂-SJ00900;100个;55MM×150MM"):
+        snapshot = {"state":"visible","captured_at":1798516800000,"page":1,"count":15,
+                    "rows":[dict(long_rows[0],sku=sku),*long_rows[1:]]}
+        text = print_text({"qianniu_print":snapshot,"updated":"2026-12-29 12:00",
+                           "is_test":True,"note":"茶"*24})
+        assert len(text)>1200
+        print_texts.append(text)
     driver = tmp_path / "CheckReminderFormat.cs"
     driver.write_text(
         r'''
@@ -150,6 +172,14 @@ class CheckReminderFormat {
     static void Require(bool ok, string msg){ if(!ok) throw new Exception(msg); }
     public static void Main(string[] args){
         string eve = args[0], night = args[1], morn = args[2], zero = args[3];
+        for(int i=8;i<args.Length;i++) Require(PurchaseFormat.WorkReminder(args[i],1),"print "+i);
+        Require(!PurchaseFormat.WorkReminder(args[8].Replace("1 笔","2 笔"),1),"print count");
+        Require(!PurchaseFormat.WorkReminder(args[9].Replace("B001","B002"),1),"print alias");
+        foreach(string bad in new[]{"礼盒13812345678","泡袋138-1234-5678","礼盒1234567890123456789",
+                                     "茶叶11010519991212345X","买家地址","礼盒\n任意内容","茶叶@所有人",new string('茶',81)})
+            Require(!PurchaseFormat.WorkReminder(args[8].Replace("喜悦 半斤-卡其色",bad),1),"private spec");
+        Require(!PurchaseFormat.WorkReminder(args[9].Replace("× 1","× 0"),1),"zero quantity");
+        Require(!PurchaseFormat.WorkReminder(args[9].Replace("快递单未打","任意后缀"),1),"status");
         for(int i=4;i<8;i++) Require(PurchaseFormat.WorkReminder(args[i],1),"bag "+i);
         Require(!PurchaseFormat.WorkReminder(args[5].Replace("120个","120"),1),"missing unit");
         Require(!PurchaseFormat.WorkReminder(args[5].Replace("墨绿","@所有人"),1),"bag injection");
@@ -197,7 +227,7 @@ class CheckReminderFormat {
         check=True,
     )
     res = subprocess.run(
-        [str(exe), t_eve, t_night, t_morn, t_zero, *bag_texts],
+        [str(exe), t_eve, t_night, t_morn, t_zero, *bag_texts, *print_texts],
         cwd=tmp_path,
         check=True,
         capture_output=True,
@@ -264,10 +294,12 @@ def test_bag_structured_whitelist_and_client_poll(tmp_path):
     outbox.folder, outbox.lock = tmp_path, threading.Lock()
     outbox.watch_enabled = False
     outbox.reminderCycle = True
-    outbox.proc = NS(stdin=BytesIO(), stdout=BytesIO(b'{"bagSilkscreenReminder":true}\n{}\n'))
+    outbox.proc = NS(stdin=BytesIO(), stdout=BytesIO(b'{"bagSilkscreenReminder":true,"qianniuPrintReminder":true}\n{}\n'))
     reply = outbox.call("poll")
     outbox.bagSilkscreenReminder = reply["bagSilkscreenReminder"]
+    outbox.qianniuPrintReminder = reply["qianniuPrintReminder"]
     outbox.call("poll")
     first, second = map(json.loads, outbox.proc.stdin.getvalue().splitlines())
     assert "bagSilkscreenReminder" not in first and first["reminderCycle"]
     assert second["bagSilkscreenReminder"] and second["reminderCycle"]
+    assert "qianniuPrintReminder" not in first and second["qianniuPrintReminder"]

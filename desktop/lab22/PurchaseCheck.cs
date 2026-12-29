@@ -9,6 +9,16 @@ using PD=PurchaseData;
 sealed partial class PurchaseDesk {
     internal static int Check(bool capture) {
         try{
+            string checklist="【今日待打印快递清单】（试发）\n清单不全，第 1 页可见 1 笔，分页总数待核对\n仅列待打及待核项，最多 15 行\nB001 坑涧肉桂-SJ00900;100个;55MM×150MM × 1（快递单未打）\n上次更新：2026-12-29 10:00\n请人工核对千牛页面";
+            if(!PurchaseFormat.WorkReminder(checklist,1)||PurchaseFormat.WorkReminder(checklist,4)||
+               PurchaseFormat.WorkReminder(checklist.Replace("坑涧肉桂","买家姓名"),1)||
+               PurchaseFormat.WorkReminder(checklist+"\n另发",1))return 52;
+            foreach(string spec in new[]{"喜悦 半斤-卡其色","纯色泡袋 170mm × 2","【礼盒】[A款]（茶）·50%+1"}){
+                if(!PurchaseFormat.WorkReminder(checklist.Replace("坑涧肉桂-SJ00900;100个;55MM×150MM",spec),1))return 53;
+            }
+            foreach(string spec in new[]{"泡袋13812345678","茶叶138-1234-5678","礼盒123456789012345678","礼盒\n收件信息","茶叶地址","茶叶微信"}){
+                if(PurchaseFormat.WorkReminder(checklist.Replace("坑涧肉桂-SJ00900;100个;55MM×150MM",spec),1))return 54;
+            }
             using(var desk=new PurchaseDesk()){
                 if(desk.online||desk.save.Enabled||desk.pause.Enabled||desk.replay.Enabled||desk.items.CheckedItems.Count!=2||
                     !desk.preview.Text.Contains("颜色：黄色")||!desk.preview.Text.Contains("颜色：红色"))return 11;

@@ -9,10 +9,12 @@ test("Fusion 12 columns, including combined prices and quantities", () => {
   });
   for (const name of ["收件信息","收货人","买家","地址","电话","手机","旺旺","备注","留言"])
     assert.deepEqual(columns([name + "商品规格/数量/打印状态"]), {});
+  for (const name of ["商品/规格","商品及规格","规格型号","商品SKU"])
+    assert.deepEqual(columns([name]), {sku:0});
   assert.throws(() => columns(["订单号","订单编号"]));
 });
 test("safe specification tokens only", () => {
-  assert.equal(spec("颜色分类:红色;尺码:M"), "红色 M");
+  assert.equal(spec("颜色分类:红色;尺码:M"), "颜色分类:红色;尺码:M");
   for (const secret of ["王小明","13800000000","红色M１２３４５６","红色M地址","红色M123456789"])
     assert.equal(spec(secret), null);
 });
@@ -42,11 +44,12 @@ test("same route policy for content script and worker", () => {
   assert.equal(route("https://example.org/home.htm/qn-order"), false);
 });
 
-test("product titles survive but private values are checked before shortening", () => {
+test("product titles survive without truncating or exposing private values", () => {
   for (const name of ["武夷岩茶礼盒250g×2罐","金色铝箔泡袋100只","牛皮纸自封袋"]) {
     assert.equal(spec(name),name);
   }
-  assert.equal(spec("茶叶礼盒".repeat(12)).length,40);
+  assert.equal(spec("茶叶礼盒".repeat(20)).length,80);
+  assert.equal(spec("茶叶礼盒".repeat(20)+"茶"),null);
   for (const value of ["茶叶礼盒".repeat(11)+"13912345678","泡袋138-1234-5678",
     "礼盒福建省福州市","茶叶幸福路8号","茶叶备注张三","茶叶微信ABC"]) {
     assert.equal(spec(value), null);
@@ -64,4 +67,24 @@ test("separate express and delivery slip state and ignore merchant code", () => 
   assert.equal(printToolItem([...tokens,"x","3"]).qty,null);
   tokens[1] = "泡袋13812345678";
   assert.equal(printToolItem(tokens).sku,null);
+});
+
+test("keep shop specifications and preserve spaces inside packaging dimensions", () => {
+  const {printToolItem} = require("./extension/fusion.js");
+  for (const sku of ["坑涧肉桂-SJ00900;100个;55MM×150MM", "喜悦 半斤-卡其色",
+    "纯色泡袋 170mm × 2", "【春】[A款]（双罐）·茶_50%+1.5/2，金色、红色", "武夷礼盒-XY32109;80个;90mm×180mm"]) {
+    assert.equal(spec(sku), sku);
+    assert.deepEqual(printToolItem(["商品",sku,"商家编码","neverSend","×","3"]), {sku,qty:3});
+  }
+  assert.equal(spec(" 喜悦　 半斤-卡其色 "), "喜悦 半斤-卡其色");
+  assert.deepEqual(printToolItem(["商品","商家编码","neverSend","×","3"]), {sku:null,qty:3});
+});
+
+test("reject contact, order and injection strings even inside a valid product column", () => {
+  for (const bad of ["礼盒138 1234 5678","泡袋138.1234.5678","礼盒12345678901234567X",
+    "茶叶13912345678","礼盒1234567890123456789","礼盒收 件 人张三","礼盒地-址","礼盒旺旺号abc",
+    "泡袋\nB002","茶叶\t礼盒","茶叶\u200b包装","茶叶\u0000","泡袋@全体","茶叶https://example.com"]) {
+    assert.equal(spec(bad),null,bad);
+  }
+  assert.deepEqual(columns(["订单号规格","买家备注商品信息","收件信息SKU","地址规格"]), {});
 });

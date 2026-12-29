@@ -373,6 +373,10 @@ def run_once(path,tr,now):
         last=db.execute("SELECT checked FROM audit33 WHERE day=?",(day,)).fetchone()
         yesterday=db.execute("SELECT checked FROM audit33 WHERE day=?",(day-DAY,)).fetchone()
     try:
+        p.qianniu_print.tick(path, now)
+    except (ValueError, p.sqlite3.Error) as ex:
+        print("qianniu_print", type(ex).__name__, flush=True)
+    try:
         p.reminder.tick(path, now)
     except Exception as ex:
         print("reminder37", type(ex).__name__, flush=True)

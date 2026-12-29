@@ -227,6 +227,20 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
             assert "示例泡袋-AB12345;50个;80mm×120mm × 2（快递单未打）" in visible
             assert "清单不全" in visible and "已核实总包裹数" not in visible
             assert "internalSKU" not in payloads[-1]
+            for sku, expected in (
+                ("喜悦 半斤-卡其色", "喜悦 半斤-卡其色"),
+                ("纯色泡袋 170mm × 2", "纯色泡袋 170mm × 2"),
+                ("礼盒138-1234-5678", None),
+                ("坑涧肉桂-SJ00900;100个;55MM×150MM", "坑涧肉桂-SJ00900;100个;55MM×150MM"),
+                ("泡袋1234567890123456789", None),
+            ):
+                page.evaluate(
+                    "sku => document.querySelector('tbody tr td:nth-child(7) span:nth-child(2)').firstChild.nodeValue = sku",
+                    sku,
+                )
+                assert f"{expected or '规格待核'} × 2（快递单未打）" in read()
+                assert json.loads(payloads[-1])["rows"][0]["sku"] == expected
+                assert "internalSKU" not in payloads[-1] and "138-1234-5678" not in payloads[-1]
             page.evaluate(
                 "document.body.insertAdjacentHTML('beforeend','<div id=nocaptcha>滑块</div>')"
             )
@@ -234,7 +248,9 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
             page.evaluate("document.body.dataset.block = 'login'")
             page.wait_for_timeout(750)
             assert [json.loads(p).get("alert") for p in payloads].count("slider") == 1
-            assert len(payloads) == 7
+            assert len(payloads) == 12
+            stamps = [json.loads(raw)["captured_at"] for raw in payloads]
+            assert stamps == sorted(stamps) and min(stamps) >= http.started * 1000
             for secret in ("虚构", "13812345678", "12345678901234", "987654321", "neverSend"):
                 assert secret not in "".join(payloads) + text
         finally:

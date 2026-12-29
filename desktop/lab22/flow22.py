@@ -166,6 +166,8 @@ class Outbox:
                     data["editor36"]=True
                 if getattr(self,"reminderCycle",False):
                     data["reminderCycle"]=True
+                if getattr(self,"qianniuPrintReminder",False):
+                    data["qianniuPrintReminder"]=True
                 if getattr(self,"bagSilkscreenReminder",False):
                     data["bagSilkscreenReminder"]=True
                 if getattr(self,"qianniu",False):
@@ -283,6 +285,7 @@ class Outbox:
                 reply = self.call("poll")
                 enabled=getattr(self,"editor36",False)
                 self.editor36=reply.get("editor36") is True
+                self.qianniuPrintReminder=reply.get("qianniuPrintReminder") is True
                 self.bagSilkscreenReminder=reply.get("bagSilkscreenReminder") is True
                 self.reminderCycle=reply.get("reminderCycle") is True
                 negotiated = getattr(self, "qianniu", False)
@@ -1648,6 +1651,12 @@ class PurchaseRooms(flow21.KnowledgeRooms):
 
     def reminder_allowed(self,task):
         x=task["work_reminder"]
+        if "qianniu_print" in x:
+            # Recheck the structured product rows and rendered text before routing a cached job.
+            try:
+                validate(task)
+            except (KeyError, TypeError, ValueError):
+                return False
         if not x.get("formal"):
             return task["room"] in (1,2,3) and x["group"]==TARGETS[task["room"]-1]
         f=self.finder

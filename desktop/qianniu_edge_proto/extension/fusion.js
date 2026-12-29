@@ -17,7 +17,8 @@ function columns(headers) {
   const fields = {
     order:/^(订单号|订单编号|交易编号)$/, print:/打印状态|是否打印|面单状态/,
     paid:/付款时间|支付时间/, total:/^合计/, due:/最晚发货|发货期限|承诺发货/,
-    product:/^(商品|宝贝)(信息|名称|详情|明细)?$/, sku:/规格|SKU|商品属性/i,
+    product:/^(商品|宝贝)(信息|名称|详情|明细)?$/,
+    sku:/^(?:(?:商品|宝贝)?(?:规格|SKU)(?:信息|名称|详情|属性|型号)?|商品属性|商品[及\/]规格)$/i,
     qty:/数量|件数/, waybill:/运单|物流单号|快递单号|取号/, logistics:/^物流(信息|状态)?$/,
     status:/交易状态|订单状态|发货状态|^状态$/, parcel:/^包裹(号|编号)$/,
     after:/售后|退款状态/
@@ -33,15 +34,27 @@ function columns(headers) {
   return result;
 }
 
-// Check the entire normalized product value before shortening it for display.
+// Keep product spacing and punctuation. Never truncate a value before privacy checks.
 function spec(value) {
-  value = value.normalize("NFKC").trim();
-  if (privateHeader.test(value) || /省|市|区|县|街道|小区|单元|门牌|先生|女士|微信|收货|收件|快递|物流|运单|订单|[路街巷村镇栋楼室]|[0-9]号/.test(value) ||
-      !/^[一-鿿A-Za-z0-9 +()【】,.:;_/×*%-]+$/.test(value) ||
-      !/[一-鿿A-Za-z]/.test(value.slice(0,40)) || /\d{5}/.test(value) || value.replace(/[^\d]/g,"").length >= 10) return null;
-  const match = value.match(/^(?:颜色(?:分类)?:?)?(黑|白|红|蓝|绿|黄|粉|灰|紫|橙|棕|米白|藏青)色?[,;/]?(?:尺码:?)?(XXS|XS|S|M|L|XL|XXL|XXXL|均码)?$/i);
-  return match ? (match[1] + "色" + (match[2] ? " " + match[2].toUpperCase() : "")) :
-    (/^[一-鿿]{1,3}$/.test(value) && !/[茶盒袋罐装包纸膜色]/.test(value) ? null : value.slice(0,40));
+  if (typeof value !== "string" || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value)) return null;
+  value = value.normalize("NFC").replace(/[ \u00a0\u3000]+/g, " ").trim();
+  if (!/^[一-鿿A-Za-z0-9 +()（）\[\]【】,，、.:：;；_\/×*·%\-]{1,80}$/.test(value) || !/[一-鿿A-Za-z]/.test(value)) return null;
+  if (/收件|收货|收信|寄件|买家|客户姓名|地址|住址|电话|手机|旺旺|淘宝号|账号|备注|留言|联系|姓名|身份证|证件号|邮编|门牌|小区|单元|街道|先生|女士|微信|快递|物流|运单|订单|交易编号|[省市县路街巷村镇栋楼室]|区.{0,15}[0-9]|[0-9]号|https?|www|[0-9]{7}|[0-9](?:[^一-鿿A-Za-z0-9]*[0-9]){9}|打印状态/i.test(value) ||
+      /收件|收货|地址|电话|手机|旺旺|备注|留言|联系|姓名|买家|身份证|微信|订单/.test(value.replace(/[^一-鿿A-Za-z0-9]/g,""))) return null;
+  if (/^[一-鿿]{1,3}$/.test(value) && !/[茶盒袋罐装包纸膜色]/.test(value)) return null;
+  return value;
+}
+
+function productText(cell) {
+  if (!cell || cell.querySelector("table")) return "";
+  const walker = cell.ownerDocument.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+  let text = "", node;
+  while ((node = walker.nextNode())) {
+    if (!node.nodeValue.trim()) continue;
+    text += node.nodeValue;
+    if (text.length > 256) return "\n";
+  }
+  return text;
 }
 
 function printing(value, waybill) {
@@ -154,7 +167,7 @@ function bodyRows(root, table, names, diag) {
 // Bind only its distinctive layout. Never search arbitrary cells for an order number.
 function printToolBody(table, names) {
   if (names.length !== 12 || names[2] !== "收件信息" || names[5] !== "合计" ||
-      !names[6].includes("商品") || privateHeader.test(names[6]) ||
+      !/^(?:商品|宝贝)(?:信息|名称|详情|明细|规格|及规格|\/规格)?(?:\/(?:单价\/)?数量)?$/.test(names[6]) || privateHeader.test(names[6]) ||
       names[7] !== "付款时间" || names[8] !== "打印状态" || names[10] !== "订单号") return null;
   const tables = [...table.ownerDocument.querySelectorAll("table")];
   if (tables.length !== 3 || tables[0] !== table || tables[2].rows.length ||
@@ -172,29 +185,26 @@ function printToolBody(table, names) {
   return null;
 }
 
-function tokens(cell) {
+function tokens(cell, product = false) {
   if (cell.querySelector("table")) throw Error();
   const walker = cell.ownerDocument.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
   const values = [];
   let node;
   while ((node = walker.nextNode())) {
-    const text = node.nodeValue.normalize("NFKC").trim();
-    if (text) values.push(text);
-    if (values.length > 48 || text.length > 256) throw Error();
+    const text = product ? node.nodeValue : node.nodeValue.normalize("NFKC").trim();
+    if (text.trim()) values.push(product && values.length === 1 ? text : text.trim());
+    if (values.length > 48 || (text.length > 256 && !(product && values.length === 2))) throw Error();
   }
   return values;
 }
 
 function printToolItem(values) {
   const marker = values.indexOf("商家编码");
-  const variant = values[1];
+  const variant = marker === 2 ? values[1] : null;
   const quantity = values.at(-1);
-  if (marker !== 2 || !/^[x×*]$/i.test(values.at(-2)) || !/^[1-9]\d{0,2}$/.test(quantity) ||
+  if (![1,2].includes(marker) || !/^[x×*]$/i.test(values.at(-2)) || !/^[1-9]\d{0,2}$/.test(quantity) ||
       values.filter(v => /^[x×*]$/i.test(v)).length !== 1) return {sku:null,qty:null};
-  // Model, pack size and dimensions are separate short numeric fields.
-  const pack = /^[一-鿿]{2,8}-[A-Za-z]{2}\d{5};\d{1,3}个;\d{1,3}mm×\d{1,3}mm$/i;
-  const sku = pack.test(variant) && !privateHeader.test(variant) &&
-    !/[省市区县路街巷村镇栋楼室]|先生|女士|微信/.test(variant) ? variant : spec(variant);
+  const sku = spec(variant);
   return {sku, qty:Number(quantity)};
 }
 
@@ -324,7 +334,7 @@ function fusionReader() {
           const cells = row.cells;
           const ids = tokens(cells[10]).filter(t => /^\d{5,30}$/.test(t));
           if (ids.length !== 1) throw Error();
-          return {order:alias(ids[0]), ...printToolItem(tokens(cells[6])),
+          return {order:alias(ids[0]), ...printToolItem(tokens(cells[6], true)),
             printing:expressState(tokens(cells[8]))};
         });
         return {...snapshot("visible"), page, rows:items};
@@ -354,9 +364,9 @@ function fusionReader() {
         const date = key => get(key).match(/^(20\d\d-\d\d-\d\d)(?:\d\d:\d\d(?::\d\d)?)?$/)?.[1] || null;
         const product = cells[map.sku ?? map.product];
         const detail = product?.querySelector(".sku,.product-sku,.goods-sku,.specification");
-        const variant = label(detail || product);
+        const variant = productText(detail || product);
         const title = map.product != null && map.sku != null && map.product !== map.sku ?
-          get("product") : "";
+          productText(cells[map.product]) : "";
         items.push({
           order, parcel:/^\d{5,30}$/.test(parcel) ? alias(parcel) : null,
           sku:spec(title && variant ? title + " " + variant : title || variant), qty:Number(qty?.[1]) || null,

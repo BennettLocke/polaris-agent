@@ -29,7 +29,7 @@ function visibleGate(doc) {
     observer.disconnect();
     clearTimeout(timer);
     clearTimeout(deadline);
-    if (alert) chrome.runtime.sendMessage({alert}).catch(() => {});
+    if (alert) chrome.runtime.sendMessage(live ? {alert, captured_at:Date.now()} : {alert}).catch(() => {});
   }
   function blocked() {
     if (stopped) return true;
@@ -57,7 +57,12 @@ function visibleGate(doc) {
     if (blocked()) return;
     let page;
     try {
-      if (live) page = read(document, unstable);
+      if (live && document.hidden) page = {filter:"fusion", state:"hidden"};
+      else if (live) {
+        page = read(document, unstable);
+        // Apply the same spec-only guard immediately before crossing the extension boundary.
+        for (const row of page.rows || []) row.sku = spec(row.sku);
+      }
       else {
         const tables = document.querySelectorAll("table[data-fake-orders]");
         if (tables.length !== 1) return stop("error");
@@ -68,8 +73,13 @@ function visibleGate(doc) {
     const signature = JSON.stringify(page);
     if (signature === last) return;
     last = signature;
+    if (live) page.captured_at = Date.now();
     if (!await chrome.runtime.sendMessage(page).catch(() => false)) stop();
   }
+  if (live) document.addEventListener("visibilitychange", () => {
+    if (document.hidden) collect(false);
+    else changed();
+  });
   observer.observe(document.documentElement, {subtree:true, childList:true, attributes:true, characterData:true});
   changed();
 })();

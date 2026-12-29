@@ -552,7 +552,8 @@ def handle(path,tr,b,actor):
                           VALUES(?,?,?,1,'queued',?,?,?,?,?)""",
                        (key, p.secrets.token_hex(8), old["ord"], now, old["until"], now,
                         p.enc(dict(task, id=key)), actor))
-            table = "bag_reminder_runs" if p.reminder_module(task) is p.bag_reminder else "work_reminder_runs"
+            table = {p.bag_reminder: "bag_reminder_runs", p.reminder: "work_reminder_runs",
+                     p.qianniu_print: "qianniu_print_runs"}[p.reminder_module(task)]
             db.execute(f"""UPDATE {table} SET job_id=?,status='queued',error='',updated_at=?
                           WHERE job_id=?""", (key, now, old["id"]))
             db.execute("INSERT INTO resend VALUES(?,?,?,?,?,?,?,?)",

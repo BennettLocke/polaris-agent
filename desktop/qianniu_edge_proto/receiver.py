@@ -12,6 +12,11 @@ from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+if __package__:
+    from . import uplink
+else:
+    import uplink
+
 LIMIT = 65536
 TTL = 300
 ZONE = timezone(timedelta(hours=8))
@@ -147,23 +152,7 @@ DOM_COUNTS = {"nextRowCount", "roleRowCount", "iframeCount", "cardCount"}
 TABLE_COUNTS = {"thCount", "trCount", "tbodyTrCount", "tdMaxInRow"}
 
 
-def safe_spec(value):
-    if not isinstance(value, str) or not re.fullmatch(
-        r"[一-鿿A-Za-z0-9 +()【】,.:;_/×*%-]{1,40}", value
-    ):
-        return False
-    pack = re.fullmatch(
-        r"[一-鿿]{2,8}-[A-Za-z]{2}\d{5};\d{1,3}个;\d{1,3}[mM]{2}×\d{1,3}[mM]{2}", value
-    )
-    if re.search(
-        r"收件|收货|买家|地址|电话|手机|旺旺|备注|留言|联系|姓名|省|市|区|县|街道|小区|单元|门牌|"
-        r"先生|女士|微信|快递|物流|运单|订单|[路街巷村镇栋楼室]|[0-9]号",
-        value,
-    ) or (not pack and (re.search(r"\d{5}", value) or len(re.findall(r"\d", value)) >= 10)):
-        return False
-    return bool(re.search(r"[一-鿿A-Za-z]", value)) and (
-        not re.fullmatch(r"[一-鿿]{1,3}", value) or bool(re.search("[茶盒袋罐装包纸膜色]", value))
-    )
+safe_spec = uplink.safe_spec
 
 
 def validate_structure(diag):
@@ -335,6 +324,7 @@ def checklist(summary):
 
 class Batch:
     def __init__(self):
+        self.hidden = False
         self.diagnostic = None
         self.session = None
         self.started = None
@@ -346,7 +336,11 @@ class Batch:
         self.changed = False
 
     def accept(self, msg, now):
+        if msg == {"filter": "fusion", "state": "hidden"} and not self.alert:
+            self.hidden = True
+            return True
         validate(msg, now)
+        self.hidden = False
         if self.alert:
             return False
         if "alert" in msg:
@@ -400,6 +394,8 @@ class Batch:
         result = {"标题": "今日待打印汇总清单", "状态": "清单不全"}
         if self.alert:
             return dict(result, 状态="异常停读 " + self.alert)
+        if self.hidden:
+            return dict(result, 状态="页面已隐藏，请人工核对千牛页面")
         if self.mixed:
             return result
         if self.state == "visible":
@@ -554,7 +550,20 @@ class Handler(BaseHTTPRequestHandler):
         try:
             msg = json.loads(self.rfile.read(size).decode())
             with self.server.lock:
-                accepted = self.server.batch.accept(msg, int(time.time()))
+                now = int(time.time())
+                check(type(msg) is dict)
+                stamp = (
+                    msg.pop("captured_at", None) if isinstance(self.server.batch, Batch) else None
+                )
+                if stamp is not None:
+                    integer(stamp, 1, int(time.time() * 1000))
+                    check(msg.get("filter") == "fusion" or "alert" in msg)
+                if self.server.relay:
+                    check(stamp is not None)
+                accepted = self.server.batch.accept(msg, now)
+                if self.server.relay and (accepted or self.server.batch.mixed):
+                    self.server.relay.offer(uplink.project(msg, stamp, self.server.batch.mixed))
+
         except (ValueError, RecursionError):
             return self.respond(400, reason="schema")
         reason = diagnostic_text(msg["diagnostic"]) if "diagnostic" in msg else "snapshot"
@@ -567,6 +576,7 @@ def server(extension_id, port=0):
     http.origin = "chrome-extension://" + extension_id
     http.token = secrets.token_hex(32)
     http.batch = Batch()
+    http.relay = None
     http.lock = threading.Lock()
     http.started = int(time.time())
     return http
@@ -576,8 +586,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("extension_id")
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--uplink-url")
+    parser.add_argument("--token-file", type=Path)
+    parser.add_argument("--stale-minutes", type=int, choices=range(5, 31), default=20)
     args = parser.parse_args()
+    if bool(args.uplink_url) != bool(args.token_file):
+        parser.error("uplink URL and token file must be supplied together")
     with server(args.extension_id, args.port) as http:
+        if args.uplink_url:
+            http.relay = uplink.Relay(
+                uplink.sender(args.uplink_url, args.token_file), args.stale_minutes
+            )
+            threading.Thread(target=http.relay.run, daemon=True).start()
         base = f"http://127.0.0.1:{http.server_port}"
         print(
             base + "/fake/page1.html",

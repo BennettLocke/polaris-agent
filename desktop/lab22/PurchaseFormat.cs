@@ -70,11 +70,54 @@ static class PurchaseFormat {
         }
         return true;
     }
+    static bool PrintSpec(string value){
+        if(!Regex.IsMatch(value,@"\A[一-鿿A-Za-z0-9 +()（）\[\]【】,，、.:：;；_/×*·%\-]{1,80}\z")||
+           !Regex.IsMatch(value,@"[一-鿿A-Za-z]")||value!=value.Trim()||value.Contains("  "))return false;
+        if(Regex.IsMatch(value,@"收件|收货|收信|寄件|买家|客户姓名|地址|住址|电话|手机|旺旺|淘宝号|账号|备注|留言|联系|姓名|身份证|证件号|邮编|门牌|小区|单元|街道|先生|女士|微信|快递|物流|运单|订单|交易编号|[省市县路街巷村镇栋楼室]|区.{0,15}[0-9]|[0-9]号|https?|www|[0-9]{7}|[0-9](?:[^一-鿿A-Za-z0-9]*[0-9]){9}|打印状态",RegexOptions.IgnoreCase|RegexOptions.CultureInvariant))return false;
+        if(Regex.IsMatch(Regex.Replace(value,@"[^一-鿿A-Za-z0-9]",""),
+            @"收件|收货|地址|电话|手机|旺旺|备注|留言|联系|姓名|买家|身份证|微信|订单"))return false;
+        return !Regex.IsMatch(value,@"\A[一-鿿]{1,3}\z")||Regex.IsMatch(value,@"[茶盒袋罐装包纸膜色]");
+    }
+    static bool PrintChecklist(string[] rows){
+        if(rows.Length<4||rows.Length>21||!Regex.IsMatch(rows[0],@"\A【今日待打印快递清单】(?:（试发）)?\z"))return false;
+        int end=rows.Length;
+        if(Regex.IsMatch(rows[end-1],@"\A附言：[一-鿿，。！、]{1,24}\z"))end--;
+        bool complete=Regex.IsMatch(rows[1],@"\A已核实待打印 [1-9][0-9]? 笔\z");
+        if(!complete&&rows[--end]!="请人工核对千牛页面")return false;
+        if(!Regex.IsMatch(rows[--end],@"\A上次更新：(?:未收到|20[0-9]{2}-[01][0-9]-[0-3][0-9] [0-2][0-9]:[0-5][0-9])\z"))return false;
+        int start=2;
+        if(!complete){
+            if(Regex.IsMatch(rows[1],@"\A清单不全，第 (?:[1-9][0-9]?|100) 页可见 (?:[1-9][0-9]?|100) 笔，分页总数待核对\z")){
+                if(rows[2]!="仅列待打及待核项，最多 15 行")return false;
+                start++;
+            }else return end==2&&Array.IndexOf(new[]{
+                "尚无采集数据，请确认千牛页面已打开","数据已过期，请检查页面是否休眠或已关闭",
+                "千牛页面已隐藏或最小化","千牛登录拦截，已停读","千牛需扫码登录，已停读",
+                "千牛滑块验证拦截，已停读","千牛验证码拦截，已停读","千牛页面异常，已停读",
+                "页面加载中，清单不全","页面空表，订单总数未核实","清单不全，无法核实订单","采集会话冲突，请重新配对"
+            },rows[1])>=0;
+        }
+        if(end-start>15||end-start<(complete?1:0))return false;
+        int total=int.Parse(rows[1].Split(' ')[complete?1:3]);
+        if(complete&&total!=end-start)return false;
+        var seen=new bool[total+1];
+        for(int i=start;i<end;i++){
+            Match line=Regex.Match(rows[i],@"\AB(?:0[0-9][0-9]|100) (.{1,80}) × ([1-9][0-9]{0,2}|\?)（(快递单未打|部分打印|已取号未打|打印状态不明)）\z");
+            if(!line.Success||!PrintSpec(line.Groups[1].Value))return false;
+            int code=int.Parse(rows[i].Substring(1,3));
+            if(code<1||code>total||(complete&&seen[code]))return false;
+            seen[code]=true;
+            if(complete&&(line.Groups[1].Value=="规格待核"||line.Groups[2].Value=="?"||line.Groups[3].Value!="快递单未打"))return false;
+        }
+        return true;
+    }
     internal static bool WorkReminder(string s,int group){
-        if(String.IsNullOrEmpty(s)||s.Length>1200||group<1||group==4||group>204)return false;
+        if(String.IsNullOrEmpty(s)||s.Length>1800||group<1||group==4||group>204)return false;
         if(s.IndexOf('\r')>=0||s.IndexOf('@')>=0||Regex.IsMatch(s,@"[0-9]{7,}|https?|www",RegexOptions.IgnoreCase))return false;
         string[] rows=s.Split('\n');
         int n=rows.Length;
+        if(rows[0].StartsWith("【今日待打印快递清单】",StringComparison.Ordinal))return PrintChecklist(rows);
+        if(s.Length>1200)return false;
         bool bag=rows[0].StartsWith("【提袋丝印工单提醒 · ",StringComparison.Ordinal);
         if(n<(bag?3:4)||n>21)return false;
         Match header=Regex.Match(rows[0],@"\A【(?:UV|提袋丝印)工单提醒 · (傍晚|晚间清单|晨间排产)】20[0-9]{2}-[01][0-9]-[0-3][0-9](?:（试发）)?\z");
