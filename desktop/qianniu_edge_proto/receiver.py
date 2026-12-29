@@ -135,6 +135,20 @@ LIVE_FIELDS = {"order", "parcel", "sku", "qty", "printing", "status", "paid", "d
 SPEC = r"(?:[黑白红蓝绿黄粉灰紫橙棕]|米白|藏青)色(?: (?:XXS|XS|S|M|L|XL|XXL|XXXL|均码))?"
 
 
+REASONS = {
+    "table": "dom_busy no_table no_header columns multiple_bodies multiple_tables table_busy no_rows",
+    "pagination": "invalid_pager multiple_pagers empty_row single_cell no_pager row_limit",
+    "rows": "row_shape order_id cell",
+}
+
+
+def diagnostic_text(diag):
+    return (
+        f"{diag['stage']}/{diag['reason']} "
+        f"tablesCount={diag['tablesCount']} rowsCount={diag['rowsCount']}"
+    )
+
+
 def validate_live(msg):
     base = {"filter", "session", "state"}
     check(
@@ -144,6 +158,16 @@ def validate_live(msg):
         )
     )
     if msg.get("state") in ("loading", "empty", "incomplete"):
+        if "diagnostic" in msg:
+            base.add("diagnostic")
+            diag = msg["diagnostic"]
+            check(
+                type(diag) is dict and set(diag) == {"stage", "reason", "tablesCount", "rowsCount"}
+            )
+            check(isinstance(diag["stage"], str) and diag["stage"] in REASONS)
+            check(diag["reason"] in REASONS[diag["stage"]].split())
+            integer(diag["tablesCount"], 0, 999)
+            integer(diag["rowsCount"], 0, 9999)
         check(set(msg) == base)
         return
     check(
@@ -224,6 +248,10 @@ def live_summary(rows, today):
 
 def checklist(summary):
     lines = ["今日待打印快递清单", summary["状态"]]
+    if "提示" in summary:
+        lines.append(summary["提示"])
+    if "诊断" in summary:
+        lines.append(diagnostic_text(summary["诊断"]))
     if "待打印包裹数" not in summary:
         return "\n".join(lines + ["需人工核对，暂不报总数。"])
     items = summary.get("包裹明细")
@@ -238,6 +266,7 @@ def checklist(summary):
 
 class Batch:
     def __init__(self):
+        self.diagnostic = None
         self.session = None
         self.started = None
         self.state = None
@@ -261,6 +290,7 @@ class Batch:
                 return False
             self.session = msg["session"]
             self.state = msg["state"]
+            self.diagnostic = msg.get("diagnostic")
             if self.state != "orders":
                 # A slow page transition must hide totals while preserving earlier pages.
                 if self.state != "loading":
@@ -297,6 +327,10 @@ class Batch:
             return dict(result, 状态="异常停读 " + self.alert)
         if self.mixed:
             return result
+        if self.diagnostic:
+            result["诊断"] = self.diagnostic
+        elif self.session and self.state != "orders":
+            result["提示"] = "旧版快照无诊断，请重新加载扩展后打开订单页"
         if self.session and self.state != "orders":
             return dict(
                 result,
@@ -356,7 +390,10 @@ class Handler(BaseHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(3)
 
-    def respond(self, status, body=b"", mime="application/json"):
+    def respond(self, status, body=b"", mime="application/json", *, reason="ok"):
+        # Never log raw URLs, headers, bodies, identifiers or exception messages.
+        stamp = datetime.now(ZONE).isoformat(timespec="seconds")
+        print(f"{stamp} {self.command} {status} {reason}", flush=True)
         self.send_response(status)
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -379,17 +416,17 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if not self.local():
-            return self.respond(403)
+            return self.respond(403, reason="host")
         if self.path in ("/summary", "/checklist"):
             if not self.paired():
-                return self.respond(403)
+                return self.respond(403, reason="auth")
             with self.server.lock:
                 summary = self.server.batch.summary(int(time.time()))
             if self.path == "/checklist":
                 return self.respond(200, checklist(summary).encode(), "text/plain")
             return self.respond(200, json.dumps(summary, ensure_ascii=False, indent=2).encode())
         if self.path not in ("/fake/page1.html", "/fake/page2.html"):
-            return self.respond(404)
+            return self.respond(404, reason="path")
         html = (Path(__file__).parent / "fixtures" / self.path.split("/")[-1]).read_text(
             encoding="utf8"
         )
@@ -399,13 +436,12 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(200, html.encode(), "text/html")
 
     def do_POST(self):
-        if not (
-            self.local()
-            and self.path == "/snapshot"
-            and self.headers.get_all("Origin") == [self.server.origin]
-            and self.paired()
-        ):
-            return self.respond(403)
+        if not self.local() or self.path != "/snapshot":
+            return self.respond(403, reason="endpoint")
+        if self.headers.get_all("Origin") != [self.server.origin]:
+            return self.respond(403, reason="origin")
+        if not self.paired():
+            return self.respond(403, reason="auth")
         lengths = self.headers.get_all("Content-Length", [])
         if (
             self.headers.get_all("Content-Type") != ["application/json"]
@@ -413,17 +449,18 @@ class Handler(BaseHTTPRequestHandler):
             or len(lengths) != 1
             or not re.fullmatch("[0-9]{1,8}", lengths[0])
         ):
-            return self.respond(400)
+            return self.respond(400, reason="headers")
         size = int(lengths[0])
         if size > LIMIT:
-            return self.respond(413)
+            return self.respond(413, reason="size")
         try:
             msg = json.loads(self.rfile.read(size).decode())
             with self.server.lock:
                 accepted = self.server.batch.accept(msg, int(time.time()))
         except (ValueError, RecursionError):
-            return self.respond(400)
-        self.respond(204 if accepted else 409)
+            return self.respond(400, reason="schema")
+        reason = diagnostic_text(msg["diagnostic"]) if "diagnostic" in msg else "snapshot"
+        self.respond(204 if accepted else 409, reason=reason if accepted else "batch_conflict")
 
 
 def server(extension_id, port=0):

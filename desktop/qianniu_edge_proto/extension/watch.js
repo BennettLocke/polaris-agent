@@ -18,16 +18,17 @@ function visibleGate(doc) {
 
 (async () => {
   const live = location.origin === "https://qn.taobao.com";
-  const route = () => !live || location.pathname.startsWith("/home.htm/qn-order");
+  const route = () => !live || orderRoute(location.href);
   if (!route() || !await chrome.runtime.sendMessage("ready").catch(() => false)) return;
   const read = live && fusionReader();
-  let timer, last, stopped = false;
+  let timer, deadline, last, stopped = false;
   const observer = new MutationObserver(changed);
   function stop(alert) {
     if (stopped) return;
     stopped = true;
     observer.disconnect();
     clearTimeout(timer);
+    clearTimeout(deadline);
     if (alert) chrome.runtime.sendMessage({alert}).catch(() => {});
   }
   function blocked() {
@@ -40,22 +41,26 @@ function visibleGate(doc) {
   function changed() {
     if (blocked()) return;
     clearTimeout(timer);
-    timer = setTimeout(async () => {
-      if (blocked()) return;
-      let page;
-      try {
-        if (live) page = read(document);
-        else {
-          const tables = document.querySelectorAll("table[data-fake-orders]");
-          if (tables.length !== 1) return stop("error");
-          page = readFakePage(tables[0]);
-        }
-      } catch { return stop("error"); }
-      const signature = JSON.stringify(page);
-      if (signature === last) return;
-      last = signature;
-      if (!await chrome.runtime.sendMessage(page).catch(() => false)) stop();
-    }, live ? 500 : 150);
+    if (live && !deadline) deadline = setTimeout(() => collect(true), 4000);
+    timer = setTimeout(() => collect(false), live ? 500 : 150);
+  }
+  async function collect(unstable) {
+    clearTimeout(deadline);
+    deadline = null;
+    if (blocked()) return;
+    let page;
+    try {
+      if (live) page = read(document, unstable);
+      else {
+        const tables = document.querySelectorAll("table[data-fake-orders]");
+        if (tables.length !== 1) return stop("error");
+        page = readFakePage(tables[0]);
+      }
+    } catch { return stop("error"); }
+    const signature = JSON.stringify(page);
+    if (signature === last) return;
+    last = signature;
+    if (!await chrome.runtime.sendMessage(page).catch(() => false)) stop();
   }
   observer.observe(document.documentElement, {subtree:true, childList:true, attributes:true, characterData:true});
   changed();

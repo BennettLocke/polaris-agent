@@ -61,34 +61,56 @@ function pagination(root) {
   };
 }
 
-function tableParts(doc) {
+function tableParts(doc, diag) {
   const matches = [];
-  for (const root of doc.querySelectorAll(".next-table")) {
+  const fixed = ".next-table-fixed-left,.next-table-fixed-right,.next-table-lock-left,.next-table-lock-right";
+  const top = el => !el.closest("td,th," + fixed);
+  const roots = new Set(doc.querySelectorAll(".next-table"));
+  for (const header of doc.querySelectorAll(".next-table-header")) {
+    if (!header.closest(".next-table")) roots.add(header.parentElement);
+  }
+  for (const table of doc.querySelectorAll("table")) {
+    if (![...roots].some(root => root.contains(table)) && table.tHead) roots.add(table);
+  }
+  for (const root of roots) {
+    if (!top(root)) continue;
     const own = selector => [...root.querySelectorAll(selector)].filter(el =>
-      el.closest(".next-table") === root && !el.closest(".next-table-fixed-left,.next-table-fixed-right"));
-    if (root.closest("td")) continue;
+      top(el) && (!el.closest(".next-table") || el.closest(".next-table") === root));
     for (const header of own("thead > tr")) {
-      if (header.closest("td")) continue;
+      if (header.closest(".next-table-body") && own(".next-table-header thead").length) continue;
       if (header.closest("table").tHead.rows.length !== 1 ||
           [...header.cells].some(c => c.colSpan !== 1)) continue;
       const names = [...header.cells].map(label);
       if (!names.some(n => /打印状态|面单状态|是否打印/.test(n)) ||
           !names.some(n => /订单号|订单编号|交易编号/.test(n))) continue;
+      diag.reason = "columns";
       const map = columns(names);
       if (map.order == null || map.print == null) continue;
       const table = header.closest("table");
-      const bodies = table.tBodies.length && table.tBodies[0].rows.length ? [table] :
-        [...new Set(own("tbody").map(b => b.closest("table")).filter(t =>
-          !t.tHead && !t.parentElement.closest("table") && t.rows.length))];
-      if (bodies.length > 1) throw Error();
+      const same = [...table.tBodies].some(body => body.rows.length);
+      const bodyNodes = own(".next-table-body tbody");
+      const candidates = bodyNodes.length ? bodyNodes : own("tbody");
+      const bodies = same ? [table] : [...new Set(candidates.map(b => b.closest("table")).filter(t =>
+        t !== table && t.rows.length && (!t.tHead || t.closest(".next-table-body"))))];
+      if (bodies.length > 1) {
+        diag.reason = "multiple_bodies";
+        throw Error();
+      }
+      if (!same && bodies[0]?.tHead) {
+        const clone = bodies[0].tHead.rows;
+        if (clone.length !== 1 || [...clone[0].cells].some(c => c.colSpan !== 1) ||
+            JSON.stringify([...clone[0].cells].map(label)) !== JSON.stringify(names)) throw Error();
+      }
       const rows = bodies.length ? [...bodies[0].tBodies].flatMap(b => [...b.rows]) : [];
-      matches.push({map, width:names.length, rows, combined:/单价/.test(names[map.qty])});
+      matches.push({root, map, width:names.length, rows, combined:/单价/.test(names[map.qty])});
     }
   }
-  if (matches.length > 1) throw Error();
+  if (matches.length > 1) {
+    diag.reason = "multiple_tables";
+    throw Error();
+  }
   return matches[0];
 }
-
 // Expand rowspans before reading any value. Reject shifted or merged columns.
 function align(rows, width) {
   const grid = rows.map(() => Array(width).fill(null));
@@ -129,16 +151,31 @@ function fusionReader() {
     return ids.get(value);
   }
   const snapshot = state => ({filter:"fusion", session, state});
-  return doc => {
-    const incomplete = snapshot("incomplete");
+  return (doc, unstable = false) => {
+    const diag = {stage:"table", reason:"no_header",
+      tablesCount:Math.min(999, doc.querySelectorAll("table").length),
+      rowsCount:Math.min(9999, doc.querySelectorAll("tbody > tr").length)};
+    const report = (state, reason = diag.reason) =>
+      ({...snapshot(state), diagnostic:{...diag, reason}});
     try {
-      if ([...doc.querySelectorAll('.next-loading-tip,.next-loading-indicator,[aria-busy="true"]')]
-        .some(el => el.getClientRects().length)) return snapshot("loading");
-      const parts = tableParts(doc);
-      if (!parts || !parts.rows.length) return snapshot("loading");
+      if (unstable) return report("loading", "dom_busy");
+      if (!diag.tablesCount) return report("loading", "no_table");
+      const parts = tableParts(doc, diag);
+      if (!parts) return report("incomplete");
+      diag.rowsCount = Math.min(9999, parts.rows.length);
+      const busy = parts.root.closest('[aria-busy="true"],.next-loading') || parts.root;
+      if (busy.matches('[aria-busy="true"]') ||
+          [...busy.querySelectorAll('.next-loading-tip,.next-loading-indicator,[aria-busy="true"]')]
+            .some(el => !el.closest("td") && el.getClientRects().length &&
+              el.checkVisibility({visibilityProperty:true, opacityProperty:true}))) {
+        return report("loading", "table_busy");
+      }
+      if (!parts.rows.length) return report("loading", "no_rows");
+      diag.stage = "pagination";
+      diag.reason = "invalid_pager";
       const {rows, width, map} = parts;
       const pagers = doc.querySelectorAll(".next-pagination");
-      if (pagers.length > 1) return incomplete;
+      if (pagers.length > 1) return report("incomplete", "multiple_pagers");
       const pager = pagers.length && pagination(pagers[0]);
       if (rows.length === 1 && rows[0].cells.length === 1 && !rows[0].querySelector("table")) {
         const row = rows[0];
@@ -146,20 +183,25 @@ function fusionReader() {
           row.querySelector(".next-table-empty");
         if (placeholder && !pager?.page && !(pager?.total > 0) &&
             !pagers[0]?.querySelector(".next-pagination-item") &&
-            /^(暂无数据|暂无订单|无数据|暂无相关订单)?$/.test(label(row.cells[0]))) return snapshot("empty");
-        return incomplete;
+            /^(暂无数据|暂无订单|无数据|暂无相关订单)?$/.test(label(row.cells[0]))) return report("empty", "empty_row");
+        return report("incomplete", "single_cell");
       }
-      if (!pager || rows.length > 100) return incomplete;
+      if (!pager) return report("incomplete", "no_pager");
+      if (rows.length > 100) return report("incomplete", "row_limit");
       const {page, size, total, pages} = pager;
       const n = Math.ceil(total / size);
       if (![page,size,total,n].every(x => Number.isSafeInteger(x) && x > 0) ||
-          page > n || n > 100 || size > 100 || (pages !== null && pages !== n)) return incomplete;
+          page > n || n > 100 || size > 100 || (pages !== null && pages !== n)) return report("incomplete");
       const items = [];
+      diag.stage = "rows";
+      diag.reason = "row_shape";
       const grid = orderGrid(rows, width);
-      if (grid.length > 100) return incomplete;
+      if (grid.length > 100) return report("incomplete");
       for (const cells of grid) {
+        diag.reason = "order_id";
         const get = key => label(cells[map[key]]);
         const order = alias(get("order").replace(/^订单号:?/, ""));
+        diag.reason = "cell";
         const parcel = get("parcel");
         const status = get("status");
         const after = get("after");
@@ -183,7 +225,7 @@ function fusionReader() {
         });
       }
       return {...snapshot("orders"), page, size, total, pages:n, rows:items};
-    } catch { return incomplete; }
+    } catch { return report("incomplete"); }
   };
 }
 if (typeof module !== "undefined") module.exports = {columns, spec, printing, align};

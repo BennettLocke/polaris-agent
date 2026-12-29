@@ -1,3 +1,4 @@
+importScripts("route.js");
 const storage = chrome.storage.local;
 storage.setAccessLevel({accessLevel: "TRUSTED_CONTEXTS"});
 
@@ -10,7 +11,7 @@ async function handle(message, sender) {
     return true;
   }
   const base = "http://127.0.0.1:" + port;
-  const live = sender.url?.startsWith("https://qn.taobao.com/home.htm/qn-order");
+  const live = orderRoute(sender.url);
   const fake = [1,2].some(i => sender.url === base + "/fake/page" + i + ".html");
   if (!token || stopped || (!live && !fake)) return false;
   if (message !== "ready" && !message.alert && live !== (message.filter === "fusion")) return false;

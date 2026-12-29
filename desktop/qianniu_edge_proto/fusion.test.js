@@ -32,3 +32,12 @@ test("align rowspans without inspecting contents and reject ambiguous column pos
   assert.throws(() => align(rows,2));
   assert.throws(() => align([{cells:[{...order,colSpan:3}]}],3));
 });
+
+test("same route policy for content script and worker", () => {
+  const route = require("./extension/route.js");
+  const base = "https://qn.taobao.com/home.htm";
+  for (const path of ["/qn-order/unshipped?a=1#x", "#/qn-order/unshipped", "?b=2#!/qn-order"])
+    assert.equal(route(base + path), true);
+  for (const path of ["", "#/settings", "?next=/qn-order"]) assert.equal(route(base + path), false);
+  assert.equal(route("https://example.org/home.htm/qn-order"), false);
+});
