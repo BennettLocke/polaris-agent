@@ -1,4 +1,4 @@
-"""Loopback-only fake order collector. All state expires with this process."""
+"""Loopback-only read-only order collector. All state expires with this process."""
 
 import argparse
 import hmac
@@ -47,6 +47,8 @@ def validate(msg, now):
     if set(msg) == {"alert"}:
         check(msg["alert"] in ALERTS)
         return
+    if msg.get("filter") == "fusion":
+        return validate_live(msg)
     check(set(msg) == PAGE and msg["filter"] == "ship")
     integer(msg["revision"], 1, 2**53 - 1)
     integer(msg["updated"], 1, now)
@@ -129,8 +131,117 @@ def aggregate(rows, today):
     }
 
 
+LIVE_FIELDS = {"order", "parcel", "sku", "qty", "printing", "status", "paid", "due"}
+SPEC = r"(?:[黑白红蓝绿黄粉灰紫橙棕]|米白|藏青)色(?: (?:XXS|XS|S|M|L|XL|XXL|XXXL|均码))?"
+
+
+def validate_live(msg):
+    base = {"filter", "session", "state"}
+    check(
+        isinstance(msg.get("session"), str)
+        and re.fullmatch(
+            r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}", msg["session"]
+        )
+    )
+    if msg.get("state") in ("loading", "empty", "incomplete"):
+        check(set(msg) == base)
+        return
+    check(
+        set(msg) == base | {"page", "size", "pages", "total", "rows"} and msg["state"] == "orders"
+    )
+    for key in ("page", "size", "pages"):
+        integer(msg[key], 1, 100)
+    integer(msg["total"], 1, 10000)
+    check(type(msg["rows"]) is list and 0 < len(msg["rows"]) <= 100)
+    for row in msg["rows"]:
+        check(type(row) is dict and set(row) == LIVE_FIELDS)
+        integer(row["order"], 1, 100000)
+        if row["parcel"] is not None:
+            integer(row["parcel"], 1, 100000)
+        if row["qty"] is not None:
+            integer(row["qty"], 1, 999)
+        sku = row["sku"]
+        check(sku is None or (isinstance(sku, str) and re.fullmatch(SPEC, sku)))
+        check(row["printing"] in ("none", "printed", "partial", "issued", "unknown"))
+        check(row["status"] in ("pending", "skip", "unknown"))
+        for key in ("paid", "due"):
+            date = row[key]
+            if date is not None:
+                check(isinstance(date, str) and re.fullmatch(r"20\d\d-\d\d-\d\d", date))
+                datetime.strptime(date, "%Y-%m-%d")
+
+
+def live_summary(rows, today):
+    groups = defaultdict(list)
+    parcels = defaultdict(set)
+    for row in rows:
+        groups[row["order"]].append(row)
+        parcels[row["parcel"]].add(row["order"])
+    review, packages, paid = [], [], []
+    counts = Counter()
+    for i, lines in enumerate(groups.values(), 1):
+        code = f"B{i:03}"
+        first = lines[0]
+        parcel = first["parcel"]
+        reasons = []
+        if len({(r["status"], r["printing"], r["parcel"], r["due"]) for r in lines}) > 1:
+            reasons.append("合拆单或状态冲突")
+        elif first["status"] == "skip" or first["printing"] == "printed":
+            continue
+        if len({(r["sku"], r["qty"]) for r in lines}) < len(lines):
+            reasons.append("疑似重复子单")
+        if first["printing"] != "none":
+            reasons.append(
+                {"partial": "部分打印", "issued": "已取号未打"}.get(
+                    first["printing"], "打印或取号状态不明"
+                )
+            )
+        if first["status"] != "pending":
+            reasons.append("交易状态不明")
+        if not parcel or len(parcels[parcel]) != 1:
+            reasons.append("包裹归属待确认")
+        if not first["due"]:
+            reasons.append("缺发货期限")
+        if any(not r["sku"] or not r["qty"] for r in lines):
+            reasons.append("规格或数量不明")
+        items = "、".join(f"{r['sku'] or '规格待核'} × {r['qty'] or '?'}" for r in lines)
+        if reasons:
+            review.append(f"{code} {items}（{'、'.join(reasons)}）")
+        elif first["due"] <= today:
+            packages.append(f"{code} {items}")
+            if any(r["paid"] == today for r in lines):
+                paid.append(code)
+            for r in lines:
+                counts[r["sku"]] += r["qty"]
+    return {
+        "待打印包裹数": len(packages),
+        "分规格件数": dict(counts),
+        "包裹明细": packages,
+        "需人工核对": review,
+        "其中今日付款": paid,
+    }
+
+
+def checklist(summary):
+    lines = ["今日待打印快递清单", summary["状态"]]
+    if "待打印包裹数" not in summary:
+        return "\n".join(lines + ["需人工核对，暂不报总数。"])
+    items = summary.get("包裹明细")
+    if items is None:
+        items = [f"{sku} × {qty}" for sku, qty in summary["分规格件数"].items()]
+    lines.extend(f"{i}. {item}" for i, item in enumerate(items, 1))
+    lines.append(f"已核实总包裹数 {summary['待打印包裹数']}（不含待核对项）")
+    review = summary["需人工核对"]
+    lines.append(f"需人工核对 {len(review)} 项")
+    return "\n".join(lines + review)
+
+
 class Batch:
     def __init__(self):
+        self.session = None
+        self.started = None
+        self.state = None
+        self.mixed = False
         self.revision = 0
         self.pages = {}
         self.alert = None
@@ -144,6 +255,27 @@ class Batch:
             self.alert = msg["alert"]
             self.pages.clear()
             return True
+        if msg["filter"] == "fusion":
+            if self.revision or (self.session and self.session != msg["session"]):
+                self.mixed = True
+                return False
+            self.session = msg["session"]
+            self.state = msg["state"]
+            if self.state != "orders":
+                # A slow page transition must hide totals while preserving earlier pages.
+                if self.state != "loading":
+                    self.pages.clear()
+                return True
+            if self.started is None:
+                self.started = now
+            page = msg["page"]
+            if page in self.pages and self.pages[page] != msg:
+                self.changed = True
+            self.pages[page] = msg
+            return True
+        if self.session:
+            self.mixed = True
+            return False
         rev = msg["revision"]
         if rev < self.revision:
             return False
@@ -163,11 +295,22 @@ class Batch:
         result = {"标题": "今日待打印汇总清单", "状态": "清单不全"}
         if self.alert:
             return dict(result, 状态="异常停读 " + self.alert)
+        if self.mixed:
+            return result
+        if self.session and self.state != "orders":
+            return dict(
+                result,
+                状态={"loading": "加载中", "empty": "空表，未核实总数", "incomplete": "清单不全"}[
+                    self.state
+                ],
+            )
         if not self.pages:
             return result
         first = next(iter(self.pages.values()))
-        updated = min(p["updated"] for p in self.pages.values())
-        result["最早页更新时间"] = datetime.fromtimestamp(updated, ZONE).isoformat()
+        updated = self.started or min(p["updated"] for p in self.pages.values())
+        result["首次采集时间" if self.session else "最早页更新时间"] = datetime.fromtimestamp(
+            updated, ZONE
+        ).isoformat()
         if now - updated > TTL or day(now) != day(updated):
             return dict(result, 状态="数据过期")
         size, total, n = (first[k] for k in ("size", "total", "pages"))
@@ -182,16 +325,27 @@ class Batch:
         seen = set()
         for i in range(1, n + 1):
             page = self.pages[i]
-            if any(page[k] != first[k] for k in ("size", "total", "pages", "updated")):
+            fields = (
+                ("size", "total", "pages")
+                if self.session
+                else ("size", "total", "pages", "updated")
+            )
+            if any(page[k] != first[k] for k in fields):
                 return result
-            if len(page["rows"]) != min(size, total - (i - 1) * size):
+            if self.session:
+                keys = {row["order"] for row in page["rows"]}
+                count = len(keys)
+            else:
+                keys = {tuple(row[k] for k in IDS) for row in page["rows"]}
+                count = len(page["rows"])
+            if count != min(size, total - (i - 1) * size):
                 return result
-            keys = {tuple(row[k] for k in IDS) for row in page["rows"]}
             if seen & keys:
                 return result
             seen.update(keys)
             rows.extend(page["rows"])
-        return dict(result, 状态="分页已核齐", **aggregate(rows, day(now)))
+        summarize = live_summary if self.session else aggregate
+        return dict(result, 状态="分页已核齐", **summarize(rows, day(now)))
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -226,11 +380,13 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.local():
             return self.respond(403)
-        if self.path == "/summary":
+        if self.path in ("/summary", "/checklist"):
             if not self.paired():
                 return self.respond(403)
             with self.server.lock:
                 summary = self.server.batch.summary(int(time.time()))
+            if self.path == "/checklist":
+                return self.respond(200, checklist(summary).encode(), "text/plain")
             return self.respond(200, json.dumps(summary, ensure_ascii=False, indent=2).encode())
         if self.path not in ("/fake/page1.html", "/fake/page2.html"):
             return self.respond(404)
@@ -289,6 +445,12 @@ if __name__ == "__main__":
     with server(args.extension_id, args.port) as http:
         base = f"http://127.0.0.1:{http.server_port}"
         print(
-            base + "/fake/page1.html", base + "/summary", "配对码", http.token, sep="\n", flush=True
+            base + "/fake/page1.html",
+            base + "/summary",
+            base + "/checklist",
+            "配对码",
+            http.token,
+            sep="\n",
+            flush=True,
         )
         http.serve_forever()

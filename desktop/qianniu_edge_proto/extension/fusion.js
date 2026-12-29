@@ -1,0 +1,189 @@
+// Only walk text nodes of explicitly selected cells. Never serialize a row.
+function label(cell) {
+  if (!cell) return "";
+  if (cell.querySelector("table")) throw Error();
+  const walker = cell.ownerDocument.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+  let value = "", node;
+  while ((node = walker.nextNode())) {
+    value += node.nodeValue;
+    if (value.length > 256) throw Error();
+  }
+  return value.normalize("NFKC").replace(/\s/g, "");
+}
+
+const privateHeader = /收件|收货|买家|地址|电话|手机|旺旺|备注|留言|联系|姓名/;
+function columns(headers) {
+  const result = {};
+  const fields = {
+    order:/^(订单号|订单编号|交易编号)$/, print:/打印状态|是否打印|面单状态/,
+    paid:/付款时间|支付时间/, total:/^合计/, due:/最晚发货|发货期限|承诺发货/,
+    product:/商品信息|宝贝信息|^(商品|宝贝)$/, sku:/规格|SKU|商品属性/i,
+    qty:/数量|件数/, waybill:/运单|物流单号|快递单号|取号/, logistics:/^物流(信息|状态)?$/,
+    status:/交易状态|订单状态|发货状态|^状态$/, parcel:/^包裹(号|编号)$/,
+    after:/售后|退款状态/
+  };
+  headers.forEach((name, index) => {
+    if (privateHeader.test(name)) return;
+    for (const [key, pattern] of Object.entries(fields)) {
+      if (!pattern.test(name)) continue;
+      if (Object.hasOwn(result, key)) throw Error();
+      result[key] = index;
+    }
+  });
+  return result;
+}
+
+// Emit only controlled tokens, even when a product title contains a name or an address.
+function spec(value) {
+  if (privateHeader.test(value) || /\d/.test(value)) return null;
+  const match = value.match(/^(?:颜色(?:分类)?:?)?(黑|白|红|蓝|绿|黄|粉|灰|紫|橙|棕|米白|藏青)色?[,;/]?(?:尺码:?)?(XXS|XS|S|M|L|XL|XXL|XXXL|均码)?$/i);
+  return match ? (match[1] + "色" + (match[2] ? " " + match[2].toUpperCase() : "")) : null;
+}
+
+function printing(value, waybill) {
+  const state = new Map([["未打印","none"], ["已打印","printed"], ["部分打印","partial"],
+    ["已取号未打","issued"], ["已取号未打印","issued"]]).get(value) || "unknown";
+  if (state !== "none") return state;
+  if (["-","--","未取号","无","暂无运单"].includes(waybill)) return state;
+  return /已取号|[0-9]{6}/.test(waybill) ? "issued" : "unknown";
+}
+
+function pagination(root) {
+  const active = root.querySelectorAll('.next-pagination-item.next-current,.next-pagination-item.next-selected,.next-pagination-item.next-active,[aria-current="page"]');
+  const size = label(root.querySelector(".next-pagination-size-selector"));
+  const total = label(root.querySelector(".next-pagination-total")) || label(root);
+  const pages = label(root).match(/共(\d+)页/);
+  return {
+    page:active.length === 1 ? Number(label(active[0])) : 0,
+    size:Number(size.match(/^(?:每页)?(\d+)(?:条(?:\/页)?)?$/)?.[1]),
+    total:Number(total.match(/共(\d+)(?:条|笔|个订单|单|项)/)?.[1]),
+    pages:pages ? Number(pages[1]) : null
+  };
+}
+
+function tableParts(doc) {
+  const matches = [];
+  for (const root of doc.querySelectorAll(".next-table")) {
+    const own = selector => [...root.querySelectorAll(selector)].filter(el =>
+      el.closest(".next-table") === root && !el.closest(".next-table-fixed-left,.next-table-fixed-right"));
+    if (root.closest("td")) continue;
+    for (const header of own("thead > tr")) {
+      if (header.closest("td")) continue;
+      if (header.closest("table").tHead.rows.length !== 1 ||
+          [...header.cells].some(c => c.colSpan !== 1)) continue;
+      const names = [...header.cells].map(label);
+      if (!names.some(n => /打印状态|面单状态|是否打印/.test(n)) ||
+          !names.some(n => /订单号|订单编号|交易编号/.test(n))) continue;
+      const map = columns(names);
+      if (map.order == null || map.print == null) continue;
+      const table = header.closest("table");
+      const bodies = table.tBodies.length && table.tBodies[0].rows.length ? [table] :
+        [...new Set(own("tbody").map(b => b.closest("table")).filter(t =>
+          !t.tHead && !t.parentElement.closest("table") && t.rows.length))];
+      if (bodies.length > 1) throw Error();
+      const rows = bodies.length ? [...bodies[0].tBodies].flatMap(b => [...b.rows]) : [];
+      matches.push({map, width:names.length, rows, combined:/单价/.test(names[map.qty])});
+    }
+  }
+  if (matches.length > 1) throw Error();
+  return matches[0];
+}
+
+// Expand rowspans before reading any value. Reject shifted or merged columns.
+function align(rows, width) {
+  const grid = rows.map(() => Array(width).fill(null));
+  rows.forEach((row, i) => {
+    let j = 0;
+    for (const cell of row.cells) {
+      while (grid[i][j]) j++;
+      if (j >= width || cell.colSpan !== 1 || !cell.rowSpan || i + cell.rowSpan > rows.length) throw Error();
+      for (let k = i; k < i + cell.rowSpan; k++) grid[k][j] = cell;
+      j++;
+    }
+    if (grid[i].includes(null)) throw Error();
+  });
+  return grid;
+}
+
+// A full-width wrapper may contain a headerless subtable for one order.
+// Never descend into a normal cell (in particular a recipient column).
+function orderGrid(rows, width) {
+  if (!rows.some(row => row.cells.length === 1 && row.cells[0].querySelector("table"))) {
+    return align(rows, width);
+  }
+  return rows.flatMap(row => {
+    if (row.cells.length !== 1 || row.cells[0].colSpan !== width) throw Error();
+    const nested = row.cells[0].querySelectorAll("table");
+    if (nested.length !== 1 || nested[0].tHead || !nested[0].rows.length ||
+        nested[0].rows.length > 100) throw Error();
+    return align([...nested[0].rows], width);
+  });
+}
+
+function fusionReader() {
+  const session = crypto.randomUUID();
+  const ids = new Map();
+  function alias(value) {
+    if (!/^\d{5,30}$/.test(value)) throw Error();
+    if (!ids.has(value)) ids.set(value, ids.size + 1);
+    return ids.get(value);
+  }
+  const snapshot = state => ({filter:"fusion", session, state});
+  return doc => {
+    const incomplete = snapshot("incomplete");
+    try {
+      if ([...doc.querySelectorAll('.next-loading-tip,.next-loading-indicator,[aria-busy="true"]')]
+        .some(el => el.getClientRects().length)) return snapshot("loading");
+      const parts = tableParts(doc);
+      if (!parts || !parts.rows.length) return snapshot("loading");
+      const {rows, width, map} = parts;
+      const pagers = doc.querySelectorAll(".next-pagination");
+      if (pagers.length > 1) return incomplete;
+      const pager = pagers.length && pagination(pagers[0]);
+      if (rows.length === 1 && rows[0].cells.length === 1 && !rows[0].querySelector("table")) {
+        const row = rows[0];
+        const placeholder = row.classList.contains("no-hover") || row.cells[0].colSpan === width ||
+          row.querySelector(".next-table-empty");
+        if (placeholder && !pager?.page && !(pager?.total > 0) &&
+            !pagers[0]?.querySelector(".next-pagination-item") &&
+            /^(暂无数据|暂无订单|无数据|暂无相关订单)?$/.test(label(row.cells[0]))) return snapshot("empty");
+        return incomplete;
+      }
+      if (!pager || rows.length > 100) return incomplete;
+      const {page, size, total, pages} = pager;
+      const n = Math.ceil(total / size);
+      if (![page,size,total,n].every(x => Number.isSafeInteger(x) && x > 0) ||
+          page > n || n > 100 || size > 100 || (pages !== null && pages !== n)) return incomplete;
+      const items = [];
+      const grid = orderGrid(rows, width);
+      if (grid.length > 100) return incomplete;
+      for (const cells of grid) {
+        const get = key => label(cells[map[key]]);
+        const order = alias(get("order").replace(/^订单号:?/, ""));
+        const parcel = get("parcel");
+        const status = get("status");
+        const after = get("after");
+        const logistics = get("logistics");
+        const shipping = /已取号|[0-9]{6}/.test(logistics) ? logistics : get("waybill") || logistics;
+        const qtyCell = cells[map.qty];
+        const qtyNode = qtyCell?.querySelector(".qty,.quantity");
+        const qtyText = label(qtyNode || qtyCell);
+        const qty = parts.combined && !qtyNode && !/[×x*]/.test(qtyText) ? null : qtyText.match(/^(?:(?:[¥￥]?\d+(?:\.\d+)?)?[×x*])?(\d{1,3})件?$/);
+        const date = key => get(key).match(/^(20\d\d-\d\d-\d\d)(?:\d\d:\d\d(?::\d\d)?)?$/)?.[1] || null;
+        const product = cells[map.sku ?? map.product];
+        const detail = product?.querySelector(".sku,.product-sku,.goods-sku,.specification");
+        items.push({
+          order, parcel:/^\d{5,30}$/.test(parcel) ? alias(parcel) : null,
+          sku:spec(label(detail || product)), qty:Number(qty?.[1]) || null,
+          printing:printing(get("print"), shipping),
+          status:/^(已取消|交易关闭|已退款|退款中|自提|已发货|交易成功)$/.test(status) ? "skip" :
+            /^(待发货|等待发货|等待卖家发货|买家已付款|未发货)$/.test(status) &&
+            !/合单|拆单|已发货/.test(logistics) && /^(无|-|无售后)?$/.test(after) ? "pending" : "unknown",
+          paid:date("paid"), due:date("due")
+        });
+      }
+      return {...snapshot("orders"), page, size, total, pages:n, rows:items};
+    } catch { return incomplete; }
+  };
+}
+if (typeof module !== "undefined") module.exports = {columns, spec, printing, align};

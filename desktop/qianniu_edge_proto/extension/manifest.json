@@ -1,14 +1,14 @@
 {
   "manifest_version": 3,
-  "name": "千牛待打印 · 离线假页",
-  "version": "0.1.0",
+  "name": "千牛待打印 · 只读清单",
+  "version": "1.0.0",
   "permissions": ["storage"],
   "host_permissions": ["http://127.0.0.1/*"],
   "background": {"service_worker": "worker.js"},
   "options_page": "options.html",
   "content_scripts": [{
-    "matches": ["http://127.0.0.1/fake/page*.html", "https://myseller.taobao.com/home.htm*"],
+    "matches": ["http://127.0.0.1/fake/page*.html", "https://qn.taobao.com/home.htm/qn-order*"],
     "world": "ISOLATED",
-    "js": ["reader.js", "watch.js"]
+    "js": ["reader.js", "fusion.js", "watch.js"]
   }]
 }
