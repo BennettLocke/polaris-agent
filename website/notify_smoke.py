@@ -74,7 +74,7 @@ def check(browser, width, bundle):
             if req.method=="POST":
                 payload=req.post_data_json
                 posts.append(payload["op"])
-                assert payload["op"] in ("bagReminderSave","bagReminderPreview","batchComplete","casePreview","caseRetry")
+                assert payload["op"] in ("bagReminderSave","bagReminderPreview","qianniuPrintSave","batchComplete","casePreview","caseRetry")
                 result=t.c.post(t.api,json=payload,headers=t.header)
             else:
                 result=t.c.get(t.api)
@@ -88,7 +88,7 @@ def check(browser, width, bundle):
         nav=page.locator(".pl-shell > nav")
         assert nav.count()==1 and page.locator(".ops31 nav").count()==0
         tabs=nav.locator("button")
-        assert tabs.all_text_contents()==["消息队列","UV 定时提醒","提袋丝印定时提醒","设备与规则","知识库"]
+        assert tabs.all_text_contents()==["消息队列","UV 定时提醒","提袋丝印定时提醒","千牛清单","设备与规则","知识库"]
         assert len(set(tabs.evaluate_all("els=>els.map(el=>el.offsetTop)")))==1
         assert page.get_by_text("设备与规则",exact=True).count()==1
         assert not page.get_by_text("通知中心",exact=True).count()
@@ -142,6 +142,13 @@ def check(browser, width, bundle):
             page.get_by_text("1. 示例茶庄（墨绿）×120个",exact=False).wait_for()
             page.get_by_text("2. 山水茶行×60只",exact=False).wait_for()
         shot("flat-bag")
+        click("千牛清单")
+        page.get_by_text("尚无采集数据",exact=False).wait_for()
+        assert page.get_by_role("button",name="试发千牛清单").is_disabled()
+        page.get_by_label("过期分钟数").fill("15")
+        click("保存千牛设置")
+        page.get_by_text("千牛清单设置已保存").wait_for()
+        shot("flat-qianniu")
         click("设备与规则")
         assert page.get_by_text("v0.37.1",exact=True).count()==2
         shot("flat-device")
@@ -164,7 +171,7 @@ def check(browser, width, bundle):
         page.get_by_text("异常 (1)",exact=True).wait_for()
         click("重新发送")
         page.get_by_text("异常 (0)",exact=True).wait_for()
-        assert posts==["bagReminderSave","bagReminderPreview","batchComplete","casePreview","caseRetry"],posts
+        assert posts==["bagReminderSave","bagReminderPreview","qianniuPrintSave","batchComplete","casePreview","caseRetry"],posts
         assert not errors,errors
         print(width,"PASS",posts)
     except Exception:

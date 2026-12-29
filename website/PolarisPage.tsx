@@ -403,6 +403,7 @@ const sections = [
   { id: 0, hash: "#purchase", label: "消息队列" },
   { id: 5, hash: "#uv", label: "UV 定时提醒" },
   { id: 9, hash: "#bag-silkscreen", label: "提袋丝印定时提醒" },
+  { id: 10, hash: "#qianniu-print", label: "千牛清单" },
   { id: 6, hash: "#devices", label: "设备与规则" },
   { id: 8, hash: "#knowledge", label: "知识库" },
 ] as const;

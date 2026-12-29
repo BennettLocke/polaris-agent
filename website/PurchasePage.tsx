@@ -13,7 +13,7 @@ type Room = {
   format: string;
   priority: number;
 };
-type Part = { qianniu?:object; id: string; room: number; vendor: number; text: string; center31?:{group:string}; supplier?:{group:string}; work_reminder?:{bag_silkscreen?:true;group:string;slot:string;date:string;formal:boolean;is_test:boolean}; channel_reply?:{group:string;formal:boolean;denied:boolean}; ref: string; kind: string };
+type Part = { qianniu?:object; id: string; room: number; vendor: number; text: string; center31?:{group:string}; supplier?:{group:string}; work_reminder?:{qianniu_print?:object;bag_silkscreen?:true;group:string;slot:string;date:string;formal:boolean;is_test:boolean}; channel_reply?:{group:string;formal:boolean;denied:boolean}; ref: string; kind: string };
 type Problem = { title:string; reason:string; action:string; code:string };
 type Job = {
   resubmitted?:number;
@@ -125,6 +125,7 @@ export type Data = {
   discovery:Directory25;
   workReminder?:WorkReminderState;
   bagReminder?:WorkReminderState;
+  qianniuPrintReminder?:PrintState;
   channel38?:Channel38State;
   center: Center;
   parallel: Pilot;
@@ -134,7 +135,7 @@ export type Data = {
   paused: boolean;
   now: number;
   device: { client_version?:string; latest_release_version?:string; last_seen_at?:number; polling?:boolean;
-    incidents?:{at:number;room:number;problem:Problem}[]; online_status?:string; desk?:string; active_rules?:{section:string;name:string;value:string;state:string}[]; at?: number; version?: string; reminderCycle?: boolean; bagSilkscreenReminder?: boolean; channel38?: boolean; health33?:{layout?:{reason:"window"|"composer"|"tripped";mask:number;failures:number};v?:string;age?:number;pending?:number;restarts?:number;uptime?:number} };
+    incidents?:{at:number;room:number;problem:Problem}[]; online_status?:string; desk?:string; active_rules?:{section:string;name:string;value:string;state:string}[]; at?: number; version?: string; reminderCycle?: boolean; bagSilkscreenReminder?: boolean; qianniuPrintReminder?:boolean; channel38?: boolean; health33?:{layout?:{reason:"window"|"composer"|"tripped";mask:number;failures:number};v?:string;age?:number;pending?:number;restarts?:number;uptime?:number} };
   jobs: Job[];
   today:{total:number;sent:number;waiting:number;review:number;failed:number};
 };
@@ -276,6 +277,7 @@ export function PurchaseContent({visible,tab,view,setBusy,management}:ContentPro
       {tab===2&&<Internal {...props}/>}
       {tab===3&&<Duty {...props}/>}
       {tab===4&&<Cases {...props} go={go}/>}
+      {tab===10&&props.data.qianniuPrintReminder&&<PrintPanel {...props} state={props.data.qianniuPrintReminder} key={props.data.qianniuPrintReminder.config.revision}/>}
       {(tab===5||tab===9)&&<WorkReminder bag={tab===9} {...props} refresh={refresh}/>}
     </div>}
     {tab===6&&management(data?.device)}
@@ -370,7 +372,7 @@ function Records({data,busy,save,go}:PanelProps&{go:(tab:number)=>void}){
       return <article className="n-job" key={j.id}>
       <div className="n-line"><div className="o-actions">
         {failed&&<label className="o-check"><input type="checkbox" aria-label={"选择异常 "+j.data.ref} checked={chosen.includes(j.id)} disabled={busy} onChange={e=>select(e.target.checked?[...chosen,j.id]:chosen.filter(id=>id!==j.id))}/></label>}
-        <b>{target(data,j)}</b><span className="o-tag">{j.data.work_reminder?.bag_silkscreen?"提袋丝印工单":j.data.work_reminder?"UV 工单":j.data.qianniu?"千牛":j.data.kind}</span><small>{short(j.created)}</small></div>
+        <b>{target(data,j)}</b><span className="o-tag">{j.data.work_reminder?.qianniu_print?"千牛清单":j.data.work_reminder?.bag_silkscreen?"提袋丝印工单":j.data.work_reminder?"UV 工单":j.data.qianniu?"千牛":j.data.kind}</span><small>{short(j.created)}</small></div>
         <span className={"o-tag "+(failed?"danger":state==="已完成"?"on":state==="待发送"?"warn":"")}>{j.resubmitted?"已重新提交":state==="待发送"&&j.state!=="queued"?label(j.state):state}</span></div>
       <p className="n-copy">{j.data.text.replace(/\n/g,"　")}</p>
       {failed&&<div className="n-problem"><TriangleAlert size={16}/><div><b>{issue?.title||faultText(j)}</b><div>{issue?.reason||"无法确认发送结果。"} {issue?.action||"请先核对原群记录。"}</div></div><small>{issue?.code||j.editorKind||j.reason}<br/>{short(j.updated)}</small></div>}
@@ -767,6 +769,64 @@ const REMINDER_STATUS: Record<string, string> = {
   failed: "入队失败",
 };
 const REMINDER_TEST_ROOMS = ["北极星测试群", "北极星测试群2", "北极星测试群3"];
+
+type PrintConfig = {
+  enabled:boolean; target_group:string; time:string; stale_minutes:number;
+  send_warnings:boolean; note:string; revision:number;
+};
+type PrintState = {
+  config:PrintConfig; groups:string[]; warning:boolean; is_stale:boolean; preview_text:string;
+  snapshot:null|{captured_at:number;received_at:number};
+  runs:{id:string;status:string;error:string;created_at:number;is_test:number;target_group:string}[];
+};
+
+function PrintPanel({data,busy,save,state}:{state:PrintState}&PanelProps) {
+  const {config,snapshot}=state;
+  const [form,set]=useState(config);
+  const dirty=JSON.stringify(form)!==JSON.stringify(config);
+  const ready=data.device.qianniuPrintReminder && data.device.online_status==="online";
+  return <div className="o-stack">
+    <article>
+      <div className="o-bar">
+        <h2>今日待打印快递清单</h2>
+        <span className={"o-tag "+(config.enabled?"on":"")}>{config.enabled?"每日 "+config.time:"定时已关闭"}</span>
+      </div>
+      <p>采集 {when25(snapshot ? snapshot.captured_at/1000 : undefined)}　接收 {when25(snapshot?.received_at)}</p>
+      <small>按已保存配置预览 · 试发时标题会标注“试发”</small>
+      <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{state.preview_text}</pre>
+      {!ready&&<p className="o-alert">B 工位离线或未上报千牛清单能力，暂不可试发。</p>}
+      <div className="o-actions">
+        <button disabled={busy||dirty||!ready||!config.target_group||(state.warning&&!config.send_warnings)||data.paused}
+          onClick={()=>save({op:"qianniuPrintTest",revision:config.revision,confirmFormal:!data.rooms.some(r=>r.name===config.target_group)},"已加入队列，请核对发送记录",
+            "确认向「"+config.target_group+"」试发最新清单？\n"+state.preview_text)}>试发千牛清单</button>
+        <small>{dirty?"请先保存设置":!config.target_group?"尚未选择目标群":state.warning&&!config.send_warnings?"当前清单需核对，异常提醒已关闭":config.target_group}</small>
+      </div>
+    </article>
+    <article>
+      <h3>群与发送规则</h3>
+      <div className="o-pair">
+        <label>目标群<select value={form.target_group} onChange={e=>set({...form,target_group:e.target.value})}>
+          <option value="">未绑定</option>
+          {state.groups.map(name=><option key={name}>{name}</option>)}
+        </select></label>
+        <label>每日时间（北京）<input type="time" value={form.time} onChange={e=>set({...form,time:e.target.value})}/></label>
+        <label>过期分钟数<input type="number" min={5} max={30} value={form.stale_minutes} onChange={e=>set({...form,stale_minutes:+e.target.value})}/></label>
+        <label>附言（最多 24 个汉字或中文标点）<input maxLength={24} value={form.note} onChange={e=>set({...form,note:e.target.value})}/></label>
+      </div>
+      <div className="o-actions">
+        <label className="o-check"><input type="checkbox" checked={form.send_warnings} onChange={e=>set({...form,send_warnings:e.target.checked})}/>允许发送不全、过期及异常提醒</label>
+        <label className="o-check"><input type="checkbox" checked={form.enabled} onChange={e=>set({...form,enabled:e.target.checked})}/>开启每日定时</label>
+        <button className="primary" disabled={busy||!dirty}
+          onClick={()=>save({op:"qianniuPrintSave",...form},"千牛清单设置已保存",
+            form.enabled?"确认每日 "+form.time+" 向「"+form.target_group+"」发送千牛清单？":undefined)}>保存千牛设置</button>
+      </div>
+    </article>
+    <article><h3>最近发送记录</h3>
+      {!state.runs.length&&<p>暂无发送记录</p>}
+      {state.runs.map(r=><p key={r.id}>{short(r.created_at)}　{r.is_test?"试发":"定时"} · {r.target_group}　{r.status==="skipped"?"已跳过":label(r.status)} {r.error}</p>)}
+    </article>
+  </div>
+}
 
 function WorkReminder({ data, busy, save, refresh, bag }: PanelProps & { bag:boolean; refresh: () => Promise<void> }) {
   const [editing,edit]=useState(false);

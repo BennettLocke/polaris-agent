@@ -142,6 +142,17 @@ def test_csharp_purchase_format_work_reminder_whitelist(tmp_path):
         for slot, items, total in (("evening", [], 2), ("night", bag_items, 2),
                                    ("morning", (bag_items * 8)[:15], 18), ("night", [], 0))
     ]
+    from desktop.lab22.contract22 import PRINT_WARNINGS, print_text
+
+    print_texts = []
+    for state in ("complete", "visible", *PRINT_WARNINGS):
+        snapshot = {"state": state, "captured_at": 1798516800000, "page": 0, "count": 0, "rows": []}
+        if state in ("complete", "visible"):
+            snapshot.update(page=1, count=1, rows=[
+                {"code": "B001", "sku": "SJ00900", "qty": 1, "printing": "unprinted"}
+            ])
+        print_texts.append(print_text({"qianniu_print": snapshot, "updated": "2026-12-29 12:00",
+                                       "is_test": True, "note": "辛苦啦！"}))
     driver = tmp_path / "CheckReminderFormat.cs"
     driver.write_text(
         r'''
@@ -150,6 +161,9 @@ class CheckReminderFormat {
     static void Require(bool ok, string msg){ if(!ok) throw new Exception(msg); }
     public static void Main(string[] args){
         string eve = args[0], night = args[1], morn = args[2], zero = args[3];
+        for(int i=8;i<args.Length;i++) Require(PurchaseFormat.WorkReminder(args[i],1),"print "+i);
+        Require(!PurchaseFormat.WorkReminder(args[8].Replace("1 笔","2 笔"),1),"print count");
+        Require(!PurchaseFormat.WorkReminder(args[9].Replace("B001","B002"),1),"print alias");
         for(int i=4;i<8;i++) Require(PurchaseFormat.WorkReminder(args[i],1),"bag "+i);
         Require(!PurchaseFormat.WorkReminder(args[5].Replace("120个","120"),1),"missing unit");
         Require(!PurchaseFormat.WorkReminder(args[5].Replace("墨绿","@所有人"),1),"bag injection");
@@ -197,7 +211,7 @@ class CheckReminderFormat {
         check=True,
     )
     res = subprocess.run(
-        [str(exe), t_eve, t_night, t_morn, t_zero, *bag_texts],
+        [str(exe), t_eve, t_night, t_morn, t_zero, *bag_texts, *print_texts],
         cwd=tmp_path,
         check=True,
         capture_output=True,
@@ -264,10 +278,12 @@ def test_bag_structured_whitelist_and_client_poll(tmp_path):
     outbox.folder, outbox.lock = tmp_path, threading.Lock()
     outbox.watch_enabled = False
     outbox.reminderCycle = True
-    outbox.proc = NS(stdin=BytesIO(), stdout=BytesIO(b'{"bagSilkscreenReminder":true}\n{}\n'))
+    outbox.proc = NS(stdin=BytesIO(), stdout=BytesIO(b'{"bagSilkscreenReminder":true,"qianniuPrintReminder":true}\n{}\n'))
     reply = outbox.call("poll")
     outbox.bagSilkscreenReminder = reply["bagSilkscreenReminder"]
+    outbox.qianniuPrintReminder = reply["qianniuPrintReminder"]
     outbox.call("poll")
     first, second = map(json.loads, outbox.proc.stdin.getvalue().splitlines())
     assert "bagSilkscreenReminder" not in first and first["reminderCycle"]
     assert second["bagSilkscreenReminder"] and second["reminderCycle"]
+    assert "qianniuPrintReminder" not in first and second["qianniuPrintReminder"]

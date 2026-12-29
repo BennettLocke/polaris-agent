@@ -1,0 +1,238 @@
+"""Hermetic Flask/SQLite tests. No network, real device or message transport."""
+
+import unittest
+from unittest.mock import patch
+
+import console
+import purchase as p
+import test_purchase
+from contract22 import ROOMS, validate
+
+qn = p.qianniu_print
+ROW = {"code": "B001", "sku": "SJ00900", "qty": 1, "printing": "unprinted"}
+
+
+class PrintTests(unittest.TestCase):
+    get = test_purchase.Purchases.get
+    post = test_purchase.Purchases.post
+    b = test_purchase.Purchases.b
+
+    def setUp(self):
+        test_purchase.Purchases.setUp(self)
+        self.now = 1798516800
+        self.heartbeat()
+        self.enterContext(patch.object(p, "clock", side_effect=lambda: self.now))
+        self.db = self.path + ".orders"
+        self.s = {
+            "captured_at": self.now * 1000,
+            "state": "complete",
+            "page": 1,
+            "count": 1,
+            "rows": [ROW],
+        }
+
+    def heartbeat(self):
+        with console.transaction(self.path) as q:
+            q("UPDATE polaris_device SET seen=?", self.now)
+
+    def save(self, **kw):
+        return self.post("qianniuPrintSave", **(qn.DEFAULT | {"target_group": ROOMS[0]} | kw))
+
+    def upload(self, **kw):
+        return self.b("qianniuSnapshot", snapshot=self.s | kw)
+
+    def trial(self):
+        return self.post("qianniuPrintTest", revision=1)
+
+    def poll(self):
+        return self.b(qianniuPrintReminder=True, editor36=True).json
+
+    def test_defaults_missing_warning_and_auth(self):
+        state = self.get()[qn.KEY]
+        self.assertEqual(state["config"], qn.DEFAULT)
+        self.assertTrue(state["is_stale"])
+        self.assertIn("上次更新：未收到", state["preview_text"])
+        self.assertIn("请人工核对千牛页面", state["preview_text"])
+        self.assertEqual(self.c.post(self.api, json={"op": "qianniuPrintPreview"}).status_code, 403)
+        self.assertEqual(
+            self.c.post("/api/polaris-agent/purchase", json={"station": self.sid}).status_code, 401
+        )
+        self.assertEqual(self.save().status_code, 200)
+        self.poll()
+        self.assertEqual(self.trial().status_code, 400)
+        self.assertFalse(self.get()[qn.KEY]["runs"])
+
+    def test_privacy_schema_and_replay(self):
+        for bad in (
+            {"buyer": "姓名"},
+            {"order": "1234567890"},
+            {"captured_at": True},
+            {"captured_at": self.now * 1000 + 2000},
+            {"state": "login"},
+            {"rows": [ROW] * 16},
+            *[
+                {"rows": [ROW | r]}
+                for r in (
+                    {"phone": "123"},
+                    {"sku": "张三"},
+                    {"sku": "SJ00900" * 10},
+                    {"qty": True},
+                    {"code": "B000"},
+                    {"qty": 9999},
+                    {"printing": "13812345678"},
+                    {"note": "备注"},
+                )
+            ],
+        ):
+            self.assertEqual(self.upload(**bad).status_code, 409, bad)
+        self.assertIsNone(self.get()[qn.KEY]["snapshot"])
+        first = self.upload().json
+        self.now += 10
+        self.assertEqual(self.upload().json, first)
+        self.assertEqual(self.upload(captured_at=self.now * 1000 - 11000).status_code, 409)
+
+    def test_preview_stale_incomplete_and_interception(self):
+        self.upload(captured_at=(self.now - 1200) * 1000)
+
+        def preview():
+            result = self.post("qianniuPrintPreview").json
+            self.assertTrue(result["warning"])
+            text = result["preview_text"]
+            self.assertIn("请人工核对千牛页面", text)
+            self.assertNotIn("暂无待打印", text)
+            return text
+
+        self.assertIn("数据已过期", preview())
+        self.assertNotIn("B001", preview())
+        self.upload(state="visible")
+        self.assertIn("第 1 页可见 1 笔，分页总数待核对", preview())
+        for state, word in (
+            ("login", "登录"),
+            ("slider", "滑块"),
+            ("hidden", "最小化"),
+            ("empty", "空表"),
+            ("incomplete", "清单不全"),
+        ):
+            self.now += 1
+            self.assertTrue(
+                self.upload(
+                    captured_at=self.now * 1000, state=state, page=0, count=0, rows=[]
+                ).json["ok"]
+            )
+            self.assertIn(word, preview())
+        self.assertFalse(self.get()[qn.KEY]["runs"])
+
+    def test_invalid_config_and_revision(self):
+        for bad in (
+            {"enabled": 1},
+            {"time": "24:00"},
+            {"stale_minutes": True},
+            {"stale_minutes": 31},
+            {"send_warnings": 1},
+            {"note": "@所有人"},
+            {"note": "字" * 25},
+            {"target_group": "陌生群"},
+            {"target_group": "", "enabled": True},
+            {"extra": True},
+        ):
+            self.assertEqual(self.save(**bad).status_code, 400, bad)
+        self.assertEqual(self.save(note="辛苦啦！").status_code, 200)
+        self.assertEqual(self.save().status_code, 400)
+        with p.store(self.db) as db:
+            self.assertEqual(
+                db.execute("SELECT actor FROM trace WHERE op='qianniuPrintSave'").fetchone()[0], 9
+            )
+
+    def test_queue_contract_and_audit(self):
+        self.save()
+        self.upload()
+        result = self.post("qianniuPrintPreview", is_test=True).json
+        self.assertFalse(result["warning"])
+        self.assertIn(
+            "B001 坑涧肉桂-SJ00900;100个;55MM×150MM × 1（快递单未打）", result["preview_text"]
+        )
+        self.assertEqual(self.trial().status_code, 400)
+        self.poll()
+        sent = self.trial().json
+        self.assertEqual(self.trial().status_code, 400)
+        self.assertIsNone(self.b(bagSilkscreenReminder=True, reminderCycle=True).json["job"])
+        job = validate(self.poll()["job"])
+        self.assertEqual(job["id"], sent["job_id"])
+        self.assertEqual(job["text"], result["preview_text"])
+        for op in ("checkTake", "take", "checkSubmit", "submit", "confirmed"):
+            reply = self.b(op, job)
+            self.assertTrue(reply.json["ok"], (op, reply.data))
+        self.assertEqual(self.get()[qn.KEY]["runs"][0]["status"], "confirmed")
+
+    def test_change_before_delivery_blocks_old_message(self):
+        self.save(send_warnings=True)
+        self.poll()
+        self.assertTrue(self.trial().json["ok"])
+        self.upload()
+        self.assertFalse(self.poll()["ok"])
+        self.assertEqual(self.get()[qn.KEY]["runs"][0]["status"], "review")
+
+    def test_schedule_default_dedupe_and_skip(self):
+        slot = qn.local(self.now).strftime("%H:%M")
+        self.poll()
+        self.upload()
+        qn.tick(self.db, self.now)
+        self.assertFalse(self.get()[qn.KEY]["runs"])
+        self.save(time=slot, enabled=True)
+        qn.tick(self.db, self.now + 60)
+        self.assertFalse(self.get()[qn.KEY]["runs"])
+        for _ in range(3):
+            qn.tick(self.db, self.now)
+        runs = self.get()[qn.KEY]["runs"]
+        self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0]["status"], "queued")
+        self.assertNotIn("试发", runs[0]["preview_text"])
+        self.now += 86400
+        qn.tick(self.db, self.now)
+        self.assertEqual(self.get()[qn.KEY]["runs"][0]["status"], "skipped")
+
+    def test_local_expiry_can_only_downgrade_and_never_renew(self):
+        first = self.upload().json
+        self.now += 300
+        self.heartbeat()
+        self.assertEqual(self.upload(state="stale", count=0, page=0, rows=[]).json, first)
+        self.assertEqual(self.upload().status_code, 409)
+        self.assertTrue(self.get()[qn.KEY]["is_stale"])
+
+    def test_formal_requires_verified_work_group_and_confirmation(self):
+        with p.store(self.db) as db:
+            cfg = p.reminder.settings(db)
+            cfg.update(
+                target_group="已验证工作群", formal=True, proved=True, room=6, room_revision=1
+            )
+            p.put(db, "reminder37", cfg)
+            directory = p.discovery.catalog(db)
+            directory["6"] = {
+                "room": 6,
+                "name": "已验证工作群",
+                "mode": "工作群",
+                "revision": 1,
+                "first": self.now,
+                "proof": "群聊",
+                "duty": False,
+            }
+            p.put(db, "directory25", directory)
+        self.assertEqual(self.save(target_group="已验证工作群").status_code, 200)
+        self.poll()
+        self.upload()
+        self.assertEqual(self.trial().status_code, 400)
+        self.assertEqual(
+            self.post("qianniuPrintTest", revision=1, confirmFormal=True).status_code, 200
+        )
+        self.assertEqual(self.poll()["job"]["room"], 6)
+
+    def test_before_grant_expiry_or_new_capture_stops_delivery(self):
+        self.save(stale_minutes=5)
+        self.upload(captured_at=(self.now - 295) * 1000)
+        self.poll()
+        self.trial()
+        job = self.poll()["job"]
+        self.assertTrue(self.b("take", job).json["ok"])
+        self.now += 5
+        self.assertFalse(self.b("submit", job).json["ok"])
+        self.assertEqual(self.get()[qn.KEY]["runs"][0]["status"], "review")

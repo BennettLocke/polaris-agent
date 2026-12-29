@@ -235,6 +235,8 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
             page.wait_for_timeout(750)
             assert [json.loads(p).get("alert") for p in payloads].count("slider") == 1
             assert len(payloads) == 7
+            stamps = [json.loads(raw)["captured_at"] for raw in payloads]
+            assert stamps == sorted(stamps) and min(stamps) >= http.started * 1000
             for secret in ("虚构", "13812345678", "12345678901234", "987654321", "neverSend"):
                 assert secret not in "".join(payloads) + text
         finally:

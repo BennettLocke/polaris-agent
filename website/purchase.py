@@ -29,6 +29,7 @@ import assurance33 as assurance
 import insights35 as insights
 import reminder37 as reminder
 import bag_reminder
+import qianniu_print
 import channel38 as channel38
 
 
@@ -89,6 +90,7 @@ def store(path):
             alerts.init(db)
             reminder.init(db)
             bag_reminder.init(db)
+            qianniu_print.init(db)
             channel38.init(db)
             center.recover_route_cases(db)
             for old in db.execute("""SELECT j.*, e.kind ekind FROM jobs j JOIN editor36 e ON j.id=e.job
@@ -500,6 +502,7 @@ def snapshot(db):
         duty=duty.state(db),
         discovery=discovery.state(db),
         workReminder=reminder.snapshot(db),
+        qianniuPrintReminder=qianniu_print.snapshot(db),
         bagReminder=bag_reminder.snapshot(db),
         channel38=channel38.snapshot(db),
         rooms=[dict(r,staff=insights.staff(db)) for r in rooms(db)],
@@ -517,6 +520,8 @@ def snapshot(db):
 
 
 def reminder_module(task):
+    if "qianniu_print" in task.get("work_reminder", {}):
+        return qianniu_print
     return bag_reminder if task.get("work_reminder", {}).get("bag_silkscreen") is True else reminder
 
 
@@ -729,7 +734,7 @@ def device(db, b, lookup):
             put(db,"desk24",desk)
         center.recovered(db)
         alerts.online(db, current)
-        put(db, "device", dict(version=b["worker"], client_version=b.get("client_version",""), at=current, station=b["station"],editor36=b.get("editor36") is True,ops33=b.get("ops33") is True,health33=health,ops31=b.get("ops31") is True,supplier30=b.get("supplier30") is True,cards29=b.get("cards29") is True,bagSilkscreenReminder=b.get("bagSilkscreenReminder") is True,reminderCycle=b.get("reminderCycle") is True,qianniu=b.get("qianniu") is True,channel38=b.get("channel38") is True))
+        put(db, "device", dict(version=b["worker"], client_version=b.get("client_version",""), at=current, station=b["station"],editor36=b.get("editor36") is True,ops33=b.get("ops33") is True,health33=health,ops31=b.get("ops31") is True,supplier30=b.get("supplier30") is True,cards29=b.get("cards29") is True,qianniuPrintReminder=b.get("qianniuPrintReminder") is True,bagSilkscreenReminder=b.get("bagSilkscreenReminder") is True,reminderCycle=b.get("reminderCycle") is True,qianniu=b.get("qianniu") is True,channel38=b.get("channel38") is True))
         channel38.deliver_pending(db, current)
     else:
         row = db.execute("SELECT * FROM jobs WHERE id=?", (b["id"],)).fetchone()
@@ -793,11 +798,12 @@ def device(db, b, lookup):
             AND NOT EXISTS(SELECT 1 FROM editor36 WHERE job=jobs.id AND (due>? OR NOT ? OR station<>?))
             AND (json_type(data,'$.report33') IS NULL OR ?)
             AND (json_type(data,'$.work_reminder') IS NULL OR
-                 CASE WHEN json_type(data,'$.work_reminder.bag_silkscreen') IS NULL THEN ? ELSE ? END)
+                 CASE WHEN json_type(data,'$.work_reminder.qianniu_print') IS NOT NULL THEN ?
+                      WHEN json_type(data,'$.work_reminder.bag_silkscreen') IS NULL THEN ? ELSE ? END)
             AND (json_type(data,'$.channel_reply') IS NULL OR ?)
             AND (json_type(data,'$.qianniu') IS NULL OR ?)
             ORDER BY (json_type(data,'$.report33') IS NOT NULL OR json_type(data,'$.work_reminder') IS NOT NULL OR json_type(data,'$.channel_reply') IS NOT NULL), (created+COALESCE(json_extract(data,'$.priority'),2)*20),rowid LIMIT 1""",
-            (pilot.get("batch"),pilot.get("batch"),current,current,b.get("editor36") is True,b["station"],b.get("ops33") is True,b.get("reminderCycle") is True,b.get("bagSilkscreenReminder") is True,b.get("channel38") is True,b.get("qianniu") is True)).fetchone()
+            (pilot.get("batch"),pilot.get("batch"),current,current,b.get("editor36") is True,b["station"],b.get("ops33") is True,b.get("qianniuPrintReminder") is True,b.get("reminderCycle") is True,b.get("bagSilkscreenReminder") is True,b.get("channel38") is True,b.get("qianniu") is True)).fetchone()
         if not row:
             has_pending = bool(db.execute("SELECT 1 FROM jobs WHERE state IN ('queued','reserved','submitted')").fetchone())
             return dict(ok=True, job=None, hasPending=has_pending)
@@ -827,7 +833,8 @@ def device(db, b, lookup):
             check(task["center31"]==center.target(db),"内部群已更改")
         if "work_reminder" in task:
             module = reminder_module(task)
-            capability = "bagSilkscreenReminder" if module is bag_reminder else "reminderCycle"
+            capability = {qianniu_print: qianniu_print.KEY, bag_reminder: "bagSilkscreenReminder",
+                          reminder: "reminderCycle"}[module]
             if not cfg(db,"device",{}).get(capability):return dict(ok=False,reason="upgrade")
             module.verify(db,row,task)
         elif "qianniu" in task:
@@ -955,6 +962,15 @@ def device_status(db, heartbeat, latest, vendors):
         except ValueError:
             status = "待核实"
     add("群路由", "提袋丝印工单提醒", bag["target_group"] or "未绑定", status)
+    printing = qianniu_print.settings(db)
+    status = "已关闭"
+    if printing["enabled"]:
+        try:
+            qianniu_print.resolve_destination(db, printing)
+            status = capability(qianniu_print.KEY)
+        except ValueError:
+            status = "待核实"
+    add("群路由", "千牛待打印快递清单", printing["target_group"] or "未绑定", status)
     switches = center.config(db)
     labels = [label for k, label in (("sent","送达"),("posted","入库"),("issue","异常")) if switches[k]]
     try:
@@ -1051,6 +1067,9 @@ def register(app, file, transaction, require):
             if op in ("dutySave","dutyTrial"):
                 with store(path) as db:
                     return jsonify(duty.configure(db,b,g.actor))
+            if op in ("qianniuPrintSave","qianniuPrintPreview","qianniuPrintTest"):
+                with store(path) as db:
+                    return jsonify(qianniu_print.admin(db,b,g.actor))
             if op in ("bagReminderSave","bagReminderPreview","bagReminderTest"):
                 return jsonify(bag_reminder.admin(path,b,g.actor))
             if op in ("reminderSave","reminderPreview","reminderTest"):
@@ -1104,7 +1123,7 @@ def register(app, file, transaction, require):
         b = g.body
         require(
             b.get("worker") in ("0.25.0",VERSION)
-            and b.get("op") in ("editorEvent","checkTake","checkSubmit","observe35","scan25","qianniu","channel38","dutyNew","dutyCheck","dutyStop","poll", "take", "submit", "confirmed", "uncertain","found","missing","multiple","unresolved")
+            and b.get("op") in ("editorEvent","checkTake","checkSubmit","observe35","scan25","qianniu","qianniuSnapshot","channel38","dutyNew","dutyCheck","dutyStop","poll", "take", "submit", "confirmed", "uncertain","found","missing","multiple","unresolved")
         )
         require(
             set(b)
@@ -1112,12 +1131,13 @@ def register(app, file, transaction, require):
                 {"op","worker","station","room","id","tag","kind","phase","since","attempt","eventId"} if b["op"]=="editorEvent"
                 else {"op","worker","station","room","id","tag","attempt"} if "attempt" in b and b["op"] in ("checkTake","take","missing","multiple","unresolved")
                 else {"op","worker","station","room","group","revision","config","events"} if b["op"]=="observe35"
+                else {"op","worker","station","snapshot"} if b["op"]=="qianniuSnapshot"
                 else {"op","worker","station","eventId","result"} if b["op"]=="qianniu"
                 else {"op","worker","station","scan","events"} if b["op"]=="scan25"
                 else {"op","worker","station","room","group","revision","token","sender","text","at"} if b["op"]=="channel38"
                 else ({"op","worker","station","room","anchor","window"}|({"revision"} if type(b.get("room")) is int and b["room"]>4 else set())) if b["op"].startswith("duty")
-                else ({"op","worker","station","desk","current"} | ({"watchdog"} if "watchdog" in b else set()) | ({"editor36"} if b.get("editor36") is True else set()) | ({"cards29"} if b.get("cards29") is True else set()) | ({"supplier30"} if b.get("supplier30") is True and b.get("cards29") is True else set()) | ({"ops31"} if b.get("ops31") is True and b.get("supplier30") is True else set()) | ({"ops33","health33"} if b.get("ops33") is True and b.get("ops31") is True else set()) | {k for k in ("reminder37", "reminderCycle", "bagSilkscreenReminder") if b.get(k) is True} | ({"qianniu"} if b.get("qianniu") is True else set()) | ({"channel38"} if b.get("channel38") is True else set())) if b["op"]=="poll" and "desk" in b
-                else ({"op", "worker", "station"} | ({"editor36"} if b.get("editor36") is True else set()) | {k for k in ("reminder37", "reminderCycle", "bagSilkscreenReminder") if b.get(k) is True} | ({"qianniu"} if b.get("qianniu") is True else set()) | ({"channel38"} if b.get("channel38") is True else set())) if b["op"] == "poll"
+                else ({"op","worker","station","desk","current"} | ({"watchdog"} if "watchdog" in b else set()) | ({"editor36"} if b.get("editor36") is True else set()) | ({"cards29"} if b.get("cards29") is True else set()) | ({"supplier30"} if b.get("supplier30") is True and b.get("cards29") is True else set()) | ({"ops31"} if b.get("ops31") is True and b.get("supplier30") is True else set()) | ({"ops33","health33"} if b.get("ops33") is True and b.get("ops31") is True else set()) | {k for k in ("reminder37", "reminderCycle", "bagSilkscreenReminder","qianniuPrintReminder") if b.get(k) is True} | ({"qianniu"} if b.get("qianniu") is True else set()) | ({"channel38"} if b.get("channel38") is True else set())) if b["op"]=="poll" and "desk" in b
+                else ({"op", "worker", "station"} | ({"editor36"} if b.get("editor36") is True else set()) | {k for k in ("reminder37", "reminderCycle", "bagSilkscreenReminder","qianniuPrintReminder") if b.get(k) is True} | ({"qianniu"} if b.get("qianniu") is True else set()) | ({"channel38"} if b.get("channel38") is True else set())) if b["op"] == "poll"
                 else {"op", "worker", "station", "room", "id", "tag"}
             )
         )
@@ -1141,6 +1161,7 @@ def register(app, file, transaction, require):
                     channel38.notify_worker()
                 return app.response_class(enc(res), mimetype="application/json")
             with store(path) as db:
+                if b["op"]=="qianniuSnapshot":return jsonify(qianniu_print.receive(db,b["snapshot"]))
                 if b["op"]=="qianniu":return jsonify(qianniu_event(db,b))
                 if b["op"]=="observe35":return jsonify(insights.receive(db,b))
                 if b["op"] == "poll":
@@ -1149,7 +1170,7 @@ def register(app, file, transaction, require):
                         b["client_version"] = build
                 result=device(db,b,lookup)
                 if b["op"]=="poll":
-                    result.update(layoutDiagnostics=True,qianniu=True,editor36=True,reminderCycle=True,bagSilkscreenReminder=True,channel38=True,duty=duty.state(db,True,request.headers.get("X-Global-Staff")=="1"),cards29=True,supplier30=True,ops31=True,ops33=True,ops351=True,ops352=True,ops353=True)
+                    result.update(layoutDiagnostics=True,qianniu=True,editor36=True,reminderCycle=True,bagSilkscreenReminder=True,qianniuPrintReminder=True,channel38=True,duty=duty.state(db,True,request.headers.get("X-Global-Staff")=="1"),cards29=True,supplier30=True,ops31=True,ops33=True,ops351=True,ops352=True,ops353=True)
                     result["watchdogAck"]=True
                     result["duty"]["learning35"]=insights.policy(db,result["duty"]["now"])
                     result["duty"]["channel38"]=channel38.policy(db)
