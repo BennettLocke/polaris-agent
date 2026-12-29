@@ -152,14 +152,14 @@ def safe_spec(value):
         r"[一-鿿A-Za-z0-9 +()【】,.:;_/×*%-]{1,40}", value
     ):
         return False
-    if (
-        re.search(
-            r"收件|收货|买家|地址|电话|手机|旺旺|备注|留言|联系|姓名|省|市|区|县|街道|小区|单元|门牌|"
-            r"先生|女士|微信|快递|物流|运单|订单|[路街巷村镇栋楼室]|[0-9]号|\d{5}",
-            value,
-        )
-        or len(re.findall(r"\d", value)) >= 10
-    ):
+    pack = re.fullmatch(
+        r"[一-鿿]{2,8}-[A-Za-z]{2}\d{5};\d{1,3}个;\d{1,3}[mM]{2}×\d{1,3}[mM]{2}", value
+    )
+    if re.search(
+        r"收件|收货|买家|地址|电话|手机|旺旺|备注|留言|联系|姓名|省|市|区|县|街道|小区|单元|门牌|"
+        r"先生|女士|微信|快递|物流|运单|订单|[路街巷村镇栋楼室]|[0-9]号",
+        value,
+    ) or (not pack and (re.search(r"\d{5}", value) or len(re.findall(r"\d", value)) >= 10)):
         return False
     return bool(re.search(r"[一-鿿A-Za-z]", value)) and (
         not re.fullmatch(r"[一-鿿]{1,3}", value) or bool(re.search("[茶盒袋罐装包纸膜色]", value))
@@ -224,6 +224,18 @@ def validate_live(msg):
             if extended:
                 validate_structure(diag)
         check(set(msg) == base)
+        return
+    if msg.get("state") == "visible":
+        check(set(msg) == base | {"page", "rows"})
+        integer(msg["page"], 1, 100)
+        check(type(msg["rows"]) is list and 0 < len(msg["rows"]) <= 100)
+        for row in msg["rows"]:
+            check(type(row) is dict and set(row) == {"order", "sku", "qty", "printing"})
+            integer(row["order"], 1, 100000)
+            if row["qty"] is not None:
+                integer(row["qty"], 1, 999)
+            check(row["sku"] is None or safe_spec(row["sku"]))
+            check(row["printing"] in ("unprinted", "printed", "partial", "issued", "unknown"))
         return
     check(
         set(msg) == base | {"page", "size", "pages", "total", "rows"} and msg["state"] == "orders"
@@ -307,6 +319,8 @@ def checklist(summary):
         lines.append(summary["提示"])
     if "诊断" in summary:
         lines.append(diagnostic_text(summary["诊断"]))
+    if "当前页明细" in summary:
+        lines.extend(summary["当前页明细"])
     if "待打印包裹数" not in summary:
         return "\n".join(lines + ["需人工核对，暂不报总数。"])
     items = summary.get("包裹明细")
@@ -346,11 +360,17 @@ class Batch:
             self.session = msg["session"]
             self.state = msg["state"]
             self.diagnostic = msg.get("diagnostic")
+            if self.state == "visible":
+                self.started = self.started or now
+                self.pages = {msg["page"]: msg}
+                return True
             if self.state != "orders":
                 # A slow page transition must hide totals while preserving earlier pages.
                 if self.state != "loading":
                     self.pages.clear()
                 return True
+            if any(p["state"] == "visible" for p in self.pages.values()):
+                self.pages.clear()
             if self.started is None:
                 self.started = now
             page = msg["page"]
@@ -382,6 +402,29 @@ class Batch:
             return dict(result, 状态="异常停读 " + self.alert)
         if self.mixed:
             return result
+        if self.state == "visible":
+            if now - self.started > TTL or day(now) != day(self.started):
+                return dict(result, 状态="数据过期")
+            labels = {
+                "unprinted": "快递单未打",
+                "printed": "快递单已打",
+                "partial": "部分打印",
+                "issued": "已取号未打",
+                "unknown": "打印状态不明",
+            }
+            page = next(iter(self.pages.values()))
+            codes = {}
+            lines = []
+            for row in page["rows"]:
+                code = codes.setdefault(row["order"], f"B{len(codes) + 1:03}")
+                lines.append(
+                    f"{code} {row['sku'] or '规格待核'} × {row['qty'] or '?'}（{labels[row['printing']]}）"
+                )
+            return dict(
+                result,
+                当前页明细=lines,
+                提示=f"第{page['page']}页可见 {len(codes)} 笔订单，包裹数及分页总数待核对",
+            )
         if self.diagnostic:
             result["诊断"] = self.diagnostic
         elif self.session and self.state != "orders":

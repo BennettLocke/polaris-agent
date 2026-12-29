@@ -205,14 +205,36 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
             assert "空表" in read()
             render(first, '<span class="next-pagination-item">1</span>')
             assert "pagination/invalid_pager" in read()
+            # Detached tables with no Fusion wrapper, no total and two independent print badges.
+            headers = (
+                "选择 标签 收件信息 备注 快递信息 合计 商品信息 付款时间 打印状态 重量 订单号 操作"
+            )
+            markup = (
+                "<section><div><table><thead><tr>"
+                + "".join(f"<th>{h}</th>" for h in headers.split())
+                + f"""</tr></thead></table></div><div><div><table><tbody><tr>
+                <td></td>{PRIVATE}{PRIVATE}{PRIVATE}<td>-</td><td>-</td>
+                <td><span>示例包装</span><span>示例泡袋-AB12345;50个;80mm×120mm</span>
+                <b>商家编码</b><i>internalSKU</i><span>x</span><span>2</span></td>
+                <td>-</td><td><span>未打快递单</span><span>已打发货单</span></td>
+                <td>-</td><td>1234567890123456789<span>复制</span></td><td></td>
+                </tr></tbody></table></div></div><table></table></section>
+                <div class="next-pagination"><span class="next-pagination-item next-current">1</span>
+                <span class="next-pagination-size-selector">每页显示200</span></div>"""
+            )
+            page.evaluate("html => document.body.innerHTML=html", markup)
+            visible = read()
+            assert "示例泡袋-AB12345;50个;80mm×120mm × 2（快递单未打）" in visible
+            assert "清单不全" in visible and "已核实总包裹数" not in visible
+            assert "internalSKU" not in payloads[-1]
             page.evaluate(
                 "document.body.insertAdjacentHTML('beforeend','<div id=nocaptcha>滑块</div>')"
             )
             assert "异常停读 slider" in read()
-            page.evaluate("document.querySelector('input').hidden=false")
+            page.evaluate("document.body.dataset.block = 'login'")
             page.wait_for_timeout(750)
             assert [json.loads(p).get("alert") for p in payloads].count("slider") == 1
-            assert len(payloads) == 6
+            assert len(payloads) == 7
             for secret in ("虚构", "13812345678", "12345678901234", "987654321", "neverSend"):
                 assert secret not in "".join(payloads) + text
         finally:

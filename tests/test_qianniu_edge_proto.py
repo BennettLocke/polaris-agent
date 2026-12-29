@@ -501,3 +501,26 @@ def test_live_product_and_structure():
     b.accept(live_page(2, sku="金色铝箔泡袋100只"), NOW)
     text = r.checklist(b.summary(NOW))
     assert "武夷岩茶礼盒250g×2罐 × 2" in text and "金色铝箔泡袋100只 × 2" in text
+
+
+def test_visible_print_tool_is_not_a_package_total():
+    b = r.Batch()
+    sku = "示例泡袋-AB12345;50个;80mm×120mm"
+    item = {"order": 1, "sku": sku, "qty": 2, "printing": "unprinted"}
+    msg = {
+        "filter": "fusion",
+        "session": live_page()["session"],
+        "state": "visible",
+        "page": 1,
+        "rows": [item],
+    }
+    for bad in ("示例泡袋-AB13812345678;50个;80mm×120mm", "地址-AB12345;50个;80mm×120mm"):
+        with pytest.raises(ValueError):
+            b.accept(msg | {"rows": [item | {"sku": bad}]}, NOW)
+    b.accept(msg, NOW)
+    summary = b.summary(NOW)
+    assert "待打印包裹数" not in summary and summary["状态"] == "清单不全"
+    assert f"B001 {sku} × 2（快递单未打）" in r.checklist(summary)
+    assert b.summary(NOW + 301)["状态"] == "数据过期"
+    b.accept(live_page(2), NOW)
+    assert b.summary(NOW)["状态"] == "清单不全"
