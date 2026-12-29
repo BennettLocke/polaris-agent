@@ -21,7 +21,7 @@ function visibleGate(doc) {
   const route = () => !live || orderRoute(location.href);
   if (!route() || !await chrome.runtime.sendMessage("ready").catch(() => false)) return;
   const read = live && fusionReader();
-  let timer, deadline, last, stopped = false;
+  let timer, deadline, last, waitingForRows = false, stopped = false;
   const observer = new MutationObserver(changed);
   function stop(alert) {
     if (stopped) return;
@@ -38,13 +38,20 @@ function visibleGate(doc) {
     if (gate) { stop(gate); return true; }
     return false;
   }
-  function changed() {
+  function changed(records) {
     if (blocked()) return;
+    // While waiting for data, unrelated animation attributes must not keep
+    // postponing a pending read of newly inserted order rows.
+    if (waitingForRows && timer && records?.every(record =>
+      record.type === "attributes" && !record.target.closest(
+        "table,.next-table,.next-table-body,.next-pagination,.order-card,.order-item,[role=row]"
+      ))) return;
     clearTimeout(timer);
     if (live && !deadline) deadline = setTimeout(() => collect(true), 4000);
     timer = setTimeout(() => collect(false), live ? 500 : 150);
   }
   async function collect(unstable) {
+    if (!unstable) timer = null;
     clearTimeout(deadline);
     deadline = null;
     if (blocked()) return;
@@ -57,6 +64,7 @@ function visibleGate(doc) {
         page = readFakePage(tables[0]);
       }
     } catch { return stop("error"); }
+    waitingForRows = page.diagnostic?.reason === "no_rows";
     const signature = JSON.stringify(page);
     if (signature === last) return;
     last = signature;

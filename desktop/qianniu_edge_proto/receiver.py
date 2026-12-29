@@ -132,21 +132,71 @@ def aggregate(rows, today):
 
 
 LIVE_FIELDS = {"order", "parcel", "sku", "qty", "printing", "status", "paid", "due"}
-SPEC = r"(?:[黑白红蓝绿黄粉灰紫橙棕]|米白|藏青)色(?: (?:XXS|XS|S|M|L|XL|XXL|XXXL|均码))?"
+TABLE_CLASSES = {
+    "next-table",
+    "next-table-header",
+    "next-table-body",
+    "next-table-lock-left",
+    "next-table-lock-right",
+    "next-table-fixed-left",
+    "next-table-fixed-right",
+    "order-card",
+    "order-item",
+}
+DOM_COUNTS = {"nextRowCount", "roleRowCount", "iframeCount", "cardCount"}
+TABLE_COUNTS = {"thCount", "trCount", "tbodyTrCount", "tdMaxInRow"}
+
+
+def safe_spec(value):
+    if not isinstance(value, str) or not re.fullmatch(
+        r"[一-鿿A-Za-z0-9 +()【】,.:;_/×*%-]{1,40}", value
+    ):
+        return False
+    if (
+        re.search(
+            r"收件|收货|买家|地址|电话|手机|旺旺|备注|留言|联系|姓名|省|市|区|县|街道|小区|单元|门牌|"
+            r"先生|女士|微信|快递|物流|运单|订单|[路街巷村镇栋楼室]|[0-9]号|\d{5}",
+            value,
+        )
+        or len(re.findall(r"\d", value)) >= 10
+    ):
+        return False
+    return bool(re.search(r"[一-鿿A-Za-z]", value)) and (
+        not re.fullmatch(r"[一-鿿]{1,3}", value) or bool(re.search("[茶盒袋罐装包纸膜色]", value))
+    )
+
+
+def validate_structure(diag):
+    for field in DOM_COUNTS:
+        integer(diag[field], 0, 9999)
+    tables = diag["tableSummaries"]
+    check(type(tables) is list and len(tables) == min(diag["tablesCount"], 12))
+    for table in tables:
+        check(type(table) is dict and set(table) == TABLE_COUNTS | {"topClasses"})
+        for field in TABLE_COUNTS:
+            integer(table[field], 0, 9999)
+        names = table["topClasses"]
+        check(type(names) is list and len(names) <= len(TABLE_CLASSES))
+        check(all(isinstance(n, str) and n in TABLE_CLASSES for n in names))
 
 
 REASONS = {
-    "table": "dom_busy no_table no_header columns multiple_bodies multiple_tables table_busy no_rows",
+    "table": "dom_busy no_table no_header columns multiple_bodies multiple_tables table_busy no_rows card_shape",
     "pagination": "invalid_pager multiple_pagers empty_row single_cell no_pager row_limit",
     "rows": "row_shape order_id cell",
 }
 
 
 def diagnostic_text(diag):
-    return (
+    text = (
         f"{diag['stage']}/{diag['reason']} "
         f"tablesCount={diag['tablesCount']} rowsCount={diag['rowsCount']}"
     )
+    if "tableSummaries" in diag:
+        text += " " + json.dumps(
+            {k: diag[k] for k in sorted(DOM_COUNTS | {"tableSummaries"})}, separators=(",", ":")
+        )
+    return text
 
 
 def validate_live(msg):
@@ -161,13 +211,18 @@ def validate_live(msg):
         if "diagnostic" in msg:
             base.add("diagnostic")
             diag = msg["diagnostic"]
-            check(
-                type(diag) is dict and set(diag) == {"stage", "reason", "tablesCount", "rowsCount"}
-            )
+            fields = {"stage", "reason", "tablesCount", "rowsCount"}
+            check(type(diag) is dict)
+            extended = "tableSummaries" in diag
+            if extended:
+                fields |= DOM_COUNTS | {"tableSummaries"}
+            check(set(diag) == fields)
             check(isinstance(diag["stage"], str) and diag["stage"] in REASONS)
             check(diag["reason"] in REASONS[diag["stage"]].split())
             integer(diag["tablesCount"], 0, 999)
             integer(diag["rowsCount"], 0, 9999)
+            if extended:
+                validate_structure(diag)
         check(set(msg) == base)
         return
     check(
@@ -185,7 +240,7 @@ def validate_live(msg):
         if row["qty"] is not None:
             integer(row["qty"], 1, 999)
         sku = row["sku"]
-        check(sku is None or (isinstance(sku, str) and re.fullmatch(SPEC, sku)))
+        check(sku is None or (safe_spec(sku)))
         check(row["printing"] in ("none", "printed", "partial", "issued", "unknown"))
         check(row["status"] in ("pending", "skip", "unknown"))
         for key in ("paid", "due"):

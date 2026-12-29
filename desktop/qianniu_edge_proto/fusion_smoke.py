@@ -17,7 +17,7 @@ PRIVATE = '<td class="private">虚构姓名 13812345678</td>'
 SHELL = f"""
 <div role="alert" hidden>登录</div><input type="password" hidden>
 <div class="next-loading-tip">unrelated</div>
-<table><tbody><tr><td>筛选</td></tr></tbody></table>
+<iframe hidden srcdoc=""></iframe>
 <div class="next-table">
 <div class="next-table-header"><table>{HEAD}</table></div>
 <div class="next-table-body"><table><tbody id="rows"></tbody></table></div>
@@ -108,13 +108,27 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
                     [rows, pager],
                 )
 
-            assert "table/no_rows tablesCount=4 rowsCount=0" in read()
-            render('<tr class="first last no-hover"><td colspan="12">暂无数据</td></tr>')
-            assert "空表" in read()
+            assert "table/no_rows tablesCount=3 rowsCount=0" in read()
+            diag = json.loads(payloads[-1])["diagnostic"]
+            assert diag["iframeCount"] == 1 and diag["tableSummaries"][0]["thCount"] == 12
+            assert diag["tableSummaries"][2]["tdMaxInRow"] == 1
             today = day(http.started)
-            first = order(1, today, "未打印", grouped=True) + order(2, today, "已打印")
-            render(first, PAGER.format(1))
+            first = order(1, today, "未打印", "武夷岩茶礼盒250g×2罐", grouped=True) + order(
+                2, today, "已打印"
+            )
+            page.evaluate(
+                """([rows, pager]) => {
+                const timer = setInterval(() => document.body.dataset.tick = Date.now(), 50);
+                setTimeout(() => {
+                    document.querySelector('#rows').innerHTML = rows;
+                    document.querySelector('.next-pagination').innerHTML = pager;
+                }, 700);
+                setTimeout(() => clearInterval(timer), 3500);
+            }""",
+                [first, PAGER.format(1)],
+            )
             assert "清单不全" in read()
+            assert json.loads(payloads[-1])["state"] == "orders"
             # Exercise the same parser separately in the page world with a tripwire.
             page.add_script_tag(path=str(EXT / "fusion.js"))
             assert page.evaluate("""() => {
@@ -130,6 +144,30 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
                 root.className = 'custom-table';
                 const fallback = read(document);
                 root.className = 'next-table';
+                const bodyBox = root.querySelector('.next-table-body');
+                root.after(bodyBox);
+                const sibling = read(document);
+                root.append(bodyBox);
+                const bodyTable = bodyBox.querySelector('table');
+                const orderRows = [...bodyTable.rows];
+                bodyTable.remove();
+                for (const group of [orderRows.slice(0,2),orderRows.slice(2)]) {
+                    const sub = document.createElement("table");
+                    sub.createTBody().append(...group.map(r => r.cloneNode(true)));
+                    bodyBox.append(sub);
+                }
+                const cards = read(document);
+                const div = document.createElement("div");
+                div.className = "order-card";
+                for (const td of orderRows[2].cells) {
+                    const cell = document.createElement("div");
+                    cell.className = "order-cell " + td.className;
+                    cell.append(...[...td.childNodes].map(n => n.cloneNode(true)));
+                    div.append(cell);
+                }
+                bodyBox.replaceChildren(div);
+                const divCard = read(document);
+                bodyBox.replaceChildren(bodyTable);
                 const clone = root.cloneNode(true);
                 root.after(clone);
                 const conflict = read(document);
@@ -147,6 +185,9 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
                 body.innerHTML = originalRows;
                 return privateReads === 0 && split.rows.length === 3 &&
                     JSON.stringify(split) === JSON.stringify(fallback) &&
+                    JSON.stringify(split) === JSON.stringify(sibling) &&
+                    JSON.stringify(split) === JSON.stringify(cards) &&
+                    divCard.rows.length === 1 && divCard.rows[0].printing === "printed" &&
                     conflict.diagnostic.reason === 'multiple_tables' &&
                     JSON.stringify(split) === JSON.stringify(single) &&
                     JSON.stringify(single) === JSON.stringify(wrapped) &&
@@ -158,8 +199,10 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
             )
             text = read()
             print(text)
-            assert "红色 M × 2、蓝色 L × 1" in text and "总包裹数 1" in text
+            assert "武夷岩茶礼盒250g×2罐 × 2、蓝色 L × 1" in text and "总包裹数 1" in text
             assert "部分打印" in text and "已取号未打" in text and "规格待核" in text
+            render('<tr class="first last no-hover"><td colspan="12">暂无数据</td></tr>')
+            assert "空表" in read()
             render(first, '<span class="next-pagination-item">1</span>')
             assert "pagination/invalid_pager" in read()
             page.evaluate(

@@ -450,3 +450,54 @@ def test_fusion_diagnostics():
             batch.accept(dict(msg, diagnostic=diag | bad), NOW)
     batch.accept(live_page(), NOW)
     assert "诊断" not in batch.summary(NOW)
+
+
+def test_live_product_and_structure():
+    b = r.Batch()
+    table = {
+        "thCount": 12,
+        "trCount": 1,
+        "tbodyTrCount": 0,
+        "tdMaxInRow": 0,
+        "topClasses": ["next-table-header"],
+    }
+    diag = {
+        "stage": "table",
+        "reason": "no_rows",
+        "tablesCount": 1,
+        "rowsCount": 0,
+        "tableSummaries": [table],
+        "roleRowCount": 0,
+        "nextRowCount": 0,
+        "iframeCount": 1,
+        "cardCount": 0,
+    }
+    msg = {
+        "filter": "fusion",
+        "session": live_page()["session"],
+        "state": "loading",
+        "diagnostic": diag,
+    }
+    assert b.accept(msg, NOW)
+    assert "next-table-header" in r.checklist(b.summary(NOW))
+    for bad in (
+        {"topClasses": ["buyer-123"]},
+        {"trCount": True},
+        {"tdMaxInRow": 10000},
+        {"text": "私密"},
+    ):
+        with pytest.raises(ValueError):
+            b.accept(msg | {"diagnostic": diag | {"tableSummaries": [table | bad]}}, NOW)
+    for name in (
+        "礼盒138-1234-5678",
+        "礼盒福建省福州市",
+        "泡袋长安路8号",
+        "礼盒" * 21,
+        "泡袋备注王某",
+    ):
+        with pytest.raises(ValueError):
+            b.accept(live_page(sku=name), NOW)
+    b.accept(live_page(sku="武夷岩茶礼盒250g×2罐"), NOW)
+    b.accept(live_page(2, sku="金色铝箔泡袋100只"), NOW)
+    text = r.checklist(b.summary(NOW))
+    assert "武夷岩茶礼盒250g×2罐 × 2" in text and "金色铝箔泡袋100只 × 2" in text
