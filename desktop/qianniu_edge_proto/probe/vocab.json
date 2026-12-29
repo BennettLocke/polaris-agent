@@ -1,0 +1,15 @@
+{
+  "paths": [
+    "https://qn.taobao.com/home.htm/qn-order",
+    "https://trade.taobao.com/trade/itemlist/list_sold_items.htm",
+    "https://trade.taobao.com/trade/itemlist/list_sold_items",
+    "https://wuliu.taobao.com/user/order_list_new.htm",
+    "https://wuliu.taobao.com/user/order_list.htm",
+    "https://wuliu.taobao.com/user/batch_consign.htm"
+  ],
+  "classes": ["next-table","next-table-row","next-table-body","next-table-inner","next-table-header","ant-table","ant-table-row","order-list","order-item","order-row","order-table","table","row","list","pagination","next-pagination","ant-pagination","next-pagination-total","next-pagination-pages","active","disabled"],
+  "data": ["data-id","data-key","data-index","data-order-id","data-row-key","data-spm","data-page","data-testid","data-status"],
+  "headers": ["商品","宝贝","商品信息","宝贝信息","单价","数量","实付款","交易状态","订单状态","打印状态","物流状态","操作","交易操作","订单编号","规格","发货时间","订单信息"],
+  "pagers": ["共#条","共#页","共#笔","共#个订单","共#条记录","#/#","第#页","每页#条","#条/页","上一页","下一页","#"],
+  "badges": ["待发货","已发货","未打印","已打印","部分打印","已取号","未取号","退款中","已取消","买家已付款","等待卖家发货","交易关闭"]
+}
