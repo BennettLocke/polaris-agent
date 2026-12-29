@@ -110,7 +110,7 @@ static class Host {
 #else
                 using(var ui=new Console28(args[2],args[3]!="show")){
                     if(args[3]=="watch")ui.WatchStart=true;
-                    ui.RunDesktop();
+                    Application.Run(ui);
                 }
                 if(Restart=="")return 0;
                 new Slots(Root).Write(args[2]+".next",Restart);

@@ -36,7 +36,7 @@ static class Quality {
                     System.Windows.Forms.Application.Exit();
                 };
                 timer.Start();
-                ui.RunDesktop();timer.Dispose();
+                System.Windows.Forms.Application.Run(ui);timer.Dispose();
             }
             return 0;
         }
