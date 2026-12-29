@@ -150,6 +150,61 @@ function bodyRows(root, table, names, diag) {
   return groups.length ? groups.flat() : same;
 }
 
+// The print tool renders three separate, unclassified tables inside a shared wrapper.
+// Bind only its distinctive layout. Never search arbitrary cells for an order number.
+function printToolBody(table, names) {
+  if (names.length !== 12 || names[2] !== "收件信息" || names[5] !== "合计" ||
+      !names[6].includes("商品") || privateHeader.test(names[6]) ||
+      names[7] !== "付款时间" || names[8] !== "打印状态" || names[10] !== "订单号") return null;
+  const tables = [...table.ownerDocument.querySelectorAll("table")];
+  if (tables.length !== 3 || tables[0] !== table || tables[2].rows.length ||
+      tables[1].tHead || tables[1].closest("td,th," + fixed)) return null;
+  let wrapper = table.parentElement;
+  for (let depth = 0; wrapper && depth < 5; depth++, wrapper = wrapper.parentElement) {
+    if (wrapper.matches("body,html")) break;
+    if (wrapper.contains(tables[1])) {
+      const rows = [...tables[1].tBodies].flatMap(b => [...b.rows]);
+      if (rows.length && rows.every(r => r.cells.length === 12 &&
+          [...r.cells].every(c => c.rowSpan === 1 && c.colSpan === 1))) return rows;
+      break;
+    }
+  }
+  return null;
+}
+
+function tokens(cell) {
+  if (cell.querySelector("table")) throw Error();
+  const walker = cell.ownerDocument.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+  const values = [];
+  let node;
+  while ((node = walker.nextNode())) {
+    const text = node.nodeValue.normalize("NFKC").trim();
+    if (text) values.push(text);
+    if (values.length > 48 || text.length > 256) throw Error();
+  }
+  return values;
+}
+
+function printToolItem(values) {
+  const marker = values.indexOf("商家编码");
+  const variant = values[1];
+  const quantity = values.at(-1);
+  if (marker !== 2 || !/^[x×*]$/i.test(values.at(-2)) || !/^[1-9]\d{0,2}$/.test(quantity) ||
+      values.filter(v => /^[x×*]$/i.test(v)).length !== 1) return {sku:null,qty:null};
+  // Model, pack size and dimensions are separate short numeric fields.
+  const pack = /^[一-鿿]{2,8}-[A-Za-z]{2}\d{5};\d{1,3}个;\d{1,3}mm×\d{1,3}mm$/i;
+  const sku = pack.test(variant) && !privateHeader.test(variant) &&
+    !/[省市区县路街巷村镇栋楼室]|先生|女士|微信/.test(variant) ? variant : spec(variant);
+  return {sku, qty:Number(quantity)};
+}
+
+function expressState(values) {
+  const labels = values.filter(v => v.includes("快递单"));
+  if (labels.length !== 1) return "unknown";
+  return new Map([["未打快递单","unprinted"],["已打快递单","printed"],["快递单未打","unprinted"],["快递单已打","printed"],
+    ["快递单部分打印","partial"],["快递单已取号未打","issued"]]).get(labels[0]) || "unknown";
+}
+
 function tableParts(doc, diag) {
   const matches = [];
   const top = el => !el.closest("td,th," + fixed);
@@ -175,8 +230,9 @@ function tableParts(doc, diag) {
       const map = columns(names);
       if (map.order == null || map.print == null) continue;
       const table = header.closest("table");
-      const rows = bodyRows(root, table, names, diag);
-      matches.push({root, map, width:names.length, rows, combined:/单价/.test(names[map.qty])});
+      const detached = printToolBody(table, names);
+      const rows = detached || bodyRows(root, table, names, diag);
+      matches.push({root, map, printTool:!!detached, width:names.length, rows, combined:/单价/.test(names[map.qty])});
     }
   }
   if (matches.length > 1) {
@@ -263,6 +319,16 @@ function fusionReader() {
       if (!pager) return report("incomplete", "no_pager");
       if (rows.length > 100) return report("incomplete", "row_limit");
       const {page, size, total, pages} = pager;
+      if (parts.printTool && Number.isSafeInteger(page) && page > 0 && page <= 100) {
+        const items = rows.map(row => {
+          const cells = row.cells;
+          const ids = tokens(cells[10]).filter(t => /^\d{5,30}$/.test(t));
+          if (ids.length !== 1) throw Error();
+          return {order:alias(ids[0]), ...printToolItem(tokens(cells[6])),
+            printing:expressState(tokens(cells[8]))};
+        });
+        return {...snapshot("visible"), page, rows:items};
+      }
       const n = Math.ceil(total / size);
       if (![page,size,total,n].every(x => Number.isSafeInteger(x) && x > 0) ||
           page > n || n > 100 || size > 100 || (pages !== null && pages !== n)) return report("incomplete");
@@ -305,4 +371,4 @@ function fusionReader() {
     } catch { return report("incomplete"); }
   };
 }
-if (typeof module !== "undefined") module.exports = {columns, spec, printing, align};
+if (typeof module !== "undefined") module.exports = {columns, spec, printing, align, printToolItem, expressState};

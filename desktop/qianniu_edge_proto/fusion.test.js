@@ -52,3 +52,16 @@ test("product titles survive but private values are checked before shortening", 
     assert.equal(spec(value), null);
   }
 });
+
+test("separate express and delivery slip state and ignore merchant code", () => {
+  const {expressState, printToolItem} = require("./extension/fusion.js");
+  assert.equal(expressState(["未打快递单", "已打发货单"]), "unprinted");
+  assert.equal(expressState(["已打快递单", "未打发货单"]), "printed");
+  assert.equal(expressState(["未打发货单"]), "unknown");
+  const sku = "示例泡袋-AB12345;50个;80mm×120mm";
+  const tokens = ["茶叶包装", sku, "商家编码", "internal", "x", "2"];
+  assert.deepEqual(printToolItem(tokens), {sku, qty:2});
+  assert.equal(printToolItem([...tokens,"x","3"]).qty,null);
+  tokens[1] = "泡袋13812345678";
+  assert.equal(printToolItem(tokens).sku,null);
+});
