@@ -101,7 +101,8 @@ def main():
         pointer=data/"versions.json"
         old,up="0.29.0","0.29.1"
         (data/"scenario").write_text("tray")
-        assert run()==0
+        rc=run()
+        assert rc==0,(rc,(data/"events.log").read_text() if (data/"events.log").exists() else "")
         recall_ms = int((data/"tray-ok").read_text())
         print("tray OK, WM_HOTKEY recall", recall_ms, "ms", flush=True)
         assert recall_ms < 100

@@ -65,6 +65,9 @@ sealed partial class Console28 : IMessageFilter {
         WindowState=FormWindowState.Normal;
         var area=Screen.PrimaryScreen.WorkingArea;
         Location=new Point(area.Left+Math.Max(0,(area.Width-Width)/2),area.Top+Math.Max(0,(area.Height-Height)/2));
+#if !QA28
+        if(trayStart){Opacity=1;ShowInTaskbar=true;}
+#endif
         Show();TopMost=true;Activate();TopMost=false;
     }
 #if QA28
@@ -137,7 +140,7 @@ sealed partial class Console28 : IMessageFilter {
                 transition||migrating||desk.Editing||Control.MouseButtons!=MouseButtons.None||
                 (desk.Visible&&desk.ContainsFocus&&desk.ActiveControl is TextBoxBase)))Hide();
 #if !PREVIEW
-            try{guard.Tick(now);GuardStatus();}
+            try{if(!service.Protected){guard.Tick(now);GuardStatus();}}
             catch{layoutStatus.Text="暂时无法检查窗口，将重试";}
 #endif
         };
@@ -156,6 +159,9 @@ sealed partial class Console28 : IMessageFilter {
         }catch{info.Text="无法保存，请填写完整 HTTPS 地址，以 /latest.json 结尾。";}
     }
     async void CheckOnline(){
+#if !PREVIEW
+        if(service.Protected&&!Visible)return;
+#endif
         if(checking||transition||closing||pending!=null||elapsed.ElapsedMilliseconds<nextCheck)return;
         nextCheck=elapsed.ElapsedMilliseconds+30*60*1000;
         checking=true;

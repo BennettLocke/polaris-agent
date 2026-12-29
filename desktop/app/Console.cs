@@ -325,7 +325,7 @@ sealed partial class Console28 : Form {
                 (k.GetValue(StartupName) as string)=="\""+Host.StartPath+"\" --tray";
             startup.CheckedChanged+=SetBoot;
         }
-        if(trayStart){Hide();Opacity=1;ShowInTaskbar=true;}
+        if(trayStart)Hide();
         opened=true;
 #if !PREVIEW && !QA28
         if(service.Available){
