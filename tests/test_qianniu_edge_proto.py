@@ -218,3 +218,53 @@ def test_http():
         finally:
             http.shutdown()
             thread.join()
+
+
+def test_probe_one_shot(tmp_path):
+    from desktop.qianniu_edge_proto import probe_receiver as probe
+
+    with probe.prepare(tmp_path) as http:
+        manifest = json.loads((tmp_path / "schema-extension" / "manifest.json").read_text())
+        assert manifest["permissions"] == ["storage"]
+        assert manifest["host_permissions"] == ["http://127.0.0.1/*"]
+        assert manifest["content_scripts"][0]["world"] == "ISOLATED"
+        assert http.batch.accept({"alert": "error"}, NOW)
+        assert not http.batch.accept({"alert": "error"}, NOW)
+        assert json.loads((tmp_path / "schema_probe.json").read_text()) == {"alert": "error"}
+        with pytest.raises(FileExistsError):
+            probe.prepare(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"path": "/home.htm/qn-order/123456"},
+        {"extra": "secret"},
+        {"rows": [{"classes": [], "data": ["data-secret"]}]},
+        {"tables": [{"classes": ["secret"], "data": []}]},
+        {"headers": ["secret"]},
+        {"totals": ["共123456条"]},
+        {"badges": ["secret"]},
+        {"pagination": [{"classes": [], "data": [], "title": "secret"}]},
+        {"headers": ["商品"] * 13},
+        {"alert": "secret"},
+    ],
+)
+def test_probe_strict_schema(tmp_path, bad):
+    from desktop.qianniu_edge_proto import probe_receiver as probe
+
+    capture = probe.Capture(tmp_path / "schema_probe.json")
+    msg = {
+        "path": "/home.htm/qn-order",
+        "tables": [],
+        "rows": [],
+        "pagination": [],
+        "headers": ["商品"],
+        "totals": ["共#条"],
+        "badges": ["待发货"],
+    }
+    with pytest.raises(ValueError):
+        capture.accept(msg | bad, NOW)
+    assert not capture.path.exists()
+    assert capture.accept(msg, NOW)
+    assert json.loads(capture.path.read_text(encoding="utf8")) == msg
