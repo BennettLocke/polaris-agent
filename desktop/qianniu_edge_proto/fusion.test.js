@@ -41,3 +41,14 @@ test("same route policy for content script and worker", () => {
   for (const path of ["", "#/settings", "?next=/qn-order"]) assert.equal(route(base + path), false);
   assert.equal(route("https://example.org/home.htm/qn-order"), false);
 });
+
+test("product titles survive but private values are checked before shortening", () => {
+  for (const name of ["武夷岩茶礼盒250g×2罐","金色铝箔泡袋100只","牛皮纸自封袋"]) {
+    assert.equal(spec(name),name);
+  }
+  assert.equal(spec("茶叶礼盒".repeat(12)).length,40);
+  for (const value of ["茶叶礼盒".repeat(11)+"13912345678","泡袋138-1234-5678",
+    "礼盒福建省福州市","茶叶幸福路8号","茶叶备注张三","茶叶微信ABC"]) {
+    assert.equal(spec(value), null);
+  }
+});

@@ -17,7 +17,7 @@ function columns(headers) {
   const fields = {
     order:/^(订单号|订单编号|交易编号)$/, print:/打印状态|是否打印|面单状态/,
     paid:/付款时间|支付时间/, total:/^合计/, due:/最晚发货|发货期限|承诺发货/,
-    product:/商品信息|宝贝信息|^(商品|宝贝)$/, sku:/规格|SKU|商品属性/i,
+    product:/^(商品|宝贝)(信息|名称|详情|明细)?$/, sku:/规格|SKU|商品属性/i,
     qty:/数量|件数/, waybill:/运单|物流单号|快递单号|取号/, logistics:/^物流(信息|状态)?$/,
     status:/交易状态|订单状态|发货状态|^状态$/, parcel:/^包裹(号|编号)$/,
     after:/售后|退款状态/
@@ -33,11 +33,15 @@ function columns(headers) {
   return result;
 }
 
-// Emit only controlled tokens, even when a product title contains a name or an address.
+// Check the entire normalized product value before shortening it for display.
 function spec(value) {
-  if (privateHeader.test(value) || /\d/.test(value)) return null;
+  value = value.normalize("NFKC").trim();
+  if (privateHeader.test(value) || /省|市|区|县|街道|小区|单元|门牌|先生|女士|微信|收货|收件|快递|物流|运单|订单|[路街巷村镇栋楼室]|[0-9]号/.test(value) ||
+      !/^[一-鿿A-Za-z0-9 +()【】,.:;_/×*%-]+$/.test(value) ||
+      !/[一-鿿A-Za-z]/.test(value.slice(0,40)) || /\d{5}/.test(value) || value.replace(/[^\d]/g,"").length >= 10) return null;
   const match = value.match(/^(?:颜色(?:分类)?:?)?(黑|白|红|蓝|绿|黄|粉|灰|紫|橙|棕|米白|藏青)色?[,;/]?(?:尺码:?)?(XXS|XS|S|M|L|XL|XXL|XXXL|均码)?$/i);
-  return match ? (match[1] + "色" + (match[2] ? " " + match[2].toUpperCase() : "")) : null;
+  return match ? (match[1] + "色" + (match[2] ? " " + match[2].toUpperCase() : "")) :
+    (/^[一-鿿]{1,3}$/.test(value) && !/[茶盒袋罐装包纸膜色]/.test(value) ? null : value.slice(0,40));
 }
 
 function printing(value, waybill) {
@@ -61,9 +65,93 @@ function pagination(root) {
   };
 }
 
+const fixed = ".next-table-fixed-left,.next-table-fixed-right,.next-table-lock-left,.next-table-lock-right";
+const cardSelector = '.next-table-row,[role="row"],.order-card,.order-item';
+function structure(doc) {
+  const count = selector => Math.min(9999, doc.querySelectorAll(selector).length);
+  return {
+    nextRowCount:count(".next-table-row"), roleRowCount:count('[role="row"]'),
+    iframeCount:count("iframe"), cardCount:count(".order-card,.order-item"),
+    tableSummaries:[...doc.querySelectorAll("table")].slice(0,12).map(table => {
+      const rows = [...table.rows];
+      const topClasses = ["next-table","next-table-header","next-table-body","next-table-lock-left",
+        "next-table-lock-right","next-table-fixed-left","next-table-fixed-right","order-card","order-item"]
+        .filter(name => table.closest("." + name));
+      return {topClasses, thCount:Math.min(9999, rows.reduce((n,r) => n + r.querySelectorAll(":scope > th").length,0)),
+        trCount:Math.min(9999,rows.length),
+        tbodyTrCount:Math.min(9999,[...table.tBodies].reduce((n,b) => n + b.rows.length,0)),
+        tdMaxInRow:Math.min(9999,rows.reduce((n,r) => Math.max(n,r.querySelectorAll(":scope > td").length),0))};
+    })
+  };
+}
+
+function bodyRows(root, table, names, diag) {
+  const top = el => !el.closest("td,th," + fixed);
+  const width = names.length;
+  const same = [...table.tBodies].flatMap(b => [...b.rows]);
+  if (same.some(row => row.cells.length > 1)) return same;
+  // Prefer a named body, including a sibling of a detached header wrapper.
+  const scopes = [...root.querySelectorAll(".next-table-body")].filter(top);
+  if (!scopes.length) {
+    for (const node of [root, table.closest(".next-table-header"), table]) {
+      const next = node?.nextElementSibling;
+      if (next?.matches(".next-table-body,.order-list") && top(next)) {
+        scopes.push(next);
+        break;
+      }
+    }
+  }
+  if (!scopes.length) {
+    if (root === table) {
+      for (let sibling = table.nextElementSibling; sibling; sibling = sibling.nextElementSibling) {
+        if (sibling.matches(fixed)) continue;
+        if (!sibling.matches("table,tbody,.order-card,.order-item,.next-table-row")) break;
+        scopes.push(sibling);
+      }
+    }
+    if (!scopes.length) scopes.push(root);
+  }
+  const find = selector => [...new Set(scopes.flatMap(scope =>
+    [...(scope.matches(selector) ? [scope] : []), ...scope.querySelectorAll(selector)]))].filter(top);
+  const bodies = find("tbody").filter(b => b.closest("table") !== table && b.rows.length);
+  const groups = [];
+  for (const body of bodies) {
+    const owner = body.closest("table");
+    if (owner?.tHead) {
+      const clone = owner.tHead.rows;
+      if (clone.length !== 1 || [...clone[0].cells].some(c => c.colSpan !== 1) ||
+          JSON.stringify([...clone[0].cells].map(label)) !== JSON.stringify(names)) throw Error();
+    }
+    groups.push([...body.rows]);
+  }
+  for (const card of find(cardSelector)) {
+    if (card.closest("table,tbody") || card.querySelector("table")) continue;
+    if (card.matches("tr")) {
+      groups.push([card]);
+      continue;
+    }
+    const children = [...card.children];
+    const cells = children.filter(c => c.matches('.next-table-cell,[role="cell"],[role="gridcell"],.order-cell'));
+    if (!cells.length && card.querySelector(cardSelector)) continue;
+    if (cells.length !== width || cells.length !== children.length ||
+        cells.some((c,i) => (c.hasAttribute("aria-colindex") && Number(c.getAttribute("aria-colindex")) !== i+1) ||
+          c.hasAttribute("aria-colspan") || c.hasAttribute("aria-rowspan"))) {
+      diag.reason = "card_shape";
+      throw Error();
+    }
+    groups.push([{cells}]);
+  }
+  // Never carry a rowspan into a different order card.
+  if (groups.length > 1 && groups.some(group => group.some((r,i) =>
+    [...r.cells].some(c => c.rowSpan > group.length-i)))) {
+    diag.reason = "multiple_bodies";
+    throw Error();
+  }
+  return groups.length ? groups.flat() : same;
+}
+
 function tableParts(doc, diag) {
   const matches = [];
-  const fixed = ".next-table-fixed-left,.next-table-fixed-right,.next-table-lock-left,.next-table-lock-right";
   const top = el => !el.closest("td,th," + fixed);
   const roots = new Set(doc.querySelectorAll(".next-table"));
   for (const header of doc.querySelectorAll(".next-table-header")) {
@@ -87,21 +175,7 @@ function tableParts(doc, diag) {
       const map = columns(names);
       if (map.order == null || map.print == null) continue;
       const table = header.closest("table");
-      const same = [...table.tBodies].some(body => body.rows.length);
-      const bodyNodes = own(".next-table-body tbody");
-      const candidates = bodyNodes.length ? bodyNodes : own("tbody");
-      const bodies = same ? [table] : [...new Set(candidates.map(b => b.closest("table")).filter(t =>
-        t !== table && t.rows.length && (!t.tHead || t.closest(".next-table-body"))))];
-      if (bodies.length > 1) {
-        diag.reason = "multiple_bodies";
-        throw Error();
-      }
-      if (!same && bodies[0]?.tHead) {
-        const clone = bodies[0].tHead.rows;
-        if (clone.length !== 1 || [...clone[0].cells].some(c => c.colSpan !== 1) ||
-            JSON.stringify([...clone[0].cells].map(label)) !== JSON.stringify(names)) throw Error();
-      }
-      const rows = bodies.length ? [...bodies[0].tBodies].flatMap(b => [...b.rows]) : [];
+      const rows = bodyRows(root, table, names, diag);
       matches.push({root, map, width:names.length, rows, combined:/单价/.test(names[map.qty])});
     }
   }
@@ -118,8 +192,8 @@ function align(rows, width) {
     let j = 0;
     for (const cell of row.cells) {
       while (grid[i][j]) j++;
-      if (j >= width || cell.colSpan !== 1 || !cell.rowSpan || i + cell.rowSpan > rows.length) throw Error();
-      for (let k = i; k < i + cell.rowSpan; k++) grid[k][j] = cell;
+      if (j >= width || (cell.colSpan ?? 1) !== 1 || !(cell.rowSpan ?? 1) || i + (cell.rowSpan ?? 1) > rows.length) throw Error();
+      for (let k = i; k < i + (cell.rowSpan ?? 1); k++) grid[k][j] = cell;
       j++;
     }
     if (grid[i].includes(null)) throw Error();
@@ -156,7 +230,7 @@ function fusionReader() {
       tablesCount:Math.min(999, doc.querySelectorAll("table").length),
       rowsCount:Math.min(9999, doc.querySelectorAll("tbody > tr").length)};
     const report = (state, reason = diag.reason) =>
-      ({...snapshot(state), diagnostic:{...diag, reason}});
+      ({...snapshot(state), diagnostic:{...diag, reason, ...(diag.stage === "table" ? structure(doc) : {})}});
     try {
       if (unstable) return report("loading", "dom_busy");
       if (!diag.tablesCount) return report("loading", "no_table");
@@ -214,9 +288,12 @@ function fusionReader() {
         const date = key => get(key).match(/^(20\d\d-\d\d-\d\d)(?:\d\d:\d\d(?::\d\d)?)?$/)?.[1] || null;
         const product = cells[map.sku ?? map.product];
         const detail = product?.querySelector(".sku,.product-sku,.goods-sku,.specification");
+        const variant = label(detail || product);
+        const title = map.product != null && map.sku != null && map.product !== map.sku ?
+          get("product") : "";
         items.push({
           order, parcel:/^\d{5,30}$/.test(parcel) ? alias(parcel) : null,
-          sku:spec(label(detail || product)), qty:Number(qty?.[1]) || null,
+          sku:spec(title && variant ? title + " " + variant : title || variant), qty:Number(qty?.[1]) || null,
           printing:printing(get("print"), shipping),
           status:/^(已取消|交易关闭|已退款|退款中|自提|已发货|交易成功)$/.test(status) ? "skip" :
             /^(待发货|等待发货|等待卖家发货|买家已付款|未发货)$/.test(status) &&
