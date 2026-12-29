@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 from threading import Thread
 
 from build import build, HERE
@@ -65,6 +66,22 @@ def main():
                           creationflags=subprocess.CREATE_NO_WINDOW).returncode
         print((root/"stable/service-report").read_text(),flush=True)
         assert rc==0
+        # The watchdog itself becomes the hidden supervisor. A second tick must
+        # neither launch a desktop nor signal the existing UI to open.
+        qa = root/"stable"
+        (qa/"scenario").write_text("hold")
+        (qa/"watchdog-attempts").unlink()
+        def launch(*args):
+            return subprocess.Popen([str(stable),*args],env=env,creationflags=subprocess.CREATE_NO_WINDOW)
+        with launch("--watchdog") as host:
+            for _ in range(100):
+                if (qa/"holding").exists():break
+                time.sleep(.1)
+            assert (qa/"holding").exists()
+            assert launch("--watchdog").wait(10)==0 and host.poll() is None
+            assert launch().wait(10)==0 and host.wait(10)==0
+        assert (qa/"launches").read_text().splitlines()==["0.29.1"]
+        print("watchdog silent duplicate OK",flush=True)
         subprocess.run(cli+["sign"]+opts+["-Channel","stable","-Exe",str(stable),
                        "-Output",str(root/"dist"),"-Commit",rev],check=True)
         upload(str(bare),root/"dist","stable",rev)

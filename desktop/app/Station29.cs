@@ -69,7 +69,7 @@ sealed partial class Console28 {
         SystemEvents.SessionSwitch+=Session29;
         Disposed+=delegate{SystemEvents.SessionSwitch-=Session29;};
         Ping29();
-        if(!trayStart||!String.Equals(Entry29,Host.StartPath,StringComparison.OrdinalIgnoreCase)||service.Resume)return;
+        if(service.Protected||!trayStart||!String.Equals(Entry29,Host.StartPath,StringComparison.OrdinalIgnoreCase)||service.Resume)return;
         ticket=Lab.Get<Ticket>(Path.Combine(Lab.Control,"handoff29.json"));
         if(ticket==null||ticket.until<Epoch()||ticket.until>Epoch()+1200||ticket.phase!="prepare"||
            ticket.sha!=Package.Hash(Application.ExecutablePath)||ticket.sha!=Package.Hash(Entry29))return;
@@ -101,8 +101,33 @@ sealed partial class Console28 {
         link.TargetPath=Entry29;link.Arguments="";link.WorkingDirectory=Path.GetDirectoryName(Entry29);
         link.Description="北极星";link.Save();
     }
+    DateTime nextProtected;
+    bool reporting;
+    async void ReportProtected(){
+        if(reporting||DateTime.UtcNow<nextProtected)return;
+        reporting=true;nextProtected=DateTime.UtcNow.AddSeconds(15);
+        try{
+            service.ProtectedHealth();
+            string body=Service28.BlockedPoll();
+            await Task.Run(()=>{
+                string key=File.ReadAllText(Path.Combine(Base29,"preview.key")).Trim();
+                if(!System.Text.RegularExpressions.Regex.IsMatch(key,@"^[a-zA-Z0-9_-]{48}$"))throw new InvalidDataException();
+                using(var c=new PingClient()){
+                    c.Proxy=null;
+                    c.Headers["Authorization"]="Bearer "+key;
+                    c.Headers["X-Global-Staff"]="1";
+                    c.Headers["X-Polaris-Client"]=Build.Number;
+                    c.Headers["Content-Type"]="application/json";
+                    // Discard every offer. No reader, grant, receipt or send path.
+                    c.UploadString("https://ai.513sjbz.com/api/polaris-agent/purchase","POST",body);
+                }
+            });
+        }catch(Exception e){new Slots(Host.Root).Log("保护心跳失败 "+e.GetType().Name);}
+        finally{reporting=false;}
+    }
     void StationTick(){
         Ping29();
+        if(service.Protected){ReportProtected();return;}
         if(!migrating)return;
         try{
             var cmd=Lab.Get<Ticket>(Path.Combine(Lab.Control,"handoff29.json"));

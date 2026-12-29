@@ -70,7 +70,49 @@ sealed class Service28 : IDisposable {
     readonly string session=Guid.NewGuid().ToString("N");
     readonly string lease=Path.Combine(Lab.Run,"armed"),drain=Path.Combine(Lab.Run,"drain");
     readonly string enabled=Path.Combine(Host.Root,"worker.enabled");
-    internal bool Resume {get{return Available&&File.Exists(enabled);}}
+    readonly string review=Path.Combine(Host.Root,"delivery.review");
+    readonly string clean=Path.Combine(Host.Root,"clean-drain");
+    internal bool Protected {get;private set;}
+    internal bool Resume {get{return Available&&!Protected&&File.Exists(enabled);}}
+    bool UnsafeExit(){
+        if(File.Exists(Pending)||File.Exists(review))return true;
+        string path=Path.Combine(Lab.Run,"progress.json");
+        if(!File.Exists(path))return false;
+        var p=Lab.Get<Progress16>(path);
+        if(p==null||p.pending||p.phase=="guarded"||p.phase=="recovery-unconfirmed"||
+            p.issue=="recovery-unconfirmed"||p.phase=="pending")return true;
+        // Only a completed, explicitly requested drain can resume after upgrade.
+        return p.phase=="drained"&&(String.IsNullOrEmpty(p.at)||!File.Exists(clean)||
+            File.ReadAllText(clean)!=p.pid+" "+p.at);
+    }
+    internal void CheckProtection(bool watch){
+        if(Running||(!watch&&!UnsafeExit()))return;
+        Protected=true;
+        Status="已保护停机";Detail="仅上报心跳。请先核对历史发送和回执，再手动启动。";
+        new Slots(Host.Root).Write("delivery.review","drained");
+        File.Delete(enabled);
+        ProtectedHealth();
+    }
+    internal static string BlockedPoll(){
+        return Lab.Json(new{op="poll",station="ec2b1005",worker="0.25.1",desk="blocked",current=0,
+            cards29=true,supplier30=true,ops31=true,ops33=true,
+            health33=new{v="0.35.3",age=0,pending=File.Exists(Pending)?1:0,restarts=0,uptime=0}});
+    }
+    internal void ProtectedHealth(){
+        if(!Protected||Running)return;
+        // Never revoke a lease belonging to a live legacy manager.
+        bool first;
+#if QA28
+        using(var gate=new Mutex(false,@"Local\PolarisQA-"+Host.Suffix,out first)){
+#else
+        using(var gate=new Mutex(false,@"Local\PolarisLab16",out first)){
+#endif
+            if(!first)return;
+            File.Delete(lease);
+            Lab.Put("health.json",new{v=Build.Number,at=Lab.Now,session,armed=false,phase="drained",
+                pid=Lab.ProcessId,worker=0,pending=File.Exists(Pending)?1:0});
+        }
+    }
     Mutex owner;
     Process worker;
     int faults;
@@ -79,6 +121,7 @@ sealed class Service28 : IDisposable {
     internal void Start(bool resume){
         if(!Available||Running||Stopping)return;
         if(File.Exists(Path.Combine(Lab.Control,"stop-notices")))throw new InvalidOperationException("工位已停用");
+        if(resume&&(Protected||UnsafeExit()))throw new InvalidOperationException("上次发送中断，须先核对回执再手动恢复");
         bool first;
         // Old and new managers both gate on creation of this named object.
         // The handle may be disposed on the continuation after draining.
@@ -90,11 +133,11 @@ sealed class Service28 : IDisposable {
         if(!first){owner.Dispose();owner=null;throw new InvalidOperationException("已有旧版值班窗口，未接管");}
         Running=true;
         try{
-            if(File.Exists(Pending)){
-                if(resume)throw new InvalidOperationException("上次发送中断，须先核对回执再手动恢复");
-                File.Delete(Pending);
-            }
             if(!Resources(true))throw new InvalidDataException("读取器校验失败");
+            if(!resume){
+                File.Delete(Pending);File.Delete(review);Protected=false;
+            }
+            File.Delete(clean);
             if(File.Exists(drain))File.Delete(drain);
             File.WriteAllText(lease,session);
             File.WriteAllText(enabled,"enabled");
@@ -152,8 +195,9 @@ sealed class Service28 : IDisposable {
             }
             var p=Lab.Get<Progress16>(Path.Combine(Lab.Run,"progress.json"));
             bool ok=CanSwitch(worker.ExitCode==0&&p!=null&&p.pid==worker.Id&&p.phase=="drained",File.Exists(Pending));
+            if(ok&&!p.pending&&!String.IsNullOrEmpty(p.at))new Slots(Host.Root).Write("clean-drain",p.pid+" "+p.at);
             Release();Status="已停止";
-            if(!ok){Stop(true);Detail="回读结果不明，未切换版本。请核对并手动恢复。";}
+            if(!ok){Stop(true);CheckProtection(true);Detail="回读结果不明，未切换版本。请核对并手动恢复。";}
             else Detail="已完成本次操作。";
             return ok;
         }finally{Stopping=false;}
@@ -242,8 +286,8 @@ sealed class Service28 : IDisposable {
         if(worker.HasExited||age.Elapsed.TotalSeconds>55||stale){
             bool stopped=worker.HasExited&&worker.ExitCode==0;
             if(!worker.HasExited){worker.Kill();worker.WaitForExit(2500);}
-            if(stopped||!worker.HasExited||!Retry(++faults,File.Exists(Pending))){
-                Stop(true);Alarm=Detail="执行异常或有未确认发送，已暂停，请核对通知记录。";return;
+            if(stopped||!worker.HasExited||!Retry(++faults,UnsafeExit())){
+                Stop(true);CheckProtection(false);Alarm=Detail="执行异常或有未确认发送，已暂停，请核对通知记录。";return;
             }
             worker.Dispose();worker=null;
             new Slots(Host.Root).Log("恢复执行器 "+faults);Launch();
