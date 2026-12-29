@@ -4,6 +4,7 @@ import argparse
 import base64
 import hashlib
 import json
+import re
 import secrets
 import shutil
 from pathlib import Path
@@ -22,6 +23,16 @@ EXT_ID = "".join(
     chr(97 + int(n, 16)) for n in hashlib.sha256(base64.b64decode(PUBLIC)).hexdigest()[:32]
 )
 check = receiver.check
+
+
+def structural(value, data):
+    if not isinstance(value, str) or not re.fullmatch(r"[a-zA-Z_-][a-zA-Z0-9_-]{1,60}", value):
+        return False
+    if re.search(r"[0-9]{5}|[a-fA-F0-9]{12}", value) or (data and not value.startswith("data-")):
+        return False
+    name = value[5:] if data else value
+    words = re.sub(r"([a-z])([A-Z])", r"\1-\2", name).lower().strip("-_")
+    return bool(words) and all(word in VOCAB["uiWords"] for word in re.split("[-_]+", words))
 
 
 def validate_schema(msg):
@@ -56,6 +67,7 @@ def validate_schema(msg):
             "frames",
             "tables",
             "rows",
+            "rowShape",
             "pagination",
             "headers",
             "totals",
@@ -71,10 +83,28 @@ def validate_schema(msg):
         for item in bounded(items):
             check(item == "<masked>" or item in VOCAB[key])
 
+    def names(items, data=False):
+        check(type(items) is list and len(items) <= 4)
+        for item in items:
+            check(item == "<masked>" or structural(item, data))
+
+    shape = msg["rowShape"]
+    if shape is not None:
+        check(type(shape) is dict and set(shape) == {"count", "columns"})
+        check(type(shape["count"]) is int and 1 <= shape["count"] <= 64)
+        check(type(shape["columns"]) is list and len(shape["columns"]) == shape["count"])
+        for column in shape["columns"]:
+            check(type(column) is dict and set(column) == {"classes", "badges", "quantity"})
+            names(column["classes"])
+            check(type(column["quantity"]) is bool)
+            for badge in bounded(column["badges"]):
+                check(badge in VOCAB["badges"])
+            check(len(column["badges"]) <= 8)
+
     def element(el):
         check(type(el) is dict and set(el) == {"classes", "data"})
-        for key in el:
-            values(el[key], key)
+        names(el["classes"])
+        names(el["data"], True)
 
     for group in ("containers", "tables", "rows", "pagination"):
         for el in bounded(msg[group]):
@@ -87,7 +117,12 @@ def validate_schema(msg):
         if frame["parent"] is not None:
             element(frame["parent"])
         check(type(frame["srcdoc"]) is bool and type(frame["sandbox"]) is bool)
-    values(msg["headers"], "headers")
+    for label in bounded(msg["headers"]):
+        check(isinstance(label, str) and len(label) <= 16 and not re.search(r"[0-9]{5}", label))
+        check(
+            label == "<masked>"
+            or all(part in VOCAB["headers"] for part in re.split("[、|／/·]", label))
+        )
     values(msg["totals"], "pagers")
     values(msg["badges"], "badges")
 
@@ -118,7 +153,7 @@ def stage(root):
     manifest = {
         "name": "千牛 · 一次性脱敏结构诊断",
         "manifest_version": 3,
-        "version": "0.2.0",
+        "version": "0.3.0",
         "key": PUBLIC,
         "permissions": ["storage"],
         "host_permissions": ["http://127.0.0.1/*"],
