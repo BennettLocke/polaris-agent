@@ -172,7 +172,7 @@ sealed partial class Observer {
         if(dest<=4)query=GroupName(dest);
         else if(String.IsNullOrEmpty(query)||!System.Text.RegularExpressions.Regex.IsMatch(query,
             @"\A[\u3400-\u9fffA-Za-z0-9（）()【】· _\-&+]{1,14}\z"))return;
-        string why="";int matches=0,chosen=0;bool direct=false;
+        string why="";int matches=0,chosen=0;bool direct=false,reportUnstable=false;
         try{
             Update("search",dest==250?"检查群聊分类，私聊跳过":"正在定位会话");
             var box=await SearchStep(dest,'S',"search_box",bootstrap);
@@ -211,8 +211,7 @@ sealed partial class Observer {
             try{
                 hit=await SearchStep(dest,'Q',"result",bootstrap,focus);
             }catch(InvalidOperationException err){
-                if(err.Message=="unstable"&&Quiet()&&Front()&&FocusedControl()==focus)
-                    await Call('U',active,dest,null);
+                reportUnstable=err.Message=="unstable"&&Quiet()&&Front()&&FocusedControl()==focus;
                 // Dismiss only the dropdown this worker opened. Never type over a user query.
                 if(err.Message.StartsWith("Q-")&&err.Message!="Q-query"&&popup!=IntPtr.Zero&&Quiet()&&Front()&&FocusedControl()==focus){
                     using(var verify=new Bitmap(390,405)){
@@ -246,6 +245,7 @@ sealed partial class Observer {
         }finally{
             Lab.Log("search23",new{at=Lab.Now,active,dest,why,matches,chosen,direct});
         }
+        if(reportUnstable)await Call('U',active,dest,null);
     }
 }
 #endif
