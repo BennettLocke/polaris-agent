@@ -12,6 +12,13 @@ function label(cell) {
 }
 
 const privateHeader = /收件|收货|买家|地址|电话|手机|旺旺|备注|留言|联系|姓名/;
+// Keep the full header for privacy checks, even when a control contains text.
+function normalizeHeader(text) {
+  const name = text.replace(/\s/g, "");
+  if (privateHeader.test(name)) return name;
+  return name.replace(/^(?:设置|排序|筛选)+|(?:设置|排序|筛选)+$/g, "");
+}
+
 function columns(headers) {
   const result = {};
   const fields = {
@@ -233,7 +240,7 @@ function tableParts(doc, diag) {
       if (header.closest(".next-table-body") && own(".next-table-header thead").length) continue;
       if (header.closest("table").tHead.rows.length !== 1 ||
           [...header.cells].some(c => c.colSpan !== 1)) continue;
-      const names = [...header.cells].map(label);
+      const names = [...header.cells].map(cell => normalizeHeader(label(cell)));
       if (!names.some(n => /打印状态|面单状态|是否打印/.test(n)) ||
           !names.some(n => /订单号|订单编号|交易编号/.test(n))) continue;
       diag.reason = "columns";
@@ -381,4 +388,4 @@ function fusionReader() {
     } catch { return report("incomplete"); }
   };
 }
-if (typeof module !== "undefined") module.exports = {columns, spec, printing, align, printToolItem, expressState};
+if (typeof module !== "undefined") module.exports = {normalizeHeader, columns, spec, printing, align, printToolItem, expressState};

@@ -88,3 +88,15 @@ test("reject contact, order and injection strings even inside a valid product co
   }
   assert.deepEqual(columns(["订单号规格","买家备注商品信息","收件信息SKU","地址规格"]), {});
 });
+
+test("header controls do not widen business labels or expose private columns", () => {
+  const {normalizeHeader} = require("./extension/fusion.js");
+  const names = ["商品信息设置", "商品信息 设置", "排序付款时间", "打印状态筛选", "合计排序", "订单号设置"];
+  assert.deepEqual(names.map(normalizeHeader),
+    ["商品信息", "商品信息", "付款时间", "打印状态", "合计", "订单号"]);
+  for (const name of ["收件信息","收件人","电话","地址","旺旺","买家备注"]) {
+    assert.deepEqual(columns([normalizeHeader("设置商品信息" + name + "打印状态筛选")]), {});
+  }
+  for (const name of ["商品信息其他", "商品设置信息", "订单号详情"])
+    assert.deepEqual(columns([normalizeHeader(name)]), {});
+});
