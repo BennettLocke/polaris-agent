@@ -16,11 +16,12 @@ HEAD = "<thead><tr>" + "".join(f"<th>{h}</th>" for h in HEADERS.split()) + "</tr
 PRIVATE = '<td class="private">虚构姓名 13812345678</td>'
 SHELL = f"""
 <div role="alert" hidden>登录</div><input type="password" hidden>
+<div class="next-loading-tip">unrelated</div>
 <table><tbody><tr><td>筛选</td></tr></tbody></table>
 <div class="next-table">
 <div class="next-table-header"><table>{HEAD}</table></div>
 <div class="next-table-body"><table><tbody id="rows"></tbody></table></div>
-<div class="next-table-fixed-left"><table><tbody><tr><td>固定</td></tr></tbody></table></div>
+<div class="next-table-lock-left"><table><tbody><tr><td>固定</td></tr></tbody></table></div>
 </div><div class="next-pagination"></div>"""
 PAGER = """
 <span class="next-pagination-total">共 4 条，共 2 页</span>
@@ -89,7 +90,7 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
             page.route(
                 "**/*", lambda req: req.fulfill(body=SHELL, content_type="text/html; charset=utf-8")
             )
-            page.goto("https://qn.taobao.com/home.htm/qn-order?secret=neverSend")
+            page.goto("https://qn.taobao.com/home.htm/qn-order/unshipped?secret=neverSend#orders")
 
             def read():
                 assert received.wait(4), payloads
@@ -107,7 +108,7 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
                     [rows, pager],
                 )
 
-            assert "加载中" in read()
+            assert "table/no_rows tablesCount=4 rowsCount=0" in read()
             render('<tr class="first last no-hover"><td colspan="12">暂无数据</td></tr>')
             assert "空表" in read()
             today = day(http.started)
@@ -125,6 +126,14 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
                 };
                 const read = fusionReader();
                 const split = read(document);
+                const root = document.querySelector('.next-table');
+                root.className = 'custom-table';
+                const fallback = read(document);
+                root.className = 'next-table';
+                const clone = root.cloneNode(true);
+                root.after(clone);
+                const conflict = read(document);
+                clone.remove();
                 const head = document.querySelector('.next-table-header thead');
                 document.querySelector('.next-table-body table').prepend(head);
                 const single = read(document);
@@ -137,6 +146,8 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
                 const group = read(document);
                 body.innerHTML = originalRows;
                 return privateReads === 0 && split.rows.length === 3 &&
+                    JSON.stringify(split) === JSON.stringify(fallback) &&
+                    conflict.diagnostic.reason === 'multiple_tables' &&
                     JSON.stringify(split) === JSON.stringify(single) &&
                     JSON.stringify(single) === JSON.stringify(wrapped) &&
                     group.state === 'incomplete';
@@ -150,7 +161,7 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
             assert "红色 M × 2、蓝色 L × 1" in text and "总包裹数 1" in text
             assert "部分打印" in text and "已取号未打" in text and "规格待核" in text
             render(first, '<span class="next-pagination-item">1</span>')
-            assert "清单不全" in read()
+            assert "pagination/invalid_pager" in read()
             page.evaluate(
                 "document.body.insertAdjacentHTML('beforeend','<div id=nocaptcha>滑块</div>')"
             )

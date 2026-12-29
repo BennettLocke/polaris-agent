@@ -187,7 +187,7 @@ def test_schema(bad):
         r.Batch().accept(bad, NOW)
 
 
-def test_http():
+def test_http(capsys):
     with r.server("a" * 32) as http:
         thread = threading.Thread(target=http.serve_forever, args=(0.02,))
         thread.start()
@@ -215,6 +215,9 @@ def test_http():
             msg = page(updated=http.started)
             assert post(msg) == 204
             assert post(msg) == 409
+            logs = capsys.readouterr().out
+            assert "403 origin" in logs and "403 auth" in logs and "400 schema" in logs
+            assert all(x not in logs for x in (http.token, "private", "example.org", "wrong"))
         finally:
             http.shutdown()
             thread.join()
@@ -422,3 +425,28 @@ def test_live_loading_transition_and_duplicate_lines():
     b.accept(live_page(2), NOW)
     result = b.summary(NOW)
     assert result["待打印包裹数"] == 1 and "重复子单" in result["需人工核对"][0]
+
+
+def test_fusion_diagnostics():
+    batch = r.Batch()
+    diag = {"stage": "table", "reason": "no_rows", "tablesCount": 4, "rowsCount": 0}
+    msg = {
+        "filter": "fusion",
+        "session": live_page()["session"],
+        "state": "loading",
+        "diagnostic": diag,
+    }
+    assert batch.accept(msg, NOW)
+    assert batch.summary(NOW)["诊断"] == diag
+    assert "table/no_rows tablesCount=4 rowsCount=0" in r.checklist(batch.summary(NOW))
+    for bad in (
+        {"reason": "私人信息"},
+        {"stage": []},
+        {"rowsCount": True},
+        {"tablesCount": 123456789},
+        {"buyer": "x"},
+    ):
+        with pytest.raises(ValueError):
+            batch.accept(dict(msg, diagnostic=diag | bad), NOW)
+    batch.accept(live_page(), NOW)
+    assert "诊断" not in batch.summary(NOW)
