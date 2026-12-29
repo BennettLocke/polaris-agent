@@ -1,0 +1,220 @@
+import json
+import threading
+from http.client import HTTPConnection
+from pathlib import Path
+
+import pytest
+
+from desktop.qianniu_edge_proto import receiver as r
+
+NOW = 1798516800
+TODAY = r.day(NOW)
+
+
+def row(**changes):
+    return dict(
+        {
+            "shop": "S1",
+            "order": "O1",
+            "parcel": "P1",
+            "line": "L1",
+            "sku": "RED",
+            "qty": 2,
+            "orderState": "pending",
+            "printState": "none",
+            "numberState": "none",
+            "merge": "ok",
+            "due": TODAY,
+            "paid": TODAY,
+        },
+        **changes,
+    )
+
+
+def page(i=1, **changes):
+    return dict(
+        {
+            "filter": "ship",
+            "revision": 1,
+            "updated": NOW,
+            "page": i,
+            "pages": 2,
+            "total": 2,
+            "size": 1,
+            "rows": [row(parcel=f"P{i}", line=f"L{i}")],
+        },
+        **changes,
+    )
+
+
+def test_minimal_permissions():
+    ext = Path(r.__file__).parent / "extension"
+    manifest = json.loads((ext / "manifest.json").read_text())
+    assert manifest["manifest_version"] == 3
+    assert manifest["permissions"] == ["storage"]
+    assert manifest["host_permissions"] == ["http://127.0.0.1/*"]
+    assert manifest["content_scripts"][0]["world"] == "ISOLATED"
+    for path in ext.glob("*.js"):
+        source = path.read_text()
+        for api in (
+            ".click(",
+            ".print(",
+            ".reload(",
+            "setInterval",
+            "document.cookie",
+            "innerText",
+            "textContent",
+            "innerHTML",
+        ):
+            assert api not in source
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"rows": []},
+        {"total": 3},
+        {"size": 2},
+        {"pages": 3},
+        {"updated": NOW - 1},
+        {"revision": 2},
+        {"rows": [row()]},
+        {"page": 3},
+    ],
+)
+def test_incomplete(changes):
+    b = r.Batch()
+    assert b.summary(NOW)["状态"] == "清单不全"
+    b.accept(page(), NOW)
+    assert b.summary(NOW)["状态"] == "清单不全"
+    b.accept(page(2, **changes), NOW)
+    assert "待打印包裹数" not in b.summary(NOW)
+
+
+def test_no_false_zero_or_replay():
+    b = r.Batch()
+    b.accept(page(pages=1, total=0, rows=[]), NOW)
+    assert b.summary(NOW)["状态"] == "清单不全"
+    for i in (2, 1):
+        assert b.accept(page(i, revision=2), NOW)
+    assert b.summary(NOW)["待打印包裹数"] == 2
+    assert not b.accept(page(), NOW)
+    assert not b.accept(page(revision=2), NOW + 301)
+    assert b.summary(NOW + 301)["状态"] == "数据过期"
+    assert not b.accept(page(revision=2, rows=[row(qty=3)]), NOW)
+    assert b.summary(NOW)["状态"] == "清单不全"
+
+
+def test_midnight():
+    b = r.Batch()
+    last = NOW - NOW % 86400 + 16 * 3600 - 1
+    b.accept(page(pages=1, total=1, updated=last), last)
+    assert b.summary(last + 1)["状态"] == "数据过期"
+
+
+@pytest.mark.parametrize("gate", r.ALERTS)
+def test_latch(gate):
+    b = r.Batch()
+    assert b.accept({"alert": gate}, NOW)
+    assert not b.accept({"alert": gate}, NOW)
+    assert not b.accept(page(), NOW)
+    assert b.summary(NOW)["状态"] == "异常停读 " + gate
+
+
+def test_merge_and_exclusions():
+    rows = [
+        row(),
+        row(),
+        row(line="L2", order="O2", sku="BLUE", qty=1),
+        row(shop="S2", due=r.day(NOW - 86400)),
+    ]
+    for i, change in enumerate(
+        [{"orderState": state} for state in ("pickup", "refund", "cancel")]
+        + [{"printState": "printed"}, {"due": r.day(NOW + 86400)}],
+        10,
+    ):
+        rows.append(row(parcel=f"P{i}", line=f"L{i}", **change))
+    out = r.aggregate(rows, TODAY)
+    assert out == {
+        "待打印包裹数": 2,
+        "分规格件数": {"红色 M": 4, "蓝色 L": 1},
+        "其中今日付款": ["B001", "B002"],
+        "需人工核对": [],
+    }
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"numberState": "issued"},
+        {"printState": "partial"},
+        {"merge": "conflict"},
+        {"orderState": "unknown"},
+        {"due": None},
+        {"numberState": "unknown"},
+        {"printState": "unknown"},
+    ],
+)
+def test_review(changes):
+    out = r.aggregate([row(**changes)], TODAY)
+    assert out["待打印包裹数"] == 0 and out["需人工核对"]
+
+
+@pytest.mark.parametrize(
+    "other", [row(qty=3), row(parcel="P2"), row(line="L2", printState="printed")]
+)
+def test_conflict(other):
+    out = r.aggregate([row(), other], TODAY)
+    assert out["待打印包裹数"] == 0 and out["需人工核对"]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        page(phone="abc"),
+        page(rows=[row(address="abc")]),
+        page(rows=[row(qty=True)]),
+        page(rows=[row(sku="客户留言")]),
+        page(rows=[row(order="13800000000")]),
+        page(updated=NOW + 1),
+        page(filter="other"),
+        page(rows=[row(paid="2026-02-30")]),
+        {"alert": "任意文本"},
+    ],
+)
+def test_schema(bad):
+    with pytest.raises(ValueError):
+        r.Batch().accept(bad, NOW)
+
+
+def test_http():
+    with r.server("a" * 32) as http:
+        thread = threading.Thread(target=http.serve_forever, args=(0.02,))
+        thread.start()
+
+        def post(data, **headers):
+            conn = HTTPConnection("127.0.0.1", http.server_port, timeout=2)
+            defaults = {
+                "Content-Type": "application/json",
+                "Origin": http.origin,
+                "Authorization": "Bearer " + http.token,
+            }
+            conn.request("POST", "/snapshot", json.dumps(data).encode(), defaults | headers)
+            response = conn.getresponse()
+            response.read()
+            conn.close()
+            return response.status
+
+        try:
+            assert post(page(), Origin="https://example.org") == 403
+            assert post(page(), Authorization="Bearer wrong") == 403
+            assert post(page(), Host="elsewhere") == 403
+            assert post(page(), **{"Content-Type": "text/plain"}) == 400
+            assert post("x" * r.LIMIT) == 413
+            assert post(page(name="private")) == 400
+            msg = page(updated=http.started)
+            assert post(msg) == 204
+            assert post(msg) == 409
+        finally:
+            http.shutdown()
+            thread.join()

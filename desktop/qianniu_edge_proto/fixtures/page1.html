@@ -1,0 +1,32 @@
+<!doctype html><html lang="zh"><meta charset="utf-8"><title>演练店 · 待发货 1</title>
+<style>body{font:16px system-ui;margin:4%;background:#f4f6fa;color:#203450}table{width:100%;background:white;border-collapse:collapse}td,th{padding:16px;text-align:left;border-bottom:1px solid #dde3ef}th{background:#e5ebfc}a{color:#2354bd}</style>
+<h1>演练店 S1 · 发货工作台</h1>
+<p>本地模拟数据　全部记录　共 12 行　每页 6 行　第 1 / 2 页　<a href="page2.html">查看第 2 页</a></p>
+<table data-fake-orders data-page="1" data-pages="2" data-total="12" data-size="6" data-filter="ship" data-revision="{{STAMP}}" data-updated="{{STAMP}}">
+<thead><tr><th>订单 / 包裹 / 子单<th>规格 × 数量<th>订单<th>打印<th>取号<th>应发<th>买家信息（假）<th>备注</tr></thead>
+<tbody>
+<tr data-shop="S1" data-order="O1" data-parcel="P1" data-line="L1"
+ data-sku="RED" data-qty="2" data-order-state="pending" data-print-state="none"
+ data-number-state="none" data-merge="ok" data-due="{{TODAY}}" data-paid="{{TODAY}}">
+<td>O1 / P1 / L1<td>红色 M × 2<td>待发货<td>未打印<td>未取号<td>{{TODAY}}<td>假买家甲 00000000000 虚构路99号<td>隐私备注XYZ</tr>
+<tr data-shop="S1" data-order="O2" data-parcel="P1" data-line="L2"
+ data-sku="BLUE" data-qty="1" data-order-state="pending" data-print-state="none"
+ data-number-state="none" data-merge="ok" data-due="{{TODAY}}" data-paid="{{LATE}}">
+<td>O2 / P1 / L2<td>蓝色 L × 1<td>待发货<td>未打印<td>未取号<td>{{TODAY}}<td>假买家甲 00000000000 虚构路99号<td>隐私备注XYZ</tr>
+<tr data-shop="S1" data-order="O1" data-parcel="P1" data-line="L1"
+ data-sku="RED" data-qty="2" data-order-state="pending" data-print-state="none"
+ data-number-state="none" data-merge="ok" data-due="{{TODAY}}" data-paid="{{TODAY}}">
+<td>O1 / P1 / L1<td>红色 M × 2<td>待发货<td>未打印<td>未取号<td>{{TODAY}}<td>假买家甲 00000000000 虚构路99号<td>隐私备注XYZ</tr>
+<tr data-shop="S1" data-order="O4" data-parcel="P4" data-line="L4"
+ data-sku="RED" data-qty="1" data-order-state="pending" data-print-state="printed"
+ data-number-state="none" data-merge="ok" data-due="{{TODAY}}" data-paid="{{LATE}}">
+<td>O4 / P4 / L4<td>红色 M × 1<td>待发货<td>已打印<td>未取号<td>{{TODAY}}<td>假买家甲 00000000000 虚构路99号<td>隐私备注XYZ</tr>
+<tr data-shop="S1" data-order="O5" data-parcel="P5" data-line="L5"
+ data-sku="RED" data-qty="1" data-order-state="pending" data-print-state="none"
+ data-number-state="issued" data-merge="ok" data-due="{{TODAY}}" data-paid="{{LATE}}">
+<td>O5 / P5 / L5<td>红色 M × 1<td>待发货<td>未打印<td>已取号<td>{{TODAY}}<td>假买家甲 00000000000 虚构路99号<td>隐私备注XYZ</tr>
+<tr data-shop="S1" data-order="O6" data-parcel="P6" data-line="L6"
+ data-sku="RED" data-qty="1" data-order-state="refund" data-print-state="none"
+ data-number-state="none" data-merge="ok" data-due="{{TODAY}}" data-paid="{{LATE}}">
+<td>O6 / P6 / L6<td>红色 M × 1<td>退款中<td>未打印<td>未取号<td>{{TODAY}}<td>假买家甲 00000000000 虚构路99号<td>隐私备注XYZ</tr>
+</tbody></table></html>
