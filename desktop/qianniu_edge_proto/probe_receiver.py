@@ -26,20 +26,67 @@ check = receiver.check
 
 def validate_schema(msg):
     check(type(msg) is dict)
-    check(set(msg) == {"path", "tables", "rows", "pagination", "headers", "totals", "badges"})
-    check(msg["path"] in [urlsplit(path).path for path in VOCAB["paths"]])
+    check(msg.get("path") in [urlsplit(path).path for path in VOCAB["paths"]])
+    if "alert" in msg:
+        check(set(msg) == {"path", "alert"} and msg["alert"] in receiver.ALERTS)
+        return
+    if "error" in msg:
+        error = msg["error"]
+        check(type(error) is dict and set(error) == {"name", "file", "line"})
+        check(
+            error["name"]
+            in (
+                "TypeError",
+                "ReferenceError",
+                "RangeError",
+                "SyntaxError",
+                "SecurityError",
+                "Error",
+            )
+        )
+        check(error["file"] in ("schema", "watch", "unknown"))
+        check(type(error["line"]) is int and 0 <= error["line"] <= 9999)
+        if set(msg) == {"path", "error"}:
+            return
+    check(
+        set(msg) - {"error"}
+        == {
+            "path",
+            "containers",
+            "frames",
+            "tables",
+            "rows",
+            "pagination",
+            "headers",
+            "totals",
+            "badges",
+        }
+    )
+
+    def bounded(items):
+        check(type(items) is list and len(items) <= 12)
+        return items
 
     def values(items, key):
-        check(type(items) is list and len(items) <= 12)
-        for item in items:
+        for item in bounded(items):
             check(item == "<masked>" or item in VOCAB[key])
 
-    for group in ("tables", "rows", "pagination"):
-        check(type(msg[group]) is list and len(msg[group]) <= 12)
-        for el in msg[group]:
-            check(type(el) is dict and set(el) == {"classes", "data"})
-            for key in el:
-                values(el[key], key)
+    def element(el):
+        check(type(el) is dict and set(el) == {"classes", "data"})
+        for key in el:
+            values(el[key], key)
+
+    for group in ("containers", "tables", "rows", "pagination"):
+        for el in bounded(msg[group]):
+            element(el)
+    for frame in bounded(msg["frames"]):
+        check(
+            type(frame) is dict and set(frame) == {"classes", "data", "parent", "srcdoc", "sandbox"}
+        )
+        element({k: frame[k] for k in ("classes", "data")})
+        if frame["parent"] is not None:
+            element(frame["parent"])
+        check(type(frame["srcdoc"]) is bool and type(frame["sandbox"]) is bool)
     values(msg["headers"], "headers")
     values(msg["totals"], "pagers")
     values(msg["badges"], "badges")
@@ -58,24 +105,20 @@ class Capture:
     def accept(self, msg, now):
         if self.done:
             return False
-        if msg != {"alert": "error"}:
-            validate_schema(msg)
+        validate_schema(msg)
         with self.path.open("x", encoding="utf8") as out:
             json.dump(msg, out, ensure_ascii=False, indent=2)
         self.done = True
         return True
 
 
-def prepare(root):
-    path = root / "schema_probe.json"
-    if path.exists():
-        raise FileExistsError("Archive previous schema_probe.json before a new run")
+def stage(root):
     extension = root / "schema-extension"
     extension.mkdir(exist_ok=True)
     manifest = {
         "name": "千牛 · 一次性脱敏结构诊断",
         "manifest_version": 3,
-        "version": "0.1.0",
+        "version": "0.2.0",
         "key": PUBLIC,
         "permissions": ["storage"],
         "host_permissions": ["http://127.0.0.1/*"],
@@ -92,6 +135,14 @@ def prepare(root):
         shutil.copyfile(SOURCE / name, extension / name)
     (extension / "manifest.json").write_text(json.dumps(manifest), encoding="utf8")
     (extension / "vocab.js").write_text("const vocab = " + json.dumps(VOCAB) + ";", encoding="utf8")
+    return extension
+
+
+def prepare(root):
+    path = root / "schema_probe.json"
+    if path.exists():
+        raise FileExistsError("Archive previous schema_probe.json before a new run")
+    extension = stage(root)
     http = receiver.server(EXT_ID)
     http.RequestHandlerClass = Probe
     http.batch = Capture(path)
@@ -109,10 +160,11 @@ if __name__ == "__main__":
         "--stage", action="store_true", help="Build files only. Start before loading."
     )
     args = parser.parse_args()
+    if args.stage:
+        stage(ROOT)
+        print("Prepared static files only. Start receiver before loading.")
+        raise SystemExit(0)
     with prepare(ROOT) as http:
-        if args.stage:
-            print("Prepared schema-extension without starting a listener")
-            raise SystemExit(0)
         print("Waiting for one schema in", ROOT, flush=True)
         http.timeout = 1
         while not http.batch.done:
