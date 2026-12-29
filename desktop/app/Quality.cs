@@ -18,6 +18,13 @@ static class Quality {
     internal static int Desktop(string run){
         string mode=File.ReadAllText(At("scenario"));
         File.AppendAllText(At("launches"),Build.Number+"\n");
+        if(mode=="hold"){
+            Host.Ready(run);
+            using(var open=System.Threading.EventWaitHandle.OpenExisting(Host.Signal)){
+                File.WriteAllText(At("holding"),"ready");
+                return open.WaitOne(15000)?0:17;
+            }
+        }
         if(mode=="tray"){
             using(var ui=new Console28(run,true)){
                 ui.Opacity=0;ui.ShowInTaskbar=false;
@@ -57,10 +64,42 @@ static class Quality {
         Lab.Put("progress.json",new Progress16{pid=Lab.ProcessId,phase="drained",at=Lab.Now});
         return 0;
     }
+    sealed class HealthCheck {public bool armed;public string phase;public int worker,pending;}
+    static void WatchdogChecks(){
+        using(var ui=new System.Threading.Mutex(false,@"Local\PolarisUI28-"+Host.Suffix))
+            Assert(!Watchdog.Allow(false,true,1000));
+        Assert(!File.Exists(At("watchdog-attempts")));
+        Watchdog.Stop();
+        Assert(!Watchdog.Allow(false,true,1000)&&!Watchdog.Allow(false,false,1000));
+        Assert(Watchdog.Allow(true,false,1000)&&!File.Exists(At("manual-stop")));
+        Assert(Watchdog.Allow(false,true,1000)&&!Watchdog.Allow(false,true,1001));
+        Assert(Watchdog.Allow(false,true,1060)&&Watchdog.Allow(false,true,1120));
+        Assert(!Watchdog.Allow(false,true,1180)&&Watchdog.Allow(false,true,2800));
+        foreach(string phase in new[]{"pending","guarded","recovery-unconfirmed","drained","watch"}){
+            File.WriteAllText(At("worker.enabled"),"enabled");
+            File.WriteAllText(Path.Combine(Lab.Run,"armed"),"stale");
+            Lab.Put("progress.json",new Progress16{phase=phase,at=Lab.Now});
+            if(phase=="pending")File.WriteAllText(Service28.Pending,"2311");
+            using(var s=new Service28()){
+                s.CheckProtection(phase=="watch");
+                Assert(s.Protected&&!s.Resume&&!s.Running);
+                Deny(()=>s.Start(true));
+                s.ProtectedHealth();
+                var h=Lab.Get<HealthCheck>(Path.Combine(Lab.Run,"health.json"));
+                Assert(!h.armed&&h.worker==0&&h.phase=="drained"&&!File.Exists(Path.Combine(Lab.Run,"armed")));
+                string body=Service28.BlockedPoll();
+                Assert(body.Contains("\"op\":\"poll\"")&&body.Contains("\"desk\":\"blocked\"")&&!body.Contains("2311"));
+                if(phase=="pending")Assert(h.pending==1&&File.ReadAllText(Service28.Pending)=="2311");
+            }
+            File.Delete(Service28.Pending);File.Delete(At("delivery.review"));
+        }
+        File.Delete(Path.Combine(Lab.Run,"progress.json"));
+    }
     internal static int WorkerChecks(){
         Directory.CreateDirectory(Lab.Run);Directory.CreateDirectory(Lab.Control);
         try{
             using(var s=new Service28()){
+                WatchdogChecks();
                 Assert(s.Available&&!s.Resume);
                 File.WriteAllText(At("mock"),"normal");
                 s.Start(false);

@@ -43,7 +43,7 @@ sealed partial class Console28 : IMessageFilter {
         int id=recallId==11?12:11;
         if(!RegisterRecall(shortcut.Text,(mods,key)=>RegisterHotKey(Handle,id,mods,key))){
             info.Text="热键格式无效或已占用，保留原设置。可双击托盘召回。";
-            tray.ShowBalloonTip(5000,Host.Name,info.Text,ToolTipIcon.Warning);
+            if(Visible)tray.ShowBalloonTip(5000,Host.Name,info.Text,ToolTipIcon.Warning);
             return;
         }
         if(recallId!=0)UnregisterHotKey(Handle,recallId);
@@ -137,7 +137,7 @@ sealed partial class Console28 : IMessageFilter {
                 transition||migrating||desk.Editing||Control.MouseButtons!=MouseButtons.None||
                 (desk.Visible&&desk.ContainsFocus&&desk.ActiveControl is TextBoxBase)))Hide();
 #if !PREVIEW
-            try{guard.Tick(now);GuardStatus();}
+            try{if(!service.Protected){guard.Tick(now);GuardStatus();}}
             catch{layoutStatus.Text="暂时无法检查窗口，将重试";}
 #endif
         };
@@ -156,6 +156,9 @@ sealed partial class Console28 : IMessageFilter {
         }catch{info.Text="无法保存，请填写完整 HTTPS 地址，以 /latest.json 结尾。";}
     }
     async void CheckOnline(){
+#if !PREVIEW
+        if(service.Protected&&!Visible)return;
+#endif
         if(checking||transition||closing||pending!=null||elapsed.ElapsedMilliseconds<nextCheck)return;
         nextCheck=elapsed.ElapsedMilliseconds+30*60*1000;
         checking=true;

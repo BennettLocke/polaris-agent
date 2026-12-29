@@ -37,15 +37,16 @@ static class Host {
             p.Kill();p.WaitForExit(3000);return false;
         }
     }
-    static int Supervise(bool hidden){
+    static int Supervise(bool hidden,bool watch){
         var slots=new Slots(Root);
         string baseline=Application.ExecutablePath;
         int crashes=0;
         bool reverted=false;
         while(true){
-            slots.BeforeLaunch();
-            bool trial=slots.state.trial!="";
-            string id=trial?slots.state.trial:slots.state.current;
+            if(!watch)slots.BeforeLaunch();
+            bool trial=!watch&&slots.state.trial!="";
+            // An older cached slot may not understand heartbeat-only startup.
+            string id=watch?Slots.Base:trial?slots.state.trial:slots.state.current;
             string run=Guid.NewGuid().ToString("N");
             string flag=slots.FileAt(run+".ready"),request=slots.FileAt(run+".next");
             int code=-1;
@@ -54,12 +55,12 @@ static class Host {
                 string exe=slots.PathFor(id,baseline);
                 if(trial&&!StartAndWait(exe,"--self-test",30000))throw new InvalidDataException("自检未通过");
                 var start=new ProcessStartInfo(exe,"--desktop "+Process.GetCurrentProcess().Id+
-                    " "+run+" "+(hidden?"tray":"show")){UseShellExecute=false,WorkingDirectory=Root};
+                    " "+run+" "+(watch?"watch":hidden?"tray":"show")){UseShellExecute=false,WorkingDirectory=Root};
                 using(var p=Process.Start(start)){
-                    var watch=Stopwatch.StartNew();
+                    var timer=Stopwatch.StartNew();
                     while(!p.WaitForExit(150)){
                         if(File.Exists(flag)){ready=true;break;}
-                        if(watch.Elapsed.TotalSeconds>40){
+                        if(timer.Elapsed.TotalSeconds>40){
                             p.Kill();p.WaitForExit();break;
                         }
                     }
@@ -77,8 +78,9 @@ static class Host {
                 string next=File.ReadAllText(request);File.Delete(request);
                 try{slots.Begin(next,baseline);}
                 catch(Exception e){slots.Log("取消更新 "+e.GetType().Name);}
-                hidden=false;crashes=0;continue;
+                watch=false;hidden=false;crashes=0;continue;
             }
+            if(watch)return 7; // Scheduler owns the retry budget. Never show a failure dialog.
             if(trial&&!ready){slots.Reject();hidden=false;continue;}
             if(code==8)return 8;
             if(++crashes<=2){
@@ -106,7 +108,8 @@ static class Host {
 #if QA28
                 return Quality.Desktop(args[2]);
 #else
-                using(var ui=new Console28(args[2],args[3]=="tray")){
+                using(var ui=new Console28(args[2],args[3]!="show")){
+                    if(args[3]=="watch")ui.WatchStart=true;
                     Application.Run(ui);
                 }
                 if(Restart=="")return 0;
@@ -139,12 +142,19 @@ static class Host {
             if(args.Length==3&&args[0]=="integration")return Observer.RunEngine(args);
 #endif
             if(args.Length>0&&args[0]=="--desktop")return Desktop(args);
-            if(args.Length!=0&&(args.Length!=1||args[0]!="--tray"))return 2;
+            bool watch=args.Length==1&&args[0]=="--watchdog";
+#if PREVIEW
+            if(watch)return 2;
+#elif !QA28
+            if(watch&&(!Lab.Site||!Environment.UserInteractive||Process.GetCurrentProcess().SessionId==0))return 2;
+#endif
+            if(!watch&&args.Length!=0&&(args.Length!=1||args[0]!="--tray"))return 2;
             bool first;
             using(var mutex=new Mutex(true,@"Local\PolarisHost28-"+Suffix,out first))
             using(var open=new EventWaitHandle(false,EventResetMode.AutoReset,Signal)){
-                if(!first){open.Set();return 0;}
-                return Supervise(args.Length==1);
+                if(!first){if(args.Length==0)open.Set();return 0;}
+                if(!Watchdog.Allow(args.Length==0,watch,DateTime.UtcNow.Ticks/TimeSpan.TicksPerSecond))return 0;
+                return Supervise(args.Length==1,watch);
             }
         }catch(Exception e){
             try{

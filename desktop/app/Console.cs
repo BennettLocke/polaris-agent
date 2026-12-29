@@ -20,6 +20,9 @@ sealed partial class Console28 : Form {
     readonly Button[] nav=new Button[7];
     readonly string run;
     readonly bool trayStart;
+    internal bool WatchStart;
+    bool opened;
+    protected override bool ShowWithoutActivation {get{return trayStart&&!opened;}}
     EventWaitHandle opener;
     NotifyIcon tray;
     Label current,detail,site,info,history,dry;
@@ -81,6 +84,8 @@ sealed partial class Console28 : Form {
         Size=new Size(Math.Min(Width,area.Width),Math.Min(Height,area.Height));
         if(session!=null){
             MinimumSize=new Size(Math.Min(area.Width,780),Math.Min(area.Height,540));
+            // Warm up layout before first recall without flashing or taking focus.
+            if(hide){Opacity=0;ShowInTaskbar=false;}
             Shown+=Opened;
             FormClosing+=ClosingApp;
             pulse.Tick+=Tick;
@@ -281,7 +286,7 @@ sealed partial class Console28 : Form {
         }
         transition=true;
         try{
-            if(!service.Running||await service.Drain(false)){closing=true;Close();}
+            if(!service.Running||await service.Drain(false)){Watchdog.Stop();closing=true;Close();}
             else Error("当前发送尚未结束，保留程序运行。");
         }catch{Error("退出检查未完成。");}finally{transition=false;}
     }
@@ -309,6 +314,14 @@ sealed partial class Console28 : Form {
         base.WndProc(ref m);
     }
     void Opened(object sender,EventArgs e){
+        if(trayStart){
+            Hide();
+#if !QA28
+            // Restore taskbar behavior before registering hotkeys on the final HWND.
+            ShowInTaskbar=true;Opacity=1;
+#endif
+        }
+        opened=true;
         opener=EventWaitHandle.OpenExisting(Host.Signal);
         var menu=new ContextMenuStrip();
         menu.Items.Add("打开"+Host.Name,null,delegate{BringBack();});
@@ -321,9 +334,11 @@ sealed partial class Console28 : Form {
                 (k.GetValue(StartupName) as string)=="\""+Host.StartPath+"\" --tray";
             startup.CheckedChanged+=SetBoot;
         }
-        if(trayStart)Hide();
 #if !PREVIEW && !QA28
-        if(service.Available)StationStart();
+        if(service.Available){
+            service.CheckProtection(WatchStart);
+            StationStart();
+        }
 #endif
         if(service.Resume&&!migrating){
             try{EnsureStopKey();service.Start(true);}

@@ -119,7 +119,7 @@ def test_hotkey_submission_boundary_and_receipt_guards():
     assert 'if(!submitted&&typed)await ReportFault(cleared?5:6)' in worker
     assert 'if(submitted)throw new OperationCanceledException()' in worker
     assert 'File.Exists(Service28.Pending)' in (root / "lab18/Worker.cs").read_text("utf8")
-    assert '!Retry(++faults,File.Exists(Pending))' in (root / "app/Service.cs").read_text("utf8")
+    assert '!Retry(++faults,UnsafeExit())' in (root / "app/Service.cs").read_text("utf8")
 
 
 def test_obscured_button_and_unchanged_old_bubble_never_confirm():

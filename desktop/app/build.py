@@ -24,7 +24,7 @@ SOURCES = [
     "lab22/scenario22", "lab22/scanner25", "lab22/learning35",
 ]
 COMMON = ["qianniu/HostLease","lab22/PurchaseApi","lab22/PurchaseFormat","app/OperationsDesk"] + [
-    "app/WindowGuard", "app/DesktopControls", "app/Gitee", "app/Packages", "app/Host", "app/Console", "app/Service", "app/Station29",
+    "app/WindowGuard", "app/DesktopControls", "app/Gitee", "app/Packages", "app/Host", "app/Watchdog", "app/Console", "app/Service", "app/Station29",
 ]
 ENGINE = ["lab22/EditorGuard", "lab22/PurchasePaste", "lab22/NoticeSearch", "lab16/Lab", "lab18/Guard18",
           "sendtest/StationDesktop", "lab18/Worker", "lab19/AutoReply", "wecom/Window", "wecom/Guard"]
