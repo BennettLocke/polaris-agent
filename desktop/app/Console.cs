@@ -21,8 +21,6 @@ sealed partial class Console28 : Form {
     readonly string run;
     readonly bool trayStart;
     internal bool WatchStart;
-    protected override bool ShowWithoutActivation {get{return trayStart&&!opened;}}
-    bool opened;
     EventWaitHandle opener;
     NotifyIcon tray;
     Label current,detail,site,info,history,dry;
@@ -84,8 +82,7 @@ sealed partial class Console28 : Form {
         Size=new Size(Math.Min(Width,area.Width),Math.Min(Height,area.Height));
         if(session!=null){
             MinimumSize=new Size(Math.Min(area.Width,780),Math.Min(area.Height,540));
-            if(hide){Opacity=0;ShowInTaskbar=false;}
-            Shown+=Opened;
+            if(!hide)Shown+=Opened;
             FormClosing+=ClosingApp;
             pulse.Tick+=Tick;
         }
@@ -312,6 +309,16 @@ sealed partial class Console28 : Form {
         }
         base.WndProc(ref m);
     }
+    internal void RunDesktop(){
+        if(!trayStart){Application.Run(this);return;}
+        // Do not show a form even for one frame. Keep the same HWND for hotkeys.
+        using(var context=new ApplicationContext()){
+            FormClosed+=delegate{context.ExitThread();};
+            var handle=Handle;
+            BeginInvoke(new Action(()=>Opened(this,EventArgs.Empty)));
+            Application.Run(context);
+        }
+    }
     void Opened(object sender,EventArgs e){
         opener=EventWaitHandle.OpenExisting(Host.Signal);
         var menu=new ContextMenuStrip();
@@ -325,8 +332,6 @@ sealed partial class Console28 : Form {
                 (k.GetValue(StartupName) as string)=="\""+Host.StartPath+"\" --tray";
             startup.CheckedChanged+=SetBoot;
         }
-        if(trayStart)Hide();
-        opened=true;
 #if !PREVIEW && !QA28
         if(service.Available){
             service.CheckProtection(WatchStart);

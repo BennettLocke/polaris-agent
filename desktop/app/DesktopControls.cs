@@ -43,7 +43,7 @@ sealed partial class Console28 : IMessageFilter {
         int id=recallId==11?12:11;
         if(!RegisterRecall(shortcut.Text,(mods,key)=>RegisterHotKey(Handle,id,mods,key))){
             info.Text="热键格式无效或已占用，保留原设置。可双击托盘召回。";
-            tray.ShowBalloonTip(5000,Host.Name,info.Text,ToolTipIcon.Warning);
+            if(Visible)tray.ShowBalloonTip(5000,Host.Name,info.Text,ToolTipIcon.Warning);
             return;
         }
         if(recallId!=0)UnregisterHotKey(Handle,recallId);
@@ -65,9 +65,6 @@ sealed partial class Console28 : IMessageFilter {
         WindowState=FormWindowState.Normal;
         var area=Screen.PrimaryScreen.WorkingArea;
         Location=new Point(area.Left+Math.Max(0,(area.Width-Width)/2),area.Top+Math.Max(0,(area.Height-Height)/2));
-#if !QA28
-        if(trayStart){Opacity=1;ShowInTaskbar=true;}
-#endif
         Show();TopMost=true;Activate();TopMost=false;
     }
 #if QA28
