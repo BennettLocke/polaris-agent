@@ -6,11 +6,16 @@ import unittest
 from contextlib import contextmanager
 from unittest.mock import patch
 
+import pymysql
+
 import purchase
 
 
 class GiftPurchase(unittest.TestCase):
     def setUp(self):
+        connection = pymysql.connect(defer_connect=True)
+        connection.server_status = 0
+        self.mysql = connection.cursor()
         db = self.db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
         db.row_factory = sqlite3.Row
@@ -43,10 +48,12 @@ class GiftPurchase(unittest.TestCase):
         def query(sql, *args):
             if sql == "START TRANSACTION READ ONLY":
                 return
-            # Match console.transaction's PyMySQL percent escaping and translate MySQL functions.
-            sql = sql % ()
+            # Exercise console.transaction's replacement and PyMySQL binding without a server.
+            sql = sql.replace("?", "%s")
+            self.assertEqual(sql.count("%s"), len(args))
+            sql = self.mysql.mogrify(sql, args)
             sql = sql.replace("IF(", "IIF(").replace("DATE_SUB(NOW(),INTERVAL 30 DAY)", "0")
-            cursor = self.db.execute(sql, args)
+            cursor = self.db.execute(sql)
             if "JOIN stock_document d" in sql:
                 self.assertIn("COALESCE(d.doc_no, '') NOT LIKE 'GP-%'", sql)
                 self.assertIn("d.doc_no REGEXP '^IN[0-9]{17}(-[0-9a-f]{12})?$'", sql)
@@ -61,6 +68,14 @@ class GiftPurchase(unittest.TestCase):
             with self.subTest(options=options):
                 rows = purchase.parallel.read(self.transaction, **options)
                 self.assertEqual(sorted(row["id"] for row in rows), expected)
+
+    def test_regexp_question_mark_survives_mysql_binding(self):
+        self.has_gift = False
+        with patch.object(self.mysql, "mogrify", wraps=self.mysql.mogrify) as bind:
+            purchase.parallel.read(self.transaction, ids=[3, 4])
+        sql, args = next(call.args for call in bind.call_args_list if "REGEXP" in call.args[0])
+        self.assertIn("d.doc_no REGEXP %s", sql)
+        self.assertEqual(args, ("^IN[0-9]{17}(-[0-9a-f]{12})?$", 3, 4))
 
     def test_purchase_in(self):
         self.has_gift = True
@@ -77,7 +92,7 @@ class GiftPurchase(unittest.TestCase):
         def unfiltered(q):
             return """SELECT i.id,d.doc_type,d.doc_no AS doc,d.gift_request_id AS GIFT_REQUEST_ID
                 FROM stock_document_item i JOIN stock_document AS d ON d.id=i.stock_document_id
-                WHERE 1=1"""
+                WHERE ? IS NOT NULL"""
 
         with patch.object(purchase.parallel, "receipt_sql", unfiltered), patch.object(
             purchase.parallel, "resolve", side_effect=lambda row, *_: row["id"]
