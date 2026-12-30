@@ -468,12 +468,13 @@ sealed partial class Observer {
         Update("standby","企微窗口恢复失败，等待重试","wecom_restore_failed");
         return false;
     }
-    bool ClickClientSafe(Point local){
+    bool ClickClientSafe(Point local,bool mainOnly=false){
         if(!Front()||PhysicalInputPressed()||!guard.HumanIdle(2000,Now))return false;
         var pt=local;
         if(!ClientToScreen(bound.Handle,ref pt))return false;
         var hwnd=WindowFromPoint(pt);
         uint pid;IntPtr result;
+        if(mainOnly&&(hwnd!=bound.Handle||ControlClass(hwnd)!="WeWorkWindow"))return false;
         if(hwnd==IntPtr.Zero||GetAncestor(hwnd,2)!=bound.Handle||GetWindowThreadProcessId(hwnd,out pid)==0||
            pid!=(uint)bound.Pid||!ScreenToClient(hwnd,ref pt)||pt.X<0||pt.Y<0)return false;
         var xy=new IntPtr((pt.Y<<16)|(pt.X&65535));

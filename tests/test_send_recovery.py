@@ -271,7 +271,10 @@ def test_search_clears_and_collapses_on_every_exit(tmp_path):
     # a fake desktop. No input APIs or actual clipboard are used.
     source = (ROOT / "desktop/lab22/NoticeSearch.cs").read_text("utf8")
     editor = (ROOT / "desktop/lab22/EditorGuard.cs").read_text("utf8")
+    station = (ROOT / "desktop/sendtest/StationDesktop.cs").read_text("utf8")
     methods = (editor[editor.index("    static Stroke[] ClearAttemptKeys"):editor.index("    static bool PhysicalInputPressed")]
+               + editor[editor.index("    bool ClickClientSafe"):editor.index("    void RescueComposer")]
+               + station[station.index("    protected bool MainCaretIn"):station.index("    protected static Process LaunchModule")]
                + source[source.index("    bool SearchBandActive"):source.index("    void ClickResult")]
                + source[source.index("    bool SearchFocus"):source.index("#endif")])
     driver = tmp_path / "Reset.cs"
@@ -282,16 +285,16 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 class Observer {
-    static class Cursor {public static Point Position;}
+    static class Cursor {public static Point Position=new Point(180,61);}
     struct Stroke {
         public int vk;
         public Stroke(int v,bool up,uint t){vk=up?-v:v;}
     }
     int Now,searchClicks,collapses,chars,acks;
-    Observer guard {get{return this;}}
-    bool RecordSyntheticInput(uint a,uint b,uint c,Point p,Point q,int t,string reason){return reason=="search-clear";}
+    InputGuard guard=new InputGuard();
     static class Lab {
-        public static uint Tick(){return 123;}
+        public static uint tick=804747593;
+        public static uint Tick(){return tick;}
         public static int Now;
         public static void Log(string name,object data){}
     }
@@ -299,7 +302,8 @@ class Observer {
         public Bitmap Paint(int n){return new Bitmap(800,600);}
         public int x=134,y=38,matches=1,Dpi=96,switches,dest;
         public string state,ticket;
-        public IntPtr Handle=new IntPtr(42);
+        public int Pid=7388;
+        public IntPtr Handle=new IntPtr(590694);
         public Rectangle guard=new Rectangle(108,22,150,32);
     }
     struct Rect {public int x,y,right,bottom;}
@@ -311,35 +315,49 @@ class Observer {
     bool open=true,focused,marked,qt;
     IntPtr Overlay(Bitmap panel){return bound.Handle;}
     byte[] Pixels(Bitmap b,Rectangle r){
-        if(r.Top==26)return Enumerable.Repeat((byte)(mode=="unfocused"?110:255),4*r.Width*r.Height).ToArray();
+        if(r.Top==26){
+            Require(r==Rectangle.FromLTRB(82,26,246,49),"B search band");
+            int white=mode=="unfocused"?0:3420;
+            return Enumerable.Repeat((byte)255,4*white).Concat(Enumerable.Repeat((byte)157,4*(3772-white))).ToArray();
+        }
         return new[]{(byte)(open?1:0)};
     }
     string field="stale-English-UV",mode,selectedTicket;
     void Require(bool ok,string error){if(!ok)throw new InvalidOperationException(error);}
     void Update(string phase,string message,string why=""){}
     void CheckObserver(){}
-    void CheckNow(){}
+    void CheckNow(){Require(Quiet()&&Front(),"input");}
     string GroupName(int id){return "";}
     Rectangle BoundsOf(Rectangle box){return box;}
     bool Hit(Point pt,int d){throw new Exception();}
     bool Front(){return true;}
-    bool Quiet(){return true;}
+    bool Quiet(){return guard.Sample(Lab.Tick(),Cursor.Position,false,Front(),Now);}
     bool PhysicalInputPressed(){return false;}
     bool SelectionLive(){return selectedFocus==FocusedControl();}
     bool IsWindowVisible(IntPtr p){return open;}
-    IntPtr FocusedControl(){return qt||mode=="main"?bound.Handle:new IntPtr(focused?1:2);}
-    IntPtr WindowFromPoint(Point p){return mode=="covered"?new IntPtr(47):FocusedControl();}
-    bool MainCaretIn(Rectangle field,bool allowMissing){return allowMissing&&mode!="badcaret";}
-    bool NativeEdit(string name){return name=="Edit";}
-    string ControlClass(IntPtr h){return mode=="unknown"||mode=="main"?"Other":qt?"WeWorkWindow":"Edit";}
-    bool ClientToScreen(IntPtr h,ref Point p){return true;}
-    bool GetWindowRect(IntPtr h,out Rect r){
-        r=new Rect{x=105,y=mode=="chat"?400:22,right=243,bottom=54};return true;
+    struct Gui {public int size,flags; public IntPtr active,focus,capture,caret; public Rectangle rect;}
+    IntPtr titleBar=new IntPtr(525168);
+    bool GetGUIThreadInfo(uint tid,ref Gui gui){
+        gui.flags=1;gui.active=bound.Handle;
+        gui.focus=qt||mode=="main"?bound.Handle:new IntPtr(focused?1:2);
+        gui.caret=gui.focus;
+        gui.rect=new Rectangle(112,mode=="badcaret"?500:28,113,48);
+        return tid==2244;
     }
-    bool ClickClientSafe(Point p){
-        Require(p.X==134&&(p.Y==38||p.Y==10),"area");focused=open=p.Y==38;
-        if(focused)searchClicks++;else collapses++;
-        return true;
+    uint GetWindowThreadProcessId(IntPtr h,out uint pid){pid=h==new IntPtr(47)?99u:7388u;return 2244;}
+    IntPtr GetAncestor(IntPtr h,int flag){return h==titleBar?h:bound.Handle;}
+    IntPtr WindowFromPoint(Point p){
+        if(p==new Point(1414,10))return titleBar; // Same PID, independent GA_ROOT.
+        if(p==new Point(1350,38))return mode=="overlay"?titleBar:bound.Handle;
+        Require(p==new Point(1414,38),"unexpected point");
+        return mode=="covered"?new IntPtr(47):FocusedControl();
+    }
+    bool NativeEdit(string name){return name=="Edit";}
+    string ControlClass(IntPtr h){return h==titleBar?"TitleBarWindow":mode=="unknown"||mode=="main"?"Other":h==bound.Handle?"WeWorkWindow":"Edit";}
+    bool ClientToScreen(IntPtr h,ref Point p){p.X+=1280;return true;}
+    bool ScreenToClient(IntPtr h,ref Point p){p.X-=1280;return true;}
+    bool GetWindowRect(IntPtr h,out Rect r){
+        r=new Rect{x=1385,y=mode=="chat"?400:22,right=1523,bottom=54};return true;
     }
     uint SendInput(uint count,Stroke[] keys,int size){
         if(!qt||!focused||count!=6||!keys.Select(k=>k.vk).SequenceEqual(new[]{17,65,-65,-17,8,-8}))
@@ -347,6 +365,15 @@ class Observer {
         clears++;field="";return count;
     }
     IntPtr SendMessageTimeout(IntPtr h,uint op,IntPtr w,IntPtr l,int flags,int ms,out IntPtr result){
+        if(op==0x201||op==0x202){
+            if(h==titleBar||h==new IntPtr(47))throw new Exception("unsafe click");
+            if(op==0x202){
+                focused=open=(l.ToInt32()&65535)==134;
+                if(focused)searchClicks++;else collapses++;
+                if(mode=="input")Lab.tick++;
+            }
+            result=IntPtr.Zero;return new IntPtr(1);
+        }
         if(qt){
             if(!focused||h!=bound.Handle||op!=0x102)throw new Exception("unexpected Qt input");
             result=IntPtr.Zero;field+=(char)w.ToInt32();chars++;open=true;return new IntPtr(1);
@@ -393,11 +420,13 @@ class Observer {
     void Run(string scenario,bool custom){
         qt=custom;
         mode=scenario;
+        Quiet();Now=3210;
         try{SearchRoom(5,"百鑫",true).GetAwaiter().GetResult();}
         catch(OperationCanceledException){if(mode!="cancel")throw;}
         catch(ApplicationException){if(mode!="exception")throw;}
         catch(InvalidOperationException e){if(mode!="timeout"||e.Message!="reader-timeout")throw;}
-        if(" main chat unknown covered unfocused badcaret ".Contains(" "+mode+" ")){
+        if(mode=="overlay"){Require(clicks==0&&reports==1&&collapses==0,"blocked margin");return;}
+        if(" main chat unknown covered unfocused badcaret input ".Contains(" "+mode+" ")){
             Require(clears==0&&clicks==0&&reports==1&&field=="stale-English-UV","blind clear");return;
         }
         bool success=mode=="ok"||mode=="residual"||mode.StartsWith("inline");
@@ -416,11 +445,12 @@ class Observer {
                 new Observer().Run(scenario,qt);
         }
         foreach(string scenario in "paste main chat unknown".Split(' '))new Observer().Run(scenario,false);
-        foreach(string scenario in "unfocused badcaret".Split(' '))new Observer().Run(scenario,true);
+        foreach(string scenario in "unfocused badcaret overlay input".Split(' '))new Observer().Run(scenario,true);
     }
 """ + methods.replace("Task.Delay(", "Task.Delay(0*").replace("Thread.Sleep(", "Thread.Sleep(0*"), "utf8")
     compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
-    subprocess.run([compiler, "/nologo", "/warn:0", "/codepage:65001", "/r:System.Drawing.dll", driver],
+    subprocess.run([compiler, "/nologo", "/warn:0", "/codepage:65001", "/r:System.Drawing.dll", driver,
+                    ROOT / "desktop/lab18/Guard18.cs"],
                    cwd=tmp_path, check=True)
     subprocess.run([tmp_path / "Reset.exe"], cwd=tmp_path, check=True, timeout=15)
 
