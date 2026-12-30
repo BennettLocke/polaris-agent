@@ -115,7 +115,8 @@ def test_hotkey_submission_boundary_and_receipt_guards():
     assert worker.index("await Inspect(v,'D')") < worker.index("delivery.Arm()") < worker.index("await Call('G'")
     assert worker.index("delivery.Arm()") < worker.index("EditorReady(editor)", worker.index("delivery.Arm()")) < worker.index("uint sent=SendInput(")
     assert worker.index("delivery.Record(sent") < worker.index("await Call('V'") < worker.index("delivery.Confirm()")
-    assert 'if(!submitted&&typed)await ReportFault(cleared?5:6)' in worker
+    assert 'await ReportFault(reserved?15:6)' in worker and 'else await ReportFault(5)' in worker
+    assert worker.index("await Inspect(v,'D')") < worker.index("ledger.Take(active,v.ticket,attempt)") < worker.index("await Call('G'")
     assert 'if(submitted)throw new OperationCanceledException()' in worker
     assert 'File.Exists(Service28.Pending)' in (root / "lab18/Worker.cs").read_text("utf8")
     assert '!Retry(++faults,UnsafeExit())' in (root / "app/Service.cs").read_text("utf8")
@@ -676,3 +677,11 @@ def test_post_send_sample_cannot_cross_ticket_or_group(delivery):
     uv.app.guard = lambda *_: None
     assert uv.verify()["state"] == "title"
     assert not uv.app.receipts
+
+
+def test_multiline_card_wraps_inside_real_composer(uv):
+    uv.app.offer = (1, "ticket", "【提袋丝印工单提醒 · 晚间清单】\n" + "工单详情" * 17, 76.)
+    uv.composer.return_value = ("empty", ReceiptBox(10, 350, 358, 410), None)
+    assert uv.app.action(uv.frame, 1, "E")["state"] == "blank"
+    uv.composer.return_value = ("empty", ReceiptBox(10, 350, 30, 365), None)
+    assert uv.app.action(uv.frame, 1, "E")["state"] == "size"

@@ -197,74 +197,21 @@ def search_result(px, reader, target, names=NAMES, selection=None):
     return 'result', hits[0]
 
 
-def search_box(px,geo):
-    # listing.right excludes the divider and its 3 px gutter. The add icon
-    # is 32 px left of the divider, the clear button a further 40 px left.
-    seam=geo.title.left-7
-    estimate=seam-72
-    if abs(geo.listing.right+3-seam)>2 or estimate<202:return None
-    candidates=[]
-    for delta in (0,-1,1,-2,2,-3,3,-4,4,-5,5):
-        right=estimate+delta+21
-        query=Box(108,22,right,54)
-        if search_bar(px,query):
-            plus=px[26:50,right+7:right+31].min(2)<181
-            rank=int(plus[4:20,12].sum())+int(plus[12,4:20].sum())
-            candidates.append((rank,-abs(delta),right))
-    return Box(108,22,max(candidates)[2] if candidates else estimate+21,54)
+def search_box(px, geo):
+    # At 96 DPI the search field ends 51 px before the sidebar divider.
+    seam = geo.title.left - 7
+    if abs(geo.listing.right + 3 - seam) > 2 or seam < 274:
+        return None
+    return Box(108, 22, seam-51, 54)
 
 
-def focused_search(px,query):
-    # Blue focus border and a white editor are independent of the query glyphs.
-    border=px[21:25,92:query.right-20]
-    area=px[26:50,82:query.right-6]
-    if not border.size or not area.size:return False
-    return bool((area.min(2)>236).mean()>.58 and
-                ((border[:,:,0]>187)&(border[:,:,2]<135)).mean(1).max()>.74)
-
-
-def search_bar(px,query):
-    # Dedicated 96 DPI desktop. Locate the X by the native add button
-    # even when an interrupted query was truncated or occluded by a caret.
-    right=query.right
-    if query.left!=108 or right<223 or right+36>=px.shape[1]:return False
-    strip=px[26:50,82:right-6].min(2)
-    plus=px[26:50,right+7:right+31].min(2)
-    return bool((strip>=205).mean()>.58 and (plus>=205).mean()>.72
-                and (plus[10:15,4:20]<181).sum()>=8 and (plus[4:20,10:15]<181).sum()>=8)
-
-
-def recover_search(px,reader,query,owned=""):
-    # A notification or change of conversation can interrupt S -> F -> Q.
-    # A focused blank field has only a thin caret. The dedicated station can clear a native search X.
-    field=Box(query.left,26,query.right-31,49)
-    a=field.crop(px)
-    if a.size==0 or float((a.min(2)>=215).mean())<.62:
-        return ""
-    ink=a.min(2)<207
-    vertical=np.flatnonzero(ink.sum(0)>=18)
-    if len(vertical)==1:
-        ink[:,vertical[0]]=False
-    if ink.any():
-        y0,x0=np.nonzero(ink)
-        if len(x0)<=48 and np.ptp(x0)<=1 and np.ptp(y0)>=12 and max(x0)<17:
-            return "blank"
-    if not ink.any():
-        return "blank"
-    # A residual fixed route must also show the native clear button.
-    icon=Box(query.right-31,29,query.right-11,47).crop(px)
-    y,x=np.nonzero(icon.min(2)<185)
-    if not 8<=len(x)<=75 or not 5<=np.ptp(x)<=13 or not 5<=np.ptp(y)<=13:
-        return ""
-    cross=(np.minimum(abs(x-10-(y-9)),abs(x-10+(y-9)))<=2).mean()
-    if cross<.78 or abs(x.mean()-10)>3 or abs(y.mean()-9)>3:return ""
-    # Only a query typed by this worker can be cleared after an interruption.
-    if not owned:
-        return ""
-    words=reader.read(px,field,single_line=True)
-    if len(words)==1 and words[0].score>=.95 and words[0].text.strip() == owned:
-        return "fixed"
-    return ""
+def empty_search(px, query):
+    """Before paste, tolerate only an empty field or the blinking caret."""
+    field = Box(query.left, 26, query.right-31, 49).crop(px)
+    if not field.size:
+        return False
+    y, x = np.nonzero(field.min(2) < 207)
+    return not len(x) or (max(x) < 17 and np.ptp(x) <= 1 and np.ptp(y) >= 12)
 
 
 def inspect(frame, reader, op, step, session=None, popup=None, navigation=None):
@@ -297,8 +244,8 @@ def inspect(frame, reader, op, step, session=None, popup=None, navigation=None):
     if navigation is not None:
         if op not in ("S","F","Q") or step!=3:
             return dict(state="scope")
-        if len(navigation)==4:
-            previous,target,table,query_text=navigation
+        if len(navigation)==3:
+            previous,target,table=navigation
             if (not bootstrap and previous not in table) or target not in table or target==previous:return dict(state="scope")
             names={k-1:v for k,v in table.items()}
         else:
@@ -332,68 +279,31 @@ def inspect(frame, reader, op, step, session=None, popup=None, navigation=None):
         if query is None or query.width < 115:
             return dict(state='narrow')
         if op == 'S':
-            if not single(reader, px, query, '搜索', .85):
-                if bootstrap and not (search_bar(px,query) or focused_search(px,query)):
-                    return dict(state="search")
-                recovery=recover_search(px,reader,query,(session or {}).get("owned","")) if navigation else ""
-                if recovery=="fixed":
-                    return point("clear_fixed",query,(query.right-21,38))
-                if recovery!="blank":
-                    return dict(state='search')
             return point('search_box', query, (134, 38))
         if op == 'F':
             field = Box(82, 26, geo.listing.right-60, 49).crop(px)
             if np.mean(field.min(2) >= 249) < .65:
                 return dict(state='no_focus')
-            labels = reader.read(px, query)
-            if navigation and recover_search(px,reader,query)!="blank" and not (len(labels)==1 and labels[0].text.strip()=="搜索"):
-                return dict(state="query_busy")
-            if labels and not (len(labels) == 1 and labels[0].text.strip() == '搜索'):
+            # Live navigation has already cleared the field. Verify pixels
+            # only, before writing. Never OCR the previous or pasted query.
+            if not empty_search(px, query) and (navigation or not single(reader, px, query, '搜索', .85)):
                 return dict(state='query_busy')
             if session is not None:
                 session['focus'] = (key, geo)
             return point('search_focus', query)
-        field = Box(80, 20, geo.listing.right-15, 56)
-        labels = reader.read(px, field)
-        wanted=query_text if navigation and len(navigation)==4 else names[target-1]
-        matches = [word for word in labels if word.score >= .91 and word.text.strip() == wanted]
-        if len(matches)!=1 and navigation and len(navigation)==4 and target>4:
-            # Recheck the whole editor, excluding icons and any isolated tall caret.
-            area=Box(108,26,223,50)
-            ink=area.crop(px).min(2)<178
-            vertical=np.flatnonzero(ink.sum(axis=0)>=19)
-            if len(vertical)==1 and vertical[0]>=18 and not ink[:,vertical[0]+1:].any():
-                area=Box(area.left,area.top,area.left+int(vertical[0]),area.bottom)
-            result=reader.read(px,area,single_line=True)
-            if len(result)==1 and result[0].score>=.94 and result[0].text.strip()==wanted:
-                matches=result
-        if len(matches) != 1:
-            # A blinking caret after the name may be recognized as a bar.
-            # Require a real tall one-pixel caret and an exact second OCR read.
-            core = Box(107,26,224,50)
-            ink = core.crop(px).min(2)<178
-            vertical = np.flatnonzero(ink.sum(axis=0)>=19)
-            if (len(vertical)!=1 or vertical[0] < (18 if navigation and len(navigation)==4 and target>4 else 86) or ink[:,vertical[0]+1:].any()
-                    or not any(word.text.strip()==wanted+'|' for word in labels)):
-                return dict(state='query')
-            text_box = Box(core.left,core.top,core.left+int(vertical[0]),core.bottom)
-            result = reader.read(px,text_box,single_line=True)
-            if len(result)!=1 or result[0].text.strip()!=wanted or result[0].score<.94:
-                return dict(state='query')
         if op == 'K':
-            # Restore the anchor only from a fresh exact group, empty composer,
-            # unchanged dimensions and an exact query. Q must verify it again.
-            if session is None:
+            # Only LAB16's standalone resume operation can recreate an anchor.
+            field = Box(80, 20, geo.listing.right-15, 56)
+            if session is None or not single(reader, px, field, names[target-1], .91):
                 return dict(state='anchor')
             session['focus'] = (key,geo)
             return point('query_visible',query)
         selection={} if navigation is not None else None
-        if navigation and len(navigation)==4:
+        if navigation and len(navigation)==3:
             from scanner25 import confirmed_result
             kind,box=confirmed_result(popup.pixels,reader,names[target-1],selection)
         else:
-            known=tuple(names[i] for i in range(4)) if isinstance(names,dict) else names
-            kind, box = search_result(popup.pixels, reader, names[target-1], known,selection)
+            kind, box = search_result(popup.pixels, reader, names[target-1], names,selection)
         if selection is not None:
             payload.update(selection)
         if box is None:

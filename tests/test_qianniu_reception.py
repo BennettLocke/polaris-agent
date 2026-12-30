@@ -640,7 +640,9 @@ def test_purchase_rooms_assigns_source_10_for_qianniu_job():
     rooms.purchase = None
     rooms.stage = ""
 
-    v = rooms.commit({"group": 4})
+    assert "ticket" not in rooms.commit({"group": 4})
+    rooms.search_state = dict(stage="selected", binding=rooms.binding(task, 4))
+    v = rooms.commit({"group": 4, "notice": task["id"]})
     assert v["source"] == 10
     assert v["dest"] == 4
     assert v["ticket"] == task["id"]

@@ -340,11 +340,9 @@ class ReplyRooms(Live):
             self.offer = None
             return {"state": "received", "group": g, "ticket": offer[1],
                         "title": frame.physical(geo.title), "entry": frame.physical(entry)}
-        lines = text.split("\n")
-        width = max(sum(10 if ch.isdigit() else 17 for ch in line) for line in lines)
-        if text.startswith(("【UV工单提醒 · ", "【提袋丝印工单提醒 · ", "【今日待打印快递清单】")):
-            width = min(width, 310)  # The narrowest composer is 348 px after insets.
-        if entry is None or entry.width < width + 35 or (len(lines)>1 and entry.bottom-entry.top<100):
+        # Multiline cards wrap and scroll. Require a usable click area and
+        # let D verify the actual rendered draft, including the visible lines.
+        if entry is None or entry.width < 120 or entry.bottom-entry.top < 48:
             return {"state": "size"}
         common = {
             "group": g,

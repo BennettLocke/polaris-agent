@@ -80,7 +80,7 @@ class Tests(unittest.TestCase):
         if op == 'Q':
             main, panel = split_search(step,**opts)
             anchor = t.adaptive.locate(sample('F',step).pixels)[0]
-            session = dict(focus=((step,main.width,main.height,96),anchor))
+            session = dict(focus=((step,main.width,main.height,96,False),anchor))
             got = t.inspect(main,self.reader,op,step,session,panel)
         else:
             got = t.inspect(sample(op,step,**opts), self.reader, op, step)
@@ -128,11 +128,12 @@ class Tests(unittest.TestCase):
         main, panel = split_search(4)
         main.pixels[28:48,205] = 0
         anchor = t.adaptive.locate(sample('F',4).pixels)[0]
-        session = dict(focus=((4,1080,860,96),anchor))
+        session = dict(focus=((4,1080,860,96,False),anchor))
         self.assertEqual(t.inspect(main,self.reader,'Q',4,session,panel)['state'],'result')
 
-    def test_wrong_query(self):
-        self.check('Q',3,'query',query=t.NAMES[0])
+    def test_query_is_only_a_hint(self):
+        self.check('Q',3,'result',query=t.NAMES[0])
+        self.check('Q',3,'no_match',query=t.NAMES[1],results=[t.NAMES[0]])
 
     def test_search_excludes_contact_and_duplicate(self):
         self.check('Q',3,'no_section',heading='联系人')

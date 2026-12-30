@@ -24,6 +24,17 @@ class MockQueue:
         self.count += 1
 
 
+def sampled(rooms, frame, group):
+    # This OCR replay has no HWND. Simulate the executor's unique click only
+    # for the requested destination, then run the real title and editor gates.
+    gate, out = rooms.sample(frame, group)
+    if gate["state"] == "navigate" and gate["dest"] == group:
+        rooms.search_state["stage"] = "click"
+        assert rooms.clicked(0, group)["state"] == "clicked"
+        return rooms.sample(frame, group)
+    return gate, out
+
+
 def check_draft(rooms, frame, group):
     response = rooms.action(frame, group, "D")
     if response["state"] == "ready":
@@ -51,7 +62,8 @@ def run(root):
 
     def sample(f, g):
         for _ in range(6):
-            gate, out = app.sample(f, g)
+            gate, out = sampled(app, f, g)
+            if gate["state"]=="scope":return gate
             assert gate["state"] == "pending", gate
             v = app.commit(out)
             if v["readState"] != "checking" and not v["fresh"]:
@@ -145,7 +157,7 @@ def run(root):
     merged["text"]=render(merged)
     pair.job=merged
     for _ in range(6):
-        gate,out=duo.sample(f,2)
+        gate,out=sampled(duo,f,2)
         if duo.commit(out).get("ticket"):break
     assert duo.action(f,2,"E")["state"]=="blank"
     assert check_draft(duo, base.painted(f,merged["text"].replace("黄色1件","黄色2件")), 2)["state"]!="ready"
@@ -499,26 +511,14 @@ def center_test(app,base,q):
     import numpy as np
     from contract22 import CENTER
     from scanner25 import confirmed_result
-    from inspect02 import search_bar,recover_search,search_box,focused_search,Box
-    field=Box(108,22,258,54)
-    px=np.full((64,312,3),255,np.uint8)
-    assert recover_search(px,app.ocr,field)=="blank" and not search_bar(px,field)
-    px[33:45,114:207]=80
-    px[38,270:285]=px[31:46,277]=65
-    for i in range(8):px[34+i,233+i]=px[34+i,240-i]=100
+    from inspect02 import empty_search,search_box,Box
     from types import SimpleNamespace
     layout=SimpleNamespace(title=Box(316,19,620,54),listing=Box(60,64,306,898))
+    px=np.full((64,312,3),255,np.uint8)
     field=search_box(px,layout)
-    assert field.right-21==237
-    # The dense solid mask blocks the glyph detector. The native bar still
-    # identifies the search region, independently of recognition of the text.
-    assert search_bar(px,field) and recover_search(px,app.ocr,field)==""
-    px[41:45,114:207]=255
-    assert search_bar(px,field) and recover_search(px,app.ocr,field)==""
-    px[26:50,265:289]=255
-    assert not search_bar(px,field) and not focused_search(px,field)
-    px[22,90:243]=[255,97,43]
-    assert focused_search(px,field)
+    assert empty_search(px,field)
+    px[33:45,114:207]=80
+    assert not empty_search(px,field)
     f=base.frame(2)
     im=Image.fromarray(f.pixels[:,:,::-1].copy())
     d=ImageDraw.Draw(im)
@@ -531,7 +531,7 @@ def center_test(app,base,q):
         warehouse="百鑫",time="16:25",source="2206",style="厂家优先"))
     task["text"]=render(task)
     q.job=task
-    gate,out=app.sample(f,4)
+    gate,out=sampled(app,f,4)
     assert gate["state"]=="pending" and app.commit(out)["source"]==5
     assert app.action(f,2,"E")["state"]=="expired"
     assert app.action(f,4,"E")["state"]=="blank"
@@ -566,12 +566,12 @@ def center_test(app,base,q):
     events=[]
     q.grant=lambda task,op:events.append(op) or True
     q.job=probe
-    assert not app.commit(out).get("ticket") and events==["found"]
+    assert sampled(app,f,4)[0]["state"]=="navigation_idle" and events==["found"]
     err=dict(id="c"*32,room=4,items=[],kind="异常提醒",ref="2209",trial=True,manual="fault",
              alert=dict(reason="未找到厂家",product="刻度半斤红色3件",detail="送至百鑫",demo=True))
     err["text"]=render(err)
     q.job=err
-    assert app.commit(out)["source"]==5
+    assert app.commit(sampled(app,f,4)[1])["source"]==5
     assert app.action(f,4,"E")["state"]=="blank"
     assert check_draft(app, base.painted(f,err["text"]), 4)["state"]=="ready"
     assert verify_delivery(app,base.painted(f,err["text"],True),4)["state"]=="received"
@@ -580,7 +580,7 @@ def center_test(app,base,q):
         room=1,anchor="f"*32,window="a"*32,style="standard",phase="notice"))
     alert["text"]=render(alert)
     q.job=alert
-    assert app.commit(out)["source"]==6
+    assert app.commit(sampled(app,f,4)[1])["source"]==6
     assert app.action(f,4,"E")["state"]=="blank"
     assert check_draft(app, base.painted(f,alert["text"]), 4)["state"]=="ready","duty notice draft"
     assert verify_delivery(app,base.painted(f,alert["text"],True),4)["state"]=="received","duty notice receipt"

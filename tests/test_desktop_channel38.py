@@ -265,7 +265,7 @@ def test_desktop_channel_watch_staff_gate_dedupe_and_anti_loop():
     api = (ROOT / "desktop/lab22/PurchaseApi.cs").read_text("utf8")
     assert "source==9?PurchaseFormat.ChannelReply(text,active):" in paste
     assert "if(v.source==9)return PurchaseFormat.ChannelReply(v.reply,v.group);" in auto
-    assert "await IsolateDelivery(v,delivery,editor,draft,cause)" in auto
+    assert "await IsolateDelivery(v,delivery,cause)" in auto
     assert 'j.S("kind")=="大脑回复"' in api
 
 

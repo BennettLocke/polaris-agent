@@ -57,17 +57,21 @@ sealed class InputGuard {
         if(!s.ReleaseForegroundHold(8760,2000))return false;
         return s.Sample(3682,p,false,true,8760)&&s.syntheticInputs==4;
     }
+    public bool Moved(Point position){return !first&&position!=cursor;}
     public bool Sample(uint current,Point position,bool buttons,bool foreground,long now){
+        if(!first&&foreground&&!buttons&&position!=cursor&&
+            Math.Abs(position.X-cursor.X)<=3&&Math.Abs(position.Y-cursor.Y)<=3){
+            smallMoves++;
+            tick=current;cursor=position;
+            return now>=until;
+        }
         bool humanInput=!first&&(current!=tick||position!=cursor||buttons);
         bool change=first||humanInput||!foreground;
         if(change){
-            bool jitter=!first&&foreground&&!buttons&&position!=cursor&&
-                Math.Abs(position.X-cursor.X)<=3&&Math.Abs(position.Y-cursor.Y)<=3;
-            long wait=first?3000:jitter?3500:5000;
+            long wait=first?3000:5000;
             if(first||now>=until)holds++;
-            if(jitter)smallMoves++;
             if(first||humanInput)lastHumanAt=now;
-            reason=first?"startup":!foreground?"foreground":buttons?"button":jitter?"small-move":position!=cursor?"pointer":unchecked((int)(current-tick))<0?"older-tick":"input-tick";
+            reason=first?"startup":!foreground?"foreground":buttons?"button":position!=cursor?"pointer":unchecked((int)(current-tick))<0?"older-tick":"input-tick";
             until=Math.Max(until,now+wait);
             tick=current;cursor=position;first=false;
         }
@@ -76,12 +80,13 @@ sealed class InputGuard {
     public static int Test(){
         var s=new InputGuard();var p=new Point(5,7);
         if(s.Sample(0xffffffff,p,false,false,0)||s.reason!="startup"||!s.Sample(0xffffffff,p,false,true,3001))return 11;
-        p.X++;
-        if(s.Sample(1,p,false,true,3010)||s.Sample(1,p,false,true,6200)||!s.Sample(1,p,false,true,6700))return 12;
+        p.X+=3;
+        if(!s.Sample(1,p,false,true,3010)||s.smallMoves!=1||!s.SendIdle(3010))return 12;
         if(s.Sample(2,p,false,true,6800)||s.Sample(2,p,false,true,11799)||!s.Sample(2,p,false,true,11800))return 13;
+        p.Y++;
         if(s.Sample(2,p,true,true,13000)||s.Sample(2,p,false,false,18000))return 14;
         p.X++;
-        if(s.Sample(3,p,false,true,20000)||s.Sample(3,p,false,true,23499))return 15;
+        if(s.Sample(3,p,false,true,20000)||!s.Sample(3,p,false,true,23499))return 15;
         if(!s.Sample(3,p,false,true,23500))return 16;
         if(s.Sample(2,p,false,true,23503)||s.reason!="older-tick")return 23;
         p.X+=8;

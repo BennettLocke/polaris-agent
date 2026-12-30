@@ -45,11 +45,10 @@ sealed partial class Observer {
         }
         return owner;
     }
-    readonly long[] nextSearch=new long[251];
     // With no selected chat, pin the header pixels across S/F/Q. The search
     // field, focus, owned popup and exact result still have independent guards.
     bool SearchSame(Bitmap frame,bool bootstrap){
-        return bootstrap?frame!=null&&title.SequenceEqual(Pixels(frame,head)):Same(frame);
+        return bootstrap?frame!=null&&title.SequenceEqual(Pixels(frame,head)):Same(frame,false);
     }
     async Task<Frame> SearchStep(int dest,char op,string state,bool bootstrap,IntPtr focus=default(IntPtr)){
 
@@ -94,7 +93,7 @@ sealed partial class Observer {
             var answer=await Call(op,active,dest,b,false,panel);
             CheckNow();
             if(panel!=null)Require(Front()&&FocusedControl()==focus,"query-focus");
-            Require(answer.state==state||(op=='S'&&(answer.state=="clear_fixed"||answer.state=="sidebar")),op+"-"+answer.state);
+            Require(answer.state==state||(op=='S'&&answer.state=="sidebar"),op+"-"+answer.state);
             Require(answer.group==active&&answer.dest==dest&&BoundsOf(answer.title)==head&&
                 (bootstrap?answer.entry==null:BoundsOf(answer.entry)==entry),"identity");
             var box=BoundsOf(answer.guard);
@@ -111,11 +110,40 @@ sealed partial class Observer {
             return answer;
         }
     }
+    bool SearchBandActive(){
+        using(var frame=bound.Paint(3)){
+            if(frame==null||head.Left<281||head.Left>=frame.Width)return false;
+            var area=Rectangle.FromLTRB(82,26,head.Left-70,49);
+            var pixels=Pixels(frame,area);
+            int white=0;
+            for(int i=0;i<pixels.Length;i+=4)
+                if(pixels[i]>=249&&pixels[i+1]>=249&&pixels[i+2]>=249)white++;
+            return white>=area.Width*area.Height*.65;
+        }
+    }
+    // An inline dropdown shares the main HWND. Compare the selected row
+    // instead of treating a visible main window as a lingering popup.
+    byte[] inlineSection;
+    Rectangle sectionBand;
+    bool PopupVisible(){
+        if(popup==IntPtr.Zero)return false;
+        if(popup!=bound.Handle)return IsWindowVisible(popup);
+        if(inlineSection==null||!Front())return false;
+        using(var panel=new Bitmap(390,405))
+            return Overlay(panel)==popup&&inlineSection.SequenceEqual(Pixels(panel,sectionBand));
+    }
     void ClickResult(Frame hit){
         var point=new Point(hit.x,hit.y);
         var zone=BoundsOf(hit.guard);
         Require(zone.Left>=132&&zone.Right<=389&&zone.Top>=90&&zone.Bottom<405&&
             zone.Contains(point)&&ClientToScreen(bound.Handle,ref point),"result");
+        if(popup==bound.Handle){
+            using(var panel=new Bitmap(390,405)){
+                Require(Overlay(panel)==popup,"owner");
+                sectionBand=zone;
+                inlineSection=Pixels(panel,sectionBand);
+            }
+        }
         var hwnd=WindowFromPoint(point);
         uint pid;
         Require(popup!=IntPtr.Zero&&GetAncestor(hwnd,2)==popup&&GetWindowThreadProcessId(hwnd,out pid)!=0&&
@@ -167,14 +195,95 @@ sealed partial class Observer {
             Lab.Log("sweep25",new{at=Lab.Now,checkedPages,steps,why});
         }
     }
-    async Task SearchRoom(int dest,string query,bool bootstrap=false){
-        if(dest<1||(dest>LastRoom&&dest!=250)||(bootstrap?active!=0||dest==250:active<1)||active>LastRoom||active==dest||Now<nextSearch[dest])return;
-        if(dest<=4&&String.IsNullOrEmpty(query))query=GroupName(dest);
-        else if(String.IsNullOrEmpty(query)||!System.Text.RegularExpressions.Regex.IsMatch(query,
-            @"\A[\u3400-\u9fffA-Za-z0-9（）()【】· _—－\-&+]{1,14}\z"))return;
-        string why="";int matches=0,chosen=0;bool direct=false,reportUnstable=false;
+    // FocusedControl verifies the actual GUI thread, PID and root. A custom
+    // edit shares the main HWND, so also require an unobstructed search hit.
+    bool SearchFocus(IntPtr focus){
+        if(!Front()||PhysicalInputPressed()||focus==IntPtr.Zero||focus!=FocusedControl())return false;
+        var point=new Point(134,38);
+        if(!ClientToScreen(bound.Handle,ref point)||WindowFromPoint(point)!=focus)return false;
+        if(focus==bound.Handle)
+            return ControlClass(focus)=="WeWorkWindow"&&
+                MainCaretIn(Rectangle.FromLTRB(76,16,head.Left-35,60),true);
+        if(!NativeEdit(ControlClass(focus)))return false;
+        Rect r;
+        var origin=Point.Empty;
+        if(!ClientToScreen(bound.Handle,ref origin)||!GetWindowRect(focus,out r))return false;
+        var area=Rectangle.FromLTRB(r.x-origin.X,r.y-origin.Y,r.right-origin.X,r.bottom-origin.Y);
+        return area.Left>=76&&area.Top>=16&&area.Bottom<=60&&area.Right<=head.Left-35&&
+            area.Contains(134,38)&&area.Width>=60&&area.Height>=12;
+    }
+    bool SearchMessage(IntPtr focus,uint op,IntPtr arg,out IntPtr result){
+        result=IntPtr.Zero;
+        return focus!=bound.Handle&&SearchFocus(focus)&&SendMessageTimeout(focus,op,IntPtr.Zero,arg,0x22,400,out result)!=IntPtr.Zero;
+    }
+    bool ClearSearch(IntPtr focus){
+        if(focus==bound.Handle){
+            // Only called after clicking (134,38). Check the focused white
+            // search band before any global input, including during cleanup.
+            CheckNow();
+            if(!SearchFocus(focus)||!SearchBandActive())return false;
+            uint before=Lab.Tick(),when=unchecked((uint)Environment.TickCount);
+            if(when==0||when==before)when=unchecked(before+1);
+            var pos=Cursor.Position;
+            var keys=ClearAttemptKeys(when,false);
+            if(!SearchFocus(focus)||Lab.Tick()!=before)return false;
+            uint sent=SendInput((uint)keys.Length,keys,Marshal.SizeOf(typeof(Stroke)));
+            System.Threading.Thread.Sleep(80);
+            return guard.RecordSyntheticInput(before,when,Lab.Tick(),pos,Cursor.Position,Now,"search-clear")&&
+                sent==keys.Length&&SearchFocus(focus);
+        }
+        IntPtr result;
+        // EM_SETSEL, WM_CLEAR, WM_GETTEXTLENGTH. Never read the old text.
+        return SearchMessage(focus,0xB1,new IntPtr(-1),out result)&&
+               SearchMessage(focus,0x303,IntPtr.Zero,out result)&&
+               SearchMessage(focus,0x0E,IntPtr.Zero,out result)&&result==IntPtr.Zero;
+    }
+    bool ResetSearch(){
+        CheckObserver();
+        if(bound==null||bound.Dpi!=96||head.Left<281||!ClickClientSafe(new Point(134,38)))return false;
+        bool clean=false;
         try{
+            for(int sample=0;sample<4&&!clean;sample++){
+                if(sample>0)System.Threading.Thread.Sleep(50);
+                var focus=FocusedControl();
+                if(!SearchFocus(focus)||focus==bound.Handle&&!SearchBandActive())continue;
+                clean=ClearSearch(focus);
+                break;
+            }
+        }
+        finally{
+            // Click the empty top margin, never send Escape to WeWorkWindow.
+            if(!ClickClientSafe(new Point(134,10)))clean=false;
+        }
+        System.Threading.Thread.Sleep(90);
+        return clean&&Front()&&!PopupVisible();
+    }
+    void PasteSearch(IntPtr focus,string query){
+        CheckNow();
+        IntPtr ignored;
+        Require(SearchFocus(focus),"query-focus");
+        if(focus==bound.Handle){
+            Require(SearchBandActive(),"query-focus");
+            foreach(char ch in query){
+                CheckNow();
+                Require(SearchFocus(focus)&&SendMessageTimeout(focus,0x102,new IntPtr(ch),
+                    new IntPtr(1),0x22,400,out ignored)!=IntPtr.Zero,"query-focus");
+            }
+            return;
+        }
+        Require(ReplaceSelection(focus,0x00c2,IntPtr.Zero,query,0x22,500,out ignored)!=IntPtr.Zero,"paste");
+    }
+    async Task SearchRoom(int dest,string query,bool bootstrap=false){
+        if(dest<1||(dest>LastRoom&&dest!=250)||(bootstrap?active!=0||dest==250:active<1)||active>LastRoom||active==dest)return;
+        string ticket=null,why="";int matches=0,chosen=0;bool direct=false,clean=false;
+        try{
+            if(dest<=4&&String.IsNullOrEmpty(query))query=GroupName(dest);
+            Require(!String.IsNullOrEmpty(query)&&System.Text.RegularExpressions.Regex.IsMatch(query,
+                @"\A[\u3400-\u9fffA-Za-z0-9（）()【】· _—－\-&+]{1,14}\z"),"query");
             Update("search",dest==250?"检查群聊分类，私聊跳过":"正在定位会话");
+            CheckObserver();CheckNow();
+            popup=IntPtr.Zero;inlineSection=null;
+            Require(ResetSearch(),"reset");
             var box=await SearchStep(dest,'S',"search_box",bootstrap);
             if(box.state=="sidebar"){
                 var rect=BoundsOf(box.guard);
@@ -187,65 +296,49 @@ sealed partial class Observer {
                 Update("switch","已打开未读会话，正在确认群名");
                 return;
             }
-            if(box.state=="clear_fixed"){
-                var zone=BoundsOf(box.guard);
-                Require(box.y==38&&box.x==zone.Right-21&&box.x>=183&&box.x<(bootstrap?head.Left-7:chat.Left)-50,"clear-position");
-                Press(new Point(box.x,box.y),zone,IntPtr.Zero);
-                await Task.Delay(660);
-                // F proves the search field is empty even when clearing kept the focus.
-                using(var fresh=bound.Paint(3))Require(SearchSame(fresh,bootstrap),"changed");
-                Press(new Point(134,38),zone,IntPtr.Zero);
-            }else Press(new Point(box.x,box.y),BoundsOf(box.guard),IntPtr.Zero);
+            Require(box.x==134&&box.y==38,"search-point");
+            Press(new Point(box.x,box.y),BoundsOf(box.guard),IntPtr.Zero);
             await Task.Delay(650);
-            await SearchStep(dest,'F',"search_focus",bootstrap);
-            if(box.state=="clear_fixed")Lab.Log("recovery29",new{at=Lab.Now,action="search-cleared",active,dest});
             var focus=FocusedControl();
-            foreach(char ch in query){
-                CheckNow();
-                IntPtr result;
-                Require(FocusedControl()==focus&&SendMessageTimeout(focus,0x102,new IntPtr(ch),
-                    new IntPtr(1),0x22,400,out result)!=IntPtr.Zero,"query-focus");
-            }
-            Frame hit;
+            Require(ClearSearch(focus),"query-focus");
+            await SearchStep(dest,'F',"search_focus",bootstrap);
+            PasteSearch(focus,query);
             popup=IntPtr.Zero;
-            try{
-                hit=await SearchStep(dest,'Q',"result",bootstrap,focus);
-            }catch(InvalidOperationException err){
-                reportUnstable=err.Message=="unstable"&&Quiet()&&Front()&&FocusedControl()==focus;
-                // Dismiss only the dropdown this worker opened. Never type over a user query.
-                if(err.Message.StartsWith("Q-")&&err.Message!="Q-query"&&popup!=IntPtr.Zero&&Quiet()&&Front()&&FocusedControl()==focus){
-                    using(var verify=new Bitmap(390,405)){
-                        if(Overlay(verify)==popup){
-                            CheckNow();
-                            IntPtr ignored;
-                            SendMessageTimeout(focus,0x100,new IntPtr(27),new IntPtr(1),0x22,400,out ignored);
-                            SendMessageTimeout(focus,0x101,new IntPtr(27),new IntPtr(unchecked((int)0xc0010001)),0x22,400,out ignored);
-                        }
-                    }
-                }
-                if(err.Message=="Q-multiple")matches=2;
-                if(dest==250 && (err.Message=="Q-registered"||err.Message=="Q-not_group")){
-                    why=err.Message;return;
-                }
-                throw;
-            }
+            var hit=await SearchStep(dest,'Q',"result",bootstrap,focus);
             Require(dest!=250,"probe-only");
-            matches=hit.matches;Require(matches==1&&FocusedControl()==focus,"no-unique-match");
-            ClickResult(hit);chosen=1;
-            expected=dest;
-            totals.switches++;
-            Update("switch","核对搜索结果标题 "+GroupName(dest));
+            matches=hit.matches;Require(matches==1&&SearchFocus(focus),"no-unique-match");
+            ClickResult(hit);chosen=1;ticket=hit.ticket;
+            await Task.Delay(120);
+            Update("switch","核对搜索结果标题");
         }catch(InvalidOperationException e){
-            why=e.Message.Length<=35?e.Message:"search";
-            nextSearch[dest]=Now+(why=="S-search"||why=="F-query_busy"?4500:12000);
-            Update("defer",why=="Q-name_count"?"群名未读全，暂缓本次定位":
-                why=="Q-structure"?"搜索结果布局不清，暂缓本次定位":
-                why=="Q-no_section"?"未看到群聊分类，跳过本次定位":
-                "本次定位未完成，继续处理其他任务",why);
+            if(e.Message=="reader-timeout"||e.Message=="reader-eof")throw;
+            why=System.Text.RegularExpressions.Regex.IsMatch(e.Message,@"\A[A-Za-z0-9_-]{1,35}\z")?e.Message:"search";
+            if(why=="Q-multiple")matches=2;
+            if(dest==250&&(why=="Q-registered"||why=="Q-not_group"))return;
+            Update("defer","本次定位未完成，继续处理其他任务",why);
         }finally{
-            Lab.Log("search23",new{at=Lab.Now,active,dest,why,matches,chosen,direct});
+            try{
+                clean=(chosen==1&&!PopupVisible())||ResetSearch();
+            }catch(InvalidOperationException){}
+            Lab.Log("search23",new{at=Lab.Now,active,dest,why,matches,chosen,direct,clean});
         }
-        if(reportUnstable)await Call('U',active,dest,null);
+        if(chosen==1&&clean&&Quiet()){
+            if(!String.IsNullOrEmpty(ticket)){
+                IntPtr focus=IntPtr.Zero;
+                try{focus=FocusedControl();}catch(InvalidOperationException){}
+                if(focus==IntPtr.Zero){await Call('U',active,dest,null);return;}
+                var ack=await Call('J',active,dest,null);
+                selectedFocus=focus;
+                selectedTicket=ticket;
+                if(ack.state!="clicked"||ack.dest!=dest||!SelectionLive()){
+                    selectedTicket=null;
+                    chosen=0;
+                }
+            }
+            if(chosen==1){expected=dest;totals.switches++;return;}
+        }
+        // Python consumes an OCR rejection once, even if cleanup also failed.
+        await Call('U',active,dest,null);
     }
 }
 #endif

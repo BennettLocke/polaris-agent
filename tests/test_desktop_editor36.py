@@ -175,11 +175,12 @@ def test_select_before_composer(mask):
         def sample(self,frame,expected):
             assert expected==2
             return dict(state="pending",group=2),{"group":2}
-    geo=NS(title="header",listing="list")
+    geo=NS(title="header",listing="list",chat="chat")
     locate=Mock(return_value=(geo,mask))
     title=Mock(return_value=False)
     unit=load_unit("PurchaseRooms",extra_scope=dict(flow21=NS(KnowledgeRooms=Rooms),
         adaptive=NS(locate_navigation=locate),single=title,validate=lambda task:task,
+        composer=lambda *args:("empty","entry",None),
         ReplyRooms=NS(commit=lambda app,out:dict(out,state="observed",readState="ready"))))
     app=object.__new__(unit.PurchaseRooms)
     app.ocr=NS()
@@ -193,6 +194,9 @@ def test_select_before_composer(mask):
     assert "ticket" not in gate and "entry" not in gate
     assert not app.sample(frame,2)[0].get("rescue")  # click alone is insufficient
     title.return_value=True
+    assert app.sample(frame,2)[0]["state"]=="navigate"
+    app.search_state["stage"]="click"
+    assert app.clicked(0,2)["state"]=="clicked"
     gate,out=app.sample(frame,2)
     assert gate["rescue"]==1 and gate["dest"]==2 and gate["layoutMask"]==mask
     title.assert_called_with(app.ocr,None,"header",unit.TARGETS[1])
@@ -200,8 +204,11 @@ def test_select_before_composer(mask):
     title.return_value=False
     assert app.sample(frame,0)[0]["state"]=="navigate"
     title.return_value=True
+    assert app.sample(frame,2)[0]["state"]=="navigate"
+    app.search_state["stage"]="click"
+    assert app.clicked(0,2)["state"]=="clicked"
     gate,out=app.sample(frame,2)
-    assert gate["state"]=="pending" and gate["layoutMask"]==15 and out=={"group":2}
+    assert gate["state"]=="pending" and gate["layoutMask"]==15 and out=={"group":2,"notice":"job"}
     app.book=app.watch=Mock()
     offer=app.commit(out)
     assert offer["ticket"]=="job" and offer["reply"]=="offline" and app.stage=="E"
@@ -521,7 +528,7 @@ class TestDriver {
     assert "CSHARP_OK" in res.stdout
 
 
-@pytest.mark.parametrize("fault,kind", [(5, "draft_ocr_mismatch"), (6, "editor_clear_failed")])
+@pytest.mark.parametrize("fault,kind", [(5, "draft_ocr_mismatch"), (6, "draft_unverified")])
 def test_draft_stop_retries_original_queued_ticket_before_any_grant(fault, kind):
     reply = Mock(side_effect=[{"state": "blank"}, {"state": "draft"}])
     unit = load_unit("PurchaseRooms", extra_scope={"ReplyRooms": NS(action=reply), "validate": lambda j: j})
@@ -530,6 +537,7 @@ def test_draft_stop_retries_original_queued_ticket_before_any_grant(fault, kind)
     app.purchase = task
     app.offer = (2, task["id"], task["text"], time.monotonic())
     app.stage = "E"
+    app.search_state = dict(stage="selected", binding=app.binding(task, 2))
     app.outbox = Mock(editor36=True)
     assert app.action(None, 2, "E")["state"] == "blank"
     assert app.action(None, 2, "D")["state"] == "draft"
@@ -550,6 +558,7 @@ def test_authorize_once_after_draft_check():
     app.purchase = task
     app.offer = (2, task["id"], "ok", time.monotonic())
     app.stage = "checked"
+    app.search_state = dict(stage="selected", binding=app.binding(app.purchase, app.purchase["room"]))
     app.outbox = Mock()
     assert app.authorize(3)["state"] == "expired"
     assert app.authorize(2) == dict(state="authorized", group=2, ticket=task["id"])
@@ -564,6 +573,7 @@ def test_lost_grant_response_needs_remote_isolation():
     task = app.purchase = {"id": "a"*32, "room": 2, "text": "ok"}
     app.offer = (2, task["id"], "ok", time.monotonic())
     app.stage = "checked"
+    app.search_state = dict(stage="selected", binding=app.binding(app.purchase, app.purchase["room"]))
     app.outbox = Mock()
     app.outbox.grant.side_effect = [True, False]
     assert app.authorize(2)["state"] == "grant_unknown"
@@ -581,6 +591,7 @@ def test_submit_starts_own_clock_without_extending_authorization():
     app.purchase = dict(id="b"*32, room=1, text="ok")
     app.offer = (1, app.purchase["id"], "ok", 100.)
     app.stage = "checked"
+    app.search_state = dict(stage="selected", binding=app.binding(app.purchase, app.purchase["room"]))
     app.outbox = Mock()
     clock.return_value = 126.
     assert app.authorize(1)["state"] == "expired"
@@ -659,7 +670,7 @@ def test_partial_geometry_search_only_and_task_revocation():
     result=Mock(return_value=("result",Box(140,100,320,130)))
     targets=("群一","群二","群三")
     reader=extract("desktop/sendtest/inspect02.py",
-        {"inspect","single","search_box","search_bar","focused_search","recover_search"},
+        {"inspect","single","search_box","empty_search"},
         dict(Box=Box,np=np,adaptive=adaptive,NAMES=targets,ROUTE=(2,3,1,2),search_result=result))
     unit=load_unit("PurchaseRooms",extra_scope=dict(inspect=reader.inspect,TARGETS=targets,PROBE=250))
     app=object.__new__(unit.PurchaseRooms)
@@ -671,11 +682,15 @@ def test_partial_geometry_search_only_and_task_revocation():
     app.outbox=NS(current=lambda:task)
     app.ocr=Mock()
     app.ocr.read.return_value=[]
-    assert app.search(frame,0,2,"S",None)["state"]=="search"
-    app.ocr.read.return_value=[NS(text="搜索",score=.99)]
+    pixels[30:43,112:206]=40
+    assert app.search(frame,0,2,"S",None)["state"]=="search_box"
+    assert app.search(frame,0,2,"F",None)["state"]=="query_busy"
+    app.ocr.read.assert_not_called()
+    pixels[30:43,112:206]=255
     assert app.search(frame,0,2,"S",None)["state"]=="search_box"
     assert app.search(frame,0,2,"F",None)["state"]=="search_focus"
-    app.ocr.read.return_value=[NS(text="群二",score=.99)]
+    pixels[30:43,112:206]=40  # pasted mixed-language hint
+    app.ocr.read.side_effect=AssertionError("must never OCR the pasted hint")
     popup=NS(width=390,height=405,dpi=96,pixels=None)
     app.outbox.grant = Mock()
     result.return_value = ("no_match", None)
@@ -686,7 +701,7 @@ def test_partial_geometry_search_only_and_task_revocation():
     hit=app.search(frame,0,2,"Q",popup)
     assert hit["state"]=="result" and hit["dest"]==2 and "entry" not in hit
     assert app.search(frame,0,2,"Q",popup)["state"]=="anchor"
-    app.ocr.read.return_value=[NS(text="搜索",score=.99)]
+    pixels[30:43,112:206]=255
     assert app.search(frame,0,2,"S",None)["state"]=="search_box"
     assert app.search(frame,0,2,"F",None)["state"]=="search_focus"
     app.ocr.read.return_value=[NS(text="群二",score=.99)]
@@ -697,3 +712,20 @@ def test_partial_geometry_search_only_and_task_revocation():
     assert app.search(frame,0,2,"S",None)["state"]=="revoked"
     for op in "EDV":
         assert reader.inspect(frame,app.ocr,op,3)["state"]=="layout"
+
+
+def test_draft_recheck_returns_coordinates_only_for_verified_composer():
+    geo = NS(title="title")
+    locate = Mock(return_value=(geo, 15))
+    composer = Mock(return_value=("draft", "entry", None))
+    unit = load_unit("PurchaseRooms", extra_scope=dict(adaptive=NS(locate=locate), composer=composer))
+    app = object.__new__(unit.PurchaseRooms)
+    app.guard = Mock(return_value=geo)
+    app.ocr = None
+    frame = NS(dpi=96, pixels=None, physical=lambda b: b)
+    assert app.editor_gate(frame, 5, 9) == dict(state="busy", vCode="editor_not_empty", group=5,
+                                                layoutMask=15, entry="entry", title="title")
+    composer.return_value = ("size", None, None)
+    assert "entry" not in app.editor_gate(frame, 5, 9)
+    app.guard.return_value = None
+    assert app.editor_gate(frame, 5, 9) == {"state": "revoked"}

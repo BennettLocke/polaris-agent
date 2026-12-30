@@ -283,14 +283,11 @@ def _can_deliver(db, now):
         return False
     if p.cfg(db, "paused", False) or p.center.session(db):
         return False
-    # Never preempt pending or in-flight purchase/other jobs.
-    if db.execute("SELECT 1 FROM jobs WHERE state IN ('queued','reserved','submitted')").fetchone():
-        return False
     return True
 
 
 def deliver_pending(db, now):
-    """Promote one pending_enqueue reminder into `jobs` when queue is idle and B supports bagSilkscreenReminder."""
+    """Enqueue each eligible run under the caller's write transaction."""
     # Expire pending_enqueue items past their 30-minute grace window.
     for row in db.execute(
         "SELECT id, scheduled_at, created_at FROM bag_reminder_runs WHERE status='pending_enqueue'"
@@ -306,13 +303,16 @@ def deliver_pending(db, now):
         return None
 
     cfg = settings(db)
-    pending = db.execute(
+    rows = db.execute(
         """SELECT * FROM bag_reminder_runs
            WHERE status='pending_enqueue' AND job_id IS NULL
-           ORDER BY created_at ASC, rowid ASC LIMIT 1"""
-    ).fetchone()
-    if not pending:
-        return None
+           ORDER BY created_at ASC, rowid ASC"""
+    ).fetchall()
+    for pending in rows:
+        _enqueue(db, now, cfg, pending)
+
+
+def _enqueue(db, now, cfg, pending):
 
     if not pending["is_test"] and not cfg["enabled"]:
         db.execute(

@@ -115,7 +115,7 @@ def test_only_purchase_worker_pastes_a_validated_multiline_block():
     assert paste.startswith("#if LAB22\n") and paste.count("0x0302") == 1
     assert all(k not in paste for k in ("VK_RETURN", "SendKeys", "keybd_event"))
     assert paste.count("SendInput(") == 1 and "SendInput(4,chord," in paste
-    assert "if(!submitted&&typed)" in worker and "()=>ClearOwnDraft(editor,draft)" in worker
+    assert "if(!submitted&&typed&&!granted)" in worker and "await RecoverDraft(v,editor,draft)" in worker
     assert "SameEntry(snapshot,Pixels(b,entry)" in worker
     assert "new[]{17,86,86,17}" in paste and "new uint[]{0,0,2,2}" in paste
     assert 'type=="WeWorkWindow" && editor==bound.Handle' in paste

@@ -10,6 +10,12 @@ using System.Windows.Forms;
 
 sealed partial class Observer : StationDesktop {
 #if LAB22
+    IntPtr selectedFocus;
+    string selectedTicket;
+    bool SelectionLive(){
+        if(selectedTicket==null||!Front())return false;
+        try{return selectedFocus==FocusedControl();}catch(InvalidOperationException){return false;}
+    }
     const string Manager="Lab19.exe",Module="flow22.py",ModeLabel="北极星 0.29 · 值班按网站规则执行";
 #elif LAB21
     const string Manager="Lab19.exe",Module="flow21.py",ModeLabel="云知识库 0.21.1 · 三群自动回复";
@@ -125,7 +131,7 @@ sealed partial class Observer : StationDesktop {
 #if LAB19
         public string ticket,reply,vCode;
 #if LAB22
-        public int matches,sweep,rescue,ambiguous;
+        public int matches,sweep,rescue,ambiguous,independent;
         public int layoutMask=-1;
         public string query,finger;
 #endif
@@ -190,6 +196,10 @@ sealed partial class Observer : StationDesktop {
     bool Quiet(){
         Safe();
         bool buttons=new[]{1,2,4,16,17,18,91,92}.Any(k=>GetAsyncKeyState(k)<0);
+#if LAB22
+        if(!buttons&&guard.Moved(Cursor.Position))
+            buttons=Enumerable.Range(1,254).Any(k=>GetAsyncKeyState(k)<0);
+#endif
         int count=guard.holds,small=guard.smallMoves;
         bool ok=guard.Sample(Lab.Tick(),Cursor.Position,buttons,Front(),Now);
         if(guard.holds>count&&guard.reason!="startup"){
@@ -219,7 +229,7 @@ sealed partial class Observer : StationDesktop {
         var task=Task.Run(()=>{
             var output=new BinaryWriter(p.StandardInput.BaseStream);
             output.Write((byte)op);
-            if(op=='X'||op=='G'||op=='U'){
+            if(op=='X'||op=='G'||op=='U'||op=='J'){
                 output.Write((byte)g);output.Write((byte)dest);
             }else if(raw!=null){
                 output.Write((byte)g);output.Write((byte)dest);
@@ -308,7 +318,12 @@ sealed partial class Observer : StationDesktop {
 #endif
         using(var frame=bound.Paint(3)){
             Require(frame!=null,"screen");
-            var gate=await Call('R',expected,0,frame);
+            int live=0;
+#if LAB22
+            if(SelectionLive()&&Quiet())live=1;
+            else selectedTicket=null;
+#endif
+            var gate=await Call('R',expected,live,frame);
 #if LAB22
             layoutMask=gate.layoutMask;
             bool failed=checkingRescue;
@@ -328,7 +343,12 @@ sealed partial class Observer : StationDesktop {
                 preview="";
                 return null;
             }
+            if(gate.state!="pending"&&gate.state!="title_wait")selectedTicket=null;
+            if(gate.state=="title_wait"){
+                Update("switch","等待目标群标题切换");return null;
+            }
             if(gate.state=="navigate"||gate.state=="navigation_idle"){
+                selectedTicket=null;
                 preview="";expected=active=0;
                 if(gate.state=="navigation_idle"){
                     Update("navigation_idle","等待任务，收到后定位目标群");
@@ -378,16 +398,34 @@ sealed partial class Observer : StationDesktop {
             head=BoundsOf(gate.title);chat=BoundsOf(gate.chat);entry=BoundsOf(gate.entry);
             title=Pixels(frame,head);body=Pixels(frame,chat);blank=Pixels(frame,entry);
             bool ok=false;
-            if(Front())using(var now=bound.Paint(3))ok=Same(now)&&Front();
+            bool compareChat=true;
+#if LAB22
+            compareChat=gate.independent!=1;
+#endif
+            if(Front())using(var now=bound.Paint(3))ok=Same(now,compareChat)&&Front();
             if(!ok){
                 await Call('N',0,0,null);totals.discards++;preview="";
+#if LAB22
+                if(live==1&&gate.independent==1)await ReportFault(16,gate.group);
+                selectedTicket=null;
+#endif
                 Update("confirm","画面变化，重新取样");return null;
             }
             var v=await Call('Y',0,0,null);
             Require(v.state=="observed"&&v.group==gate.group,"commit");
+#if LAB22
+            if(!String.IsNullOrEmpty(v.ticket)&&(v.ticket!=selectedTicket||!SelectionLive())){
+                selectedTicket=null;
+                await ReportFault(5,v.group);
+                return null;
+            }
+#endif
             if(v.readState=="checking"){
                 active=v.group;preview="";Update("confirm",v.badgeCheck==2?"未读与新增不符，再读一次":"复核新增或变动");return null;
             }
+#if LAB22
+            if(String.IsNullOrEmpty(v.ticket))selectedTicket=null;
+#endif
             Quiet();Save(v);
             return v;
         }
@@ -517,9 +555,12 @@ sealed partial class Observer : StationDesktop {
                 try{
                     Safe();
 #if UNIFIED
-                    if(await Task.Run(()=>ReceptionTurn())){preview="";expected=0;Safe();}
+                    if(selectedTicket==null&&await Task.Run(()=>ReceptionTurn())){preview="";expected=0;Safe();}
 #endif
                     if(!Front()){
+#if LAB22
+                        selectedTicket=null;
+#endif
                         preview="";expected=0;
                         if(bound!=null)Quiet();
                         var wins=WeWindow.Unlocked()?WeWindow.All():null;
@@ -557,6 +598,8 @@ sealed partial class Observer : StationDesktop {
                         try{if(await AutoReply(v))continue;}
                         finally{
                             delivering=false;
+                            selectedTicket=null;
+                            bound=null;expected=active=0;
                             if(File.Exists(Service28.Pending))throw new OperationCanceledException();
                         }
                     }
@@ -565,7 +608,7 @@ sealed partial class Observer : StationDesktop {
 #endif
 #endif
 #if LAB22
-                    if(v.dest>=1&&(v.dest<=LastRoom||v.dest==250)&&v.dest!=active&&Quiet()){
+                    if(bound!=null&&v.dest>=1&&(v.dest<=LastRoom||v.dest==250)&&v.dest!=active&&Quiet()){
                         await SearchRoom(v.dest,v.query);
                     }else if(v.sweep==1&&Quiet()){
                         await SweepSidebar();
@@ -582,6 +625,9 @@ sealed partial class Observer : StationDesktop {
 #endif
                 }catch(OperationCanceledException){throw;}
                 catch(Exception e){
+#if LAB22
+                    selectedTicket=null;
+#endif
                     Safe();preview="";expected=0;totals.retries++;
                     string why=e is InvalidOperationException?e.Message:e.GetType().Name;
                     Update("recover","重新核对窗口和读取器",why);

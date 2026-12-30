@@ -82,11 +82,14 @@ for i in (7, 29, 30):
     assert scan(f, reader, "D", i)["state"] == "ready", ("caret", i)
 for i in (9, 10, 11):
     group = t.NAMES[t.ROUTE[i] - 1]
+    probe = {}
+    assert scan(sample("F", i), reader, "F", i, probe)["state"] == "search_focus"
+    frame, popup = split_search(i, query=group + "9")
+    assert scan(frame, reader, "Q", i, probe, popup)["state"] == "result"
     for opts in [
         {"heading": "联系人"},
         {"results": [group, group]},
         {"results": [group + "9"]},
-        {"query": group + "9"},
         {"heading": "聊天记录"},
     ]:
         probe = {}

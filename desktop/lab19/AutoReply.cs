@@ -7,7 +7,7 @@ using System.Threading.Tasks;
 using System.Drawing;
 using System.Windows.Forms;
 
-// Only a proven pre-submit abort can release our own reservation.
+// Reserve only once the draft has passed validation. Never recycle a notice reservation.
 // No text or account data goes in this journal.
 sealed class SendLedger {
     readonly string folder;
@@ -40,17 +40,18 @@ sealed class SendLedger {
         }
         return true;
     }
+#if !LAB22
     public void ReleaseUnsent(int g,string key,int attempt){
         if(Valid(g,key)&&attempt>=0&&attempt<=3)File.Delete(Name(g,key,attempt));
     }
+#endif
     public static bool Test(){
         string dir=Path.Combine(Path.GetTempPath(),"polaris-ledger-"+Guid.NewGuid().ToString("N"));
         var a=new SendLedger(dir);
         string k=new string('b',32);
         try{
             if(a.Take(205,k)||a.Take(1,"invalid")||!a.Take(1,k)||new SendLedger(dir).Take(1,k))return false;
-            a.ReleaseUnsent(1,k,0);
-            if(!a.Take(1,k))return false;
+            if(!a.Used(1,k))return false;
             a.Cool();
             if(a.Take(2,k)||!a.Cooling())return false;
             File.SetLastWriteTimeUtc(a.throttle,DateTime.UtcNow.AddSeconds(-31));
@@ -92,6 +93,11 @@ sealed class DeliveryAttempt {
         Directory.CreateDirectory(Journal(path));
         File.Move(path,Path.Combine(Journal(path),job));
         ownsMarker=false;
+    }
+    public void Freeze(){
+        if(path==null||Frozen())return;
+        if(!ownsMarker)Arm();
+        Isolate();
     }
     public void Arm(){
         if(path==null)return;
@@ -245,12 +251,33 @@ sealed partial class Observer {
             if(b==null||!title.SequenceEqual(Pixels(b,head))||
                 !SameEntry(snapshot,Pixels(b,entry),entry.Width))return false;
         }
+#if LAB22
+        if(editor==bound.Handle){
+            // A custom search field and the composer may share their HWND.
+            // Re-anchor to the draft and verify it again after the click.
+            if(!EditorIdle()||!ClickClientSafe(new Point(entry.Left+42,entry.Top+23)))return false;
+            await Task.Delay(55);
+            if(!EditorIdle()||!ComposerFocus(editor,entry))return false;
+            using(var fresh=bound.Paint(3)){
+                if(fresh==null)return false;
+                var proof=await Call('H',active,9,fresh);
+                if(proof.state!="busy"||proof.group!=active||proof.layoutMask!=15||
+                    BoundsOf(proof.title)!=head||BoundsOf(proof.entry)!=entry)return false;
+            }
+            using(var now=bound.Paint(3))
+                if(now==null||!title.SequenceEqual(Pixels(now,head))||
+                   !SameEntry(snapshot,Pixels(now,entry),entry.Width))return false;
+        }
+#endif
         uint before=Lab.Tick(),when=unchecked((uint)Environment.TickCount);
         var pos=Cursor.Position;
         if(when==0||when==before)return false;
         var keys=new[]{new Stroke(17,false,when),new Stroke(65,false,when),new Stroke(65,true,when),
             new Stroke(17,true,when),new Stroke(8,false,when),new Stroke(8,true,when)};
         EditorReady(editor);
+#if LAB22
+        if(!ComposerFocus(editor,entry,true))return false;
+#endif
         if(before!=Lab.Tick()||SendInput(6,keys,Marshal.SizeOf(typeof(Stroke)))!=6)return false;
         await Task.Delay(160);
         if(!guard.RecordSyntheticInput(before,when,Lab.Tick(),pos,Cursor.Position,Now,"draft-clear"))return false;
@@ -269,8 +296,16 @@ sealed partial class Observer {
         Safe();
         Require(Quiet()&&Front(),"input");
     }
-    void ChatSame(System.Drawing.Bitmap b){
-        Require(b!=null&&title.SequenceEqual(Pixels(b,head))&&body.SequenceEqual(Pixels(b,chat)),"changed");
+    static bool CheckChat(Frame v){
+#if LAB22
+        return v.source==6||v.source==9;
+#else
+        return true;
+#endif
+    }
+    void ChatSame(System.Drawing.Bitmap b,Frame v){
+        Require(b!=null&&title.SequenceEqual(Pixels(b,head))&&
+                (!CheckChat(v)||body.SequenceEqual(Pixels(b,chat))),"changed");
     }
     void Press(Point point,Rectangle guardBox,IntPtr focus){
         CheckNow();
@@ -290,7 +325,7 @@ sealed partial class Observer {
     async Task<Frame> Inspect(Frame v,char op){
         CheckObserver();CheckNow();
         using(var b=bound.Paint(3)){
-            ChatSame(b);
+            ChatSame(b,v);
             var result=await Call(op,active,0,b);
             if(op=='D' && result.state=="draft" && Regex.IsMatch(result.vCode??"",
                 @"\A(?:(?:no_ink|bottom|height|margin|overlay|short|edge|mismatch):[0-9]{1,4}:[DHA.|x""]{0,16}|ocr_low:[0-9]{1,4}:b[0-9]{1,4}=[01]\.[0-9]{2})\z"))
@@ -305,7 +340,7 @@ sealed partial class Observer {
             byte[] captured=Pixels(b,entry);
             if(op=='E')Require(SameEntry(blank,captured,entry.Width),"draft");
             using(var latest=bound.Paint(3)){
-                ChatSame(latest);
+                ChatSame(latest,v);
                 Require(SameEntry(captured,Pixels(latest,entry),entry.Width),"edited");
             }
             return result;
@@ -329,6 +364,7 @@ sealed partial class Observer {
         return v.source==1;
 #endif
     }
+    bool HotkeyHeld(){return GetAsyncKeyState(13)<0||GetAsyncKeyState(17)<0;}
     async Task WaitForIdle(long deadline,string reason){
         bool waiting=false;
         while(Now<deadline){
@@ -342,42 +378,57 @@ sealed partial class Observer {
                 Lab.Log("input",new{at=Lab.Now,action="send-wait",reason,active});
             }
 #if LAB22
-            if(!Front()&&guard.HumanIdle(3000,Now))await RecoverForegroundDedicated();
+            Require(Front(),"window_changed");
 #endif
             await Task.Delay(200);
         }
         throw new InvalidOperationException("idle-timeout");
     }
 #if LAB22
-    async Task<bool> IsolateDelivery(Frame v,DeliveryAttempt delivery,IntPtr editor,byte[] draft,string cause){
+    async Task<bool> RecoverDraft(Frame v,IntPtr editor,byte[] draft){
+        try{
+            if(!Front())await RecoverForegroundDedicated();
+            CheckObserver();CheckNow();
+            using(var b=bound.Paint(3)){
+                Require(b!=null&&title.SequenceEqual(Pixels(b,head)),"window_changed");
+                var check=await Call('H',v.group,9,b);
+                if(check.state=="clean"&&check.group==v.group&&check.layoutMask==15&&
+                    BoundsOf(check.title)==head&&BoundsOf(check.entry)==entry){
+                    using(var now=bound.Paint(3))return Front()&&Same(now,false);
+                }
+            }
+            // Only clear a known draft in its original editor. A missing
+            // snapshot requires a fresh, room-bound editor recovery later.
+            return draft!=null&&await ClearOwnDraft(editor,draft);
+        }catch(InvalidOperationException){return false;}
+    }
+    async Task<bool> IsolateDelivery(Frame v,DeliveryAttempt delivery,string cause){
         try{
             int reason=cause=="red_alert"?11:cause=="editor_not_empty"?12:
                        cause=="window_changed"?13:cause=="submit_timeout"?14:7;
-            var ack=await Call('X',active,reason,null);
-            Require(ack.state=="isolated"&&ack.ticket==v.ticket&&ack.group==active,"isolation");
-            if(cause=="send_keys_partial")return false;
-            CheckObserver();EditorReady(editor);
-            if(cause=="editor_not_empty"&&!await ClearOwnDraft(editor,draft))return false;
-            using(var b=bound.Paint(3)){
-                Require(b!=null&&title.SequenceEqual(Pixels(b,head)),"window_changed");
-                var clean=await Call('H',active,9,b);
-                Require(clean.state=="clean"&&clean.group==active&&clean.layoutMask==15&&
-                        BoundsOf(clean.title)==head&&BoundsOf(clean.entry)==entry,"not_clean");
-                CheckObserver();EditorReady(editor);
-                using(var now=bound.Paint(3))Require(Same(now,false),"not_clean");
-            }
+            var ack=await Call('X',v.group,reason,null);
+            Require(ack.state=="isolated"&&ack.ticket==v.ticket&&ack.group==v.group,"isolation");
+            // The acknowledged ticket is permanently frozen before another
+            // transaction can start. UI recovery belongs to the next sample.
             delivery.Isolate();
-            return true;
+            return cause!="send_keys_partial"||!HotkeyHeld();
         }catch(Exception){return false;}
     }
 #endif
     async Task<bool> AutoReply(Frame v){
 #if LAB22
         int attempt=0;
-        if(v.ambiguous!=0)return false;
-        // The original three rooms require 请勿备货. A verified supplier accepts only a numbered ERP card.
-        if(v.group!=active||!CurrentSource(v)||v.fresh!=0||(v.source==5&&!PurchaseFormat.ForRoom(v.reply,active))
-           ||ledger.Used(active,v.ticket,attempt)||ledger.Cooling())return false;
+        if(v.group!=active)return false;
+        if(v.ambiguous!=0||ledger.Used(active,v.ticket,attempt)){
+            await ReportFault(15);
+            return false;
+        }
+        // ForRoom enforces 请勿备货 in test rooms and numbered ERP cards in supplier rooms.
+        if(!CurrentSource(v)||v.fresh!=0||(v.source==5&&!PurchaseFormat.ForRoom(v.reply,active))){
+            await ReportFault(5);
+            return false;
+        }
+        if(ledger.Cooling())return false;
 #else
         if(v.group!=active||!CurrentSource(v)||v.preview!=2||v.withdrawn!=0||v.badgeCheck!=0||
            v.openGaps!=0||v.possible!=0||v.fresh!=0||(v.judge!=2&&v.judge!=3)||
@@ -386,7 +437,7 @@ sealed partial class Observer {
 #endif
         Exception failure;
         long deadline=0;
-        bool granted=false;
+        bool granted=false,reserved=false;
         string verifyFailure=null;
         bool typed=false;
         IntPtr editor=IntPtr.Zero,restoreIme=IntPtr.Zero;
@@ -398,20 +449,19 @@ sealed partial class Observer {
         var delivery=new DeliveryAttempt(Service28.Pending,v.ticket);
         try{
             DeliveryAttempt.Validate(Service28.Pending);
-            if(delivery.Frozen())return false;
+            if(delivery.Frozen()){await ReportFault(15);return false;}
         }catch(Exception){throw new OperationCanceledException();}
 #else
         var delivery=new DeliveryAttempt(null,v.ticket);
 #endif
         try{
 #if LAB22
-            if(!Front())await RecoverForegroundDedicated();
+            Require(SelectionLive()&&selectedTicket==v.ticket,"focus");
             if(HasOpenMenu()){DismissOpenMenuSafe();await Task.Delay(60);}
             // Paste preflight does not consume a reservation.
             if(v.reply.Contains("\n")&&!NoticeInputReady()){
                 Update("guarded","剪贴板被占用，等待释放后自动继续。任务尚未领取。","clip-busy");
-                await Task.Delay(1800);
-                return true;
+                throw new InvalidOperationException("clip-busy");
             }
 #endif
             string mode=Environment.GetEnvironmentVariable("POLARIS_WECOM_SEND_HOTKEY");
@@ -419,6 +469,9 @@ sealed partial class Observer {
             long beforeDeadline=Now+18000;
             await WaitForIdle(beforeDeadline,"before-draft");
             var empty=await Inspect(v,'E');
+#if LAB22
+            Require(SelectionLive(),"focus");
+#endif
             Press(new Point(empty.x,empty.y),entry,IntPtr.Zero);
             await Task.Delay(260);
             await WaitForIdle(beforeDeadline,"before-reserve");
@@ -427,13 +480,13 @@ sealed partial class Observer {
             EditorReady(editor);
             PauseIme(editor,ref restoreIme);
             EditorReady(editor);
-            using(var b=bound.Paint(3))Require(Same(b),"changed");
+            using(var b=bound.Paint(3))Require(Same(b,CheckChat(v)),"changed");
 #if LAB22
-            if(!CurrentSource(v)||!ledger.Take(active,v.ticket,attempt))return false;
+            Require(CurrentSource(v)&&ComposerFocus(editor,entry),"focus");
 #else
             if(!CurrentSource(v)||!ledger.Take(active,v.ticket))return false;
 #endif
-            typed=true;Audit(v,"reserved");
+            typed=true;Audit(v,"draft-start");
 #if LAB22
             if(v.reply.Contains("\n"))await PasteNotice(editor,v.reply,v.source);
             else
@@ -457,6 +510,8 @@ sealed partial class Observer {
             CheckObserver();EditorReady(editor);
             Require(CurrentSource(v),"revoked");
 #if LAB22
+            reserved=true; // Treat a racing CreateNew conflict as a permanent freeze.
+            Require(ledger.Take(active,v.ticket,attempt),"ledger-conflict");
             delivery.Arm();
             granted=true; // The request can commit even if its response is lost.
             var grant=await Call('G',active,0,null);
@@ -476,7 +531,7 @@ sealed partial class Observer {
                 try{
                     CheckObserver();EditorReady(editor);
                     using(var b=bound.Paint(3)){
-                        ChatSame(b);
+                        ChatSame(b,v);
                         Require(SameEntry(draft,Pixels(b,entry),entry.Width),"edited");
                     }
                     before=Lab.Tick();when=unchecked((uint)Environment.TickCount);
@@ -568,10 +623,14 @@ sealed partial class Observer {
         preview="";
         bool submitted=delivery.Submitted,cleared=false;
         if(!submitted&&typed&&!granted){
+#if LAB22
+            cleared=await RecoverDraft(v,editor,draft);
+#else
             try{
                 cleared=await delivery.Abort(()=>ledger.ReleaseUnsent(active,v.ticket,attempt),
                     ()=>ClearOwnDraft(editor,draft));
             }catch(InvalidOperationException){}
+#endif
         }
         string cause=verifyFailure??(failure is InvalidOperationException&&failure.Message.Length<=32?failure.Message:failure.GetType().Name);
         if(submitted&&(cause=="idle-timeout"||cause=="reader-timeout"))cause="submit_timeout";
@@ -579,18 +638,19 @@ sealed partial class Observer {
         if(failure is OperationCanceledException)throw failure;
 #if LAB22
         if(granted){
-            if(!submitted){
-                try{cleared=await ClearOwnDraft(editor,draft);}catch(InvalidOperationException){}
-            }
-            if(await IsolateDelivery(v,delivery,editor,draft,cause)){
-                Audit(v,"isolated",cause,submitted,true);
+            if(await IsolateDelivery(v,delivery,cause)){
+                Audit(v,"isolated",cause,submitted,false);
                 Update("listening","本单已隔离待核对，继续处理其他任务");
                 return true;
             }
             throw new OperationCanceledException();
         }
-        if(!submitted&&typed)await ReportFault(cleared?5:6);
-        if(typed&&!cleared)throw new OperationCanceledException();
+        if(reserved||typed&&!cleared){
+            try{delivery.Freeze();}catch(Exception){throw new OperationCanceledException();}
+            await ReportFault(reserved?15:6);
+        }else await ReportFault(5);
+        if(failure is UnauthorizedAccessException)throw new OperationCanceledException();
+        if(reserved&&failure is IOException)return true;
 #endif
         if(!submitted&&failure is InvalidOperationException&&
             (cause=="input"||cause=="idle-timeout"||cause=="paste-input")){

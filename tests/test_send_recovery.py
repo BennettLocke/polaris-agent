@@ -14,7 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_send_recovery_transaction(tmp_path):
     source = (ROOT / "desktop/lab19/AutoReply.cs").read_text("utf8")
     delivery = source[source.index("sealed class DeliveryAttempt"):source.index("sealed partial class Observer")]
-    send = source[source.index("    async Task WaitForIdle"):]
+    send = (source[source.index("    static bool CheckChat"):source.index("    void Press")]
+            + source[source.index("    async Task WaitForIdle"):])
     # Replace only the clock, key timestamp and non-deterministic cursor observation.
     transaction = send.replace("Task.Delay(", "Delay(").replace(
         "Environment.TickCount", "Now"
@@ -42,7 +43,8 @@ class Observer {
         public int title=1,entry=3,layoutMask=15;
     }
     class Ledger {
-        public bool Used(int a,string b,int c){return false;}
+        public bool conflict;
+        public bool Used(int a,string b,int c){return conflict;}
         public bool Cooling(){return false;}
         public void Cool(){}
         public bool Take(int a,string b,int c){return true;}
@@ -62,15 +64,19 @@ class Observer {
     int sends,confirmed,pastes,grants,checks;
     long firstSend;
     bool CurrentSource(Frame f){return true;}
-    bool Front(){return true;}
+    string selectedTicket=new string('a',32);
+    bool SelectionLive(){return Front();}
+    bool ComposerFocus(IntPtr e,int field){return Front();}
+    bool HotkeyHeld(){return false;}
+    bool Front(){return !(scenario=="lost"&&sends>0||scenario=="predraft"&&pastes>0);}
     bool Quiet(){return guard.Sample(Lab.Tick(),cursor,false,true,Now);}
-    void CheckNow(){Require(Quiet(),"input");}
+    void CheckNow(){Require(Quiet()&&Front(),"input");}
     void Require(bool ok,string error){if(!ok)throw new InvalidOperationException(error);}
     void Update(string a,string b,string c=""){}
     void CheckObserver(){}
     bool HasOpenMenu(){return false;}
     void DismissOpenMenuSafe(){}
-    bool NoticeInputReady(){return true;}
+    bool NoticeInputReady(){return scenario!="clip";}
     Task RecoverForegroundDedicated(){return Task.FromResult(true);}
     IntPtr FocusedControl(){return new IntPtr(1);}
     void EditorReady(IntPtr e){CheckNow();}
@@ -80,20 +86,20 @@ class Observer {
     int BoundsOf(int x){return x;}
     void Press(Point p,int e,IntPtr z){}
     bool Same(Bitmap b,bool checkChat=true){return scenario!="dirty"||sends==0;}
-    void ChatSame(Bitmap b){Require(!Changed(),"changed");}
     bool SameEntry(byte[] a,byte[] b,int width){return a.SequenceEqual(b);}
-    bool Changed(){return sends>0 && (scenario=="before"||scenario=="received"||(scenario=="retained"&&sends>1));}
+    bool Changed(){return scenario=="chatter" || sends>0 && (scenario=="before"||scenario=="received"||(scenario=="retained"&&sends>1));}
     byte[] Pixels(Bitmap b,int field){return new[]{(byte)(field==2&&Changed()?9:field)};}
     void Audit(Frame f,string a,string cause="",bool submitted=false,bool cleared=false){
         Console.WriteLine(scenario+" "+Now+" "+a+" "+cause);
         if(a=="confirmed")confirmed++;
     }
     Task<bool> ClearOwnDraft(IntPtr e,byte[] d){return Task.FromResult(scenario=="retained");}
-    Task ReportFault(int n){throw new Exception("unexpected requeue");}
+    int fault;
+    Task ReportFault(int n){fault=n;return Task.FromResult(true);}
     Task<Frame> Inspect(Frame v,char op){return Task.FromResult(v);}
     Task<Frame> Call(char op,int g,int d,Bitmap b){
         if(op=='G')grants++;
-        var answer=new Frame{group=active,ticket=new string(grants==1?'a':'b',32)};
+        var answer=new Frame{group=active,ticket=selectedTicket};
         if(op=='G')answer.state="authorized";
         else if(op=='X')answer.state=d==8?"confirmed":scenario=="offline"?"deferred":"isolated";
         else if(op=='H'&&d==9){
@@ -108,7 +114,7 @@ class Observer {
                 if(checks==3&&scenario=="late"){answer.state="failed";answer.vCode="red_alert";}
             }else if(scenario=="retained"||scenario=="stuck"){
                 answer.state="busy";answer.vCode="editor_not_empty";
-            }else if(op=='V'&&scenario!="received"&&scenario!="before"){
+            }else if(op=='V'&&scenario!="received"&&scenario!="before"&&scenario!="chatter"){
                 answer.state="failed";answer.vCode="red_alert";
             }
         }
@@ -138,10 +144,17 @@ class Observer {
         Require(!Quiet(),"startup");Now=2999;
         Require(!Quiet()&&!guard.SendIdle(Now),"startup too early");
         Now=3001;Require(Quiet()&&guard.SendIdle(Now),"idle");
+        ledger.conflict=mode=="once";
+        bool pre=mode=="predraft"||mode=="once"||mode=="clip";
         bool stopped=false;
         try{AutoReply(new Frame{reply="abc\ndef"}).GetAwaiter().GetResult();}
         catch(OperationCanceledException){stopped=true;}
-        Require(stopped==(!success&&!isolate),"drain "+mode);
+        Require(stopped==(!success&&!isolate&&!pre),"drain "+mode);
+        if(pre){
+            Require(sends==0&&grants==0&&fault==(mode=="once"?15:mode=="predraft"?6:5),"fault "+mode);
+            Require(pastes==(mode=="predraft"?1:0),"pre-paste");
+            if(mode=="predraft")Require(new DeliveryAttempt(Service28.Pending,selectedTicket).Frozen(),"freeze");
+        }else
         Require(sends==1&&grants==1&&pastes==1&&confirmed==(success?1:0),mode);
         Require(File.Exists(Service28.Pending)==stopped,"marker");
         Require(Now<35000,"bounded");
@@ -154,7 +167,8 @@ class Observer {
             Require(!AutoReply(new Frame{reply="abc\ndef"}).Result&&sends==1,"duplicate");
         }
         if(!stopped){
-            scenario="before";sends=0;active=3;
+            scenario="before";sends=0;active=3;ledger.conflict=false;selectedTicket=new string('b',32);
+            Now+=6000;Quiet();Now+=6000;
             AutoReply(new Frame{group=3,ticket=new string('b',32),reply="abc\ndef"}).GetAwaiter().GetResult();
             Require(confirmed==(success?2:1)&&sends==1,"queue did not continue");
         }
@@ -165,9 +179,9 @@ class Observer {
         }
     }
     static void Main(){try{
-        foreach(string mode in new[]{"before","received","flash"})new Observer().Run(mode,true,false);
-        foreach(string mode in new[]{"red","retained","timeout","late"})new Observer().Run(mode,false,true);
-        foreach(string mode in new[]{"dirty","stuck","moving","layout","offline"})new Observer().Run(mode,false,false);
+        foreach(string mode in new[]{"before","received","flash","chatter"})new Observer().Run(mode,true,false);
+        foreach(string mode in new[]{"red","retained","timeout","late","dirty","stuck","moving","layout","lost"})new Observer().Run(mode,false,true);
+        foreach(string mode in new[]{"offline","predraft","once","clip"})new Observer().Run(mode,false,false);
         }catch(Exception e){Console.WriteLine(e.Message);Environment.Exit(1);}
     }
 """ + transaction.replace("entry.Width", "400"), encoding="utf8")
@@ -182,7 +196,7 @@ class Observer {
 @pytest.mark.skipif(os.name != "nt", reason="Windows C# compiler")
 def test_dropdown_stability_and_focus_loss(tmp_path):
     source = (ROOT / "desktop/lab22/NoticeSearch.cs").read_text("utf8")
-    method = source[source.index("    async Task<Frame> SearchStep"):source.index("    void ClickResult")]
+    method = source[source.index("    async Task<Frame> SearchStep"):source.index("    bool SearchBandActive")]
     driver = tmp_path / "Search.cs"
     driver.write_text(r"""
 using System;
@@ -249,3 +263,247 @@ class Observer {
     subprocess.run([compiler, "/nologo", "/warn:0", "/r:System.Drawing.dll", driver],
                    cwd=tmp_path, check=True)
     subprocess.run([tmp_path / "Search.exe"], cwd=tmp_path, check=True, timeout=15)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows C# compiler")
+def test_search_clears_and_collapses_on_every_exit(tmp_path):
+    # Run the real Qt and native checks, reset and selection handoff against
+    # a fake desktop. No input APIs or actual clipboard are used.
+    source = (ROOT / "desktop/lab22/NoticeSearch.cs").read_text("utf8")
+    editor = (ROOT / "desktop/lab22/EditorGuard.cs").read_text("utf8")
+    methods = (editor[editor.index("    static Stroke[] ClearAttemptKeys"):editor.index("    static bool PhysicalInputPressed")]
+               + source[source.index("    bool SearchBandActive"):source.index("    void ClickResult")]
+               + source[source.index("    bool SearchFocus"):source.index("#endif")])
+    driver = tmp_path / "Reset.cs"
+    driver.write_text(r"""
+using System;
+using System.Drawing;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+class Observer {
+    static class Cursor {public static Point Position;}
+    struct Stroke {
+        public int vk;
+        public Stroke(int v,bool up,uint t){vk=up?-v:v;}
+    }
+    int Now,searchClicks,collapses,chars,acks;
+    Observer guard {get{return this;}}
+    bool RecordSyntheticInput(uint a,uint b,uint c,Point p,Point q,int t,string reason){return reason=="search-clear";}
+    static class Lab {
+        public static uint Tick(){return 123;}
+        public static int Now;
+        public static void Log(string name,object data){}
+    }
+    class Frame {
+        public Bitmap Paint(int n){return new Bitmap(800,600);}
+        public int x=134,y=38,matches=1,Dpi=96,switches,dest;
+        public string state,ticket;
+        public IntPtr Handle=new IntPtr(42);
+        public Rectangle guard=new Rectangle(108,22,150,32);
+    }
+    struct Rect {public int x,y,right,bottom;}
+    Frame bound=new Frame(),totals=new Frame();
+    Rectangle head=new Rectangle(316,19,200,35),chat;
+    int active=0,expected,clears,clicks,reports;
+    const int LastRoom=204;
+    IntPtr popup,selectedFocus;
+    bool open=true,focused,marked,qt;
+    IntPtr Overlay(Bitmap panel){return bound.Handle;}
+    byte[] Pixels(Bitmap b,Rectangle r){
+        if(r.Top==26)return Enumerable.Repeat((byte)(mode=="unfocused"?110:255),4*r.Width*r.Height).ToArray();
+        return new[]{(byte)(open?1:0)};
+    }
+    string field="stale-English-UV",mode,selectedTicket;
+    void Require(bool ok,string error){if(!ok)throw new InvalidOperationException(error);}
+    void Update(string phase,string message,string why=""){}
+    void CheckObserver(){}
+    void CheckNow(){}
+    string GroupName(int id){return "";}
+    Rectangle BoundsOf(Rectangle box){return box;}
+    bool Hit(Point pt,int d){throw new Exception();}
+    bool Front(){return true;}
+    bool Quiet(){return true;}
+    bool PhysicalInputPressed(){return false;}
+    bool SelectionLive(){return selectedFocus==FocusedControl();}
+    bool IsWindowVisible(IntPtr p){return open;}
+    IntPtr FocusedControl(){return qt||mode=="main"?bound.Handle:new IntPtr(focused?1:2);}
+    IntPtr WindowFromPoint(Point p){return mode=="covered"?new IntPtr(47):FocusedControl();}
+    bool MainCaretIn(Rectangle field,bool allowMissing){return allowMissing&&mode!="badcaret";}
+    bool NativeEdit(string name){return name=="Edit";}
+    string ControlClass(IntPtr h){return mode=="unknown"||mode=="main"?"Other":qt?"WeWorkWindow":"Edit";}
+    bool ClientToScreen(IntPtr h,ref Point p){return true;}
+    bool GetWindowRect(IntPtr h,out Rect r){
+        r=new Rect{x=105,y=mode=="chat"?400:22,right=243,bottom=54};return true;
+    }
+    bool ClickClientSafe(Point p){
+        Require(p.X==134&&(p.Y==38||p.Y==10),"area");focused=open=p.Y==38;
+        if(focused)searchClicks++;else collapses++;
+        return true;
+    }
+    uint SendInput(uint count,Stroke[] keys,int size){
+        if(!qt||!focused||count!=6||!keys.Select(k=>k.vk).SequenceEqual(new[]{17,65,-65,-17,8,-8}))
+            throw new Exception("unsafe input");
+        clears++;field="";return count;
+    }
+    IntPtr SendMessageTimeout(IntPtr h,uint op,IntPtr w,IntPtr l,int flags,int ms,out IntPtr result){
+        if(qt){
+            if(!focused||h!=bound.Handle||op!=0x102)throw new Exception("unexpected Qt input");
+            result=IntPtr.Zero;field+=(char)w.ToInt32();chars++;open=true;return new IntPtr(1);
+        }
+        Require(focused&&h==new IntPtr(1),"wrong edit");
+        result=IntPtr.Zero;
+        if(op==0xB1)marked=true;
+        else if(op==0x303&&marked){clears++;field="";marked=false;}
+        else if(op==0x0E)result=new IntPtr(field.Length);
+        else throw new Exception("unexpected message");
+        return new IntPtr(1);
+    }
+    IntPtr ReplaceSelection(IntPtr h,uint op,IntPtr w,string text,int flags,int ms,out IntPtr result){
+        Require(focused&&h==new IntPtr(1)&&field==""&&op==0xc2,"paste");
+        result=IntPtr.Zero;open=true;field=text;
+        return mode=="paste"?IntPtr.Zero:new IntPtr(1);
+    }
+    void Press(Point p,Rectangle box,IntPtr f){
+        Require(p==new Point(134,38),"press");focused=true;searchClicks++;
+    }
+    Task<Frame> SearchStep(int dest,char op,string state,bool boot,IntPtr focus=default(IntPtr)){
+        if(op=='S'&&(field!=""||open))throw new Exception("stale");
+        if(op=='F'&&(!focused||field!=""))throw new Exception("uncleared");
+        if(op=='Q'){
+            popup=mode.StartsWith("inline")?bound.Handle:new IntPtr(77);
+            if(field!="百鑫"||!open)throw new Exception("query");
+            if(mode=="timeout")throw new InvalidOperationException("reader-timeout");
+            if(mode=="cancel")throw new OperationCanceledException();
+            if(mode=="exception")throw new ApplicationException();
+        }
+        if(mode==op.ToString())throw new InvalidOperationException(op+"-layout");
+        return Task.FromResult(new Frame{state=state,ticket="job"});
+    }
+    void ClickResult(Frame hit){
+        if(mode=="click")throw new InvalidOperationException("hidden");
+        clicks++;
+        if(popup==bound.Handle)inlineSection=new byte[]{1};
+        if(!mode.EndsWith("residual")){open=focused=false;field="";}
+    }
+    Task<Frame> Call(char op,int g,int d,Bitmap b){
+        if(op=='J'){acks++;Require(!open,"popup");return Task.FromResult(new Frame{state="clicked",dest=d});}
+        Require(op=='U',"protocol");reports++;return Task.FromResult(new Frame());
+    }
+    void Run(string scenario,bool custom){
+        qt=custom;
+        mode=scenario;
+        try{SearchRoom(5,"百鑫",true).GetAwaiter().GetResult();}
+        catch(OperationCanceledException){if(mode!="cancel")throw;}
+        catch(ApplicationException){if(mode!="exception")throw;}
+        catch(InvalidOperationException e){if(mode!="timeout"||e.Message!="reader-timeout")throw;}
+        if(" main chat unknown covered unfocused badcaret ".Contains(" "+mode+" ")){
+            Require(clears==0&&clicks==0&&reports==1&&field=="stale-English-UV","blind clear");return;
+        }
+        bool success=mode=="ok"||mode=="residual"||mode.StartsWith("inline");
+        bool reset=!success||mode.EndsWith("residual");
+        int expectedClicks=(mode=="S"?1:2)+(reset?1:0);
+        Require(clears==expectedClicks&&searchClicks==expectedClicks&&collapses==(reset?2:1),"reopened "+mode);
+        Require(!open&&field=="","cleanup "+mode);
+        Require(clicks==(success?1:0)&&expected==(success?5:0)&&acks==clicks,"decision "+mode);
+        Require((selectedTicket=="job")==success,"selection");
+        if(success)Require(chars==(qt?2:0),"WM_CHAR");
+        Require(reports==(" S F Q paste click ".Contains(" "+mode+" ")?1:0),"report "+mode);
+    }
+    static void Main(){
+        foreach(bool qt in new[]{true,false}){
+            foreach(string scenario in "ok residual inline inline-residual S F Q timeout cancel exception click covered".Split(' '))
+                new Observer().Run(scenario,qt);
+        }
+        foreach(string scenario in "paste main chat unknown".Split(' '))new Observer().Run(scenario,false);
+        foreach(string scenario in "unfocused badcaret".Split(' '))new Observer().Run(scenario,true);
+    }
+""" + methods.replace("Task.Delay(", "Task.Delay(0*").replace("Thread.Sleep(", "Thread.Sleep(0*"), "utf8")
+    compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    subprocess.run([compiler, "/nologo", "/warn:0", "/codepage:65001", "/r:System.Drawing.dll", driver],
+                   cwd=tmp_path, check=True)
+    subprocess.run([tmp_path / "Reset.exe"], cwd=tmp_path, check=True, timeout=15)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows C# compiler")
+def test_qt_composer_without_win32_caret_requires_post_click_proof(tmp_path):
+    station = (ROOT / "desktop/sendtest/StationDesktop.cs").read_text("utf8")
+    editor = (ROOT / "desktop/lab22/EditorGuard.cs").read_text("utf8")
+    methods = (station[station.index("    protected bool MainCaretIn"):station.index("    protected IntPtr FocusedControl")]
+               + editor[editor.index("    bool ComposerFocus"):editor.index("    async Task<bool> CheckComposerRestored")])
+    driver = tmp_path / "Composer.cs"
+    driver.write_text(r"""
+using System;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+class Observer {
+    class Frame {
+        public string state="editor";
+        public int group=4,Pid=7;
+        public IntPtr Handle=new IntPtr(10);
+        public Rectangle entry=new Rectangle(360,500,500,130);
+        public Bitmap Paint(int n){return new Bitmap(1,1);}
+    }
+    struct Gui {
+        public int size,flags;
+        public IntPtr active,focus,capture,caret;
+        public Rectangle rect;
+    }
+    Frame bound=new Frame();
+    int probes,clicks,sends;
+    string mode;
+    bool Front(){return mode!="background"||probes<2;}
+    bool EditorIdle(){return mode!="human"||probes<2;}
+    bool ClientToScreen(IntPtr h,ref Point point){return true;}
+    IntPtr FocusedControl(){
+        if(mode=="blur"&&probes>=2)return IntPtr.Zero;
+        return mode=="native"?new IntPtr(11):bound.Handle;
+    }
+    IntPtr WindowFromPoint(Point p){return mode=="covered"?new IntPtr(77):FocusedControl();}
+    string ControlClass(IntPtr h){return mode=="unknown"?"Other":mode=="native"?"Edit":"WeWorkWindow";}
+    bool NativeEdit(string name){return name=="Edit";}
+    uint GetWindowThreadProcessId(IntPtr h,out uint pid){pid=mode=="foreign"?8u:7u;return 11;}
+    bool GetGUIThreadInfo(uint tid,ref Gui gui){
+        gui.active=gui.focus=bound.Handle;
+        if(mode=="foreign-focus")gui.focus=new IntPtr(77);
+        if(mode=="caret"||mode=="outside"||mode=="foreign-caret"){
+            gui.caret=mode=="foreign-caret"?new IntPtr(77):bound.Handle;
+            gui.rect=mode=="outside"?Rectangle.Empty:bound.entry;
+        }
+        return mode!="no-info";
+    }
+    Rectangle BoundsOf(Rectangle r){return r;}
+    bool ClickClientSafe(Point point){
+        if(probes!=1||!bound.entry.Contains(point))throw new Exception("wrong field");
+        clicks++;return true;
+    }
+    Task<Frame> Call(char op,int g,int d,Bitmap b){
+        if(op!='H'||g!=4||d!=0||probes!=clicks)throw new Exception("proof sequence");
+        var proof=new Frame();
+        if(++probes==2){
+            if(mode=="wrong-room")proof.group++;
+            if(mode=="moved")proof.entry=Rectangle.Empty;
+        }
+        return Task.FromResult(proof);
+    }
+    int[] ClearAttemptKeys(uint t,bool delete){return new int[0];}
+    Task<bool> SendSyntheticChordAsync(Func<uint,int[]> keys,string kind,bool hold){
+        if(probes!=2||clicks!=1)throw new Exception("missing post-click proof");
+        sends++;return Task.FromResult(true);
+    }
+    void Run(string scenario,bool allowed){
+        mode=scenario;
+        var ok=FocusAndClearComposer(bound,false).GetAwaiter().GetResult();
+        if(ok!=allowed||sends!=(allowed?1:0))throw new Exception(mode);
+    }
+    static void Main(){
+        foreach(var mode in "no-caret caret native".Split(' '))new Observer().Run(mode,true);
+        foreach(var mode in ("foreign foreign-focus foreign-caret unknown covered blur background "+
+                             "outside no-info human moved wrong-room").Split(' '))new Observer().Run(mode,false);
+    }
+""" + methods.replace("Task.Delay(", "Task.Delay(0*") + "}", "utf8")
+    compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    subprocess.run([compiler, "/nologo", "/warn:0", "/r:System.Drawing.dll", driver],
+                   cwd=tmp_path, check=True)
+    subprocess.run([tmp_path / "Composer.exe"], cwd=tmp_path, check=True, timeout=15)
