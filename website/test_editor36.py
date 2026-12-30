@@ -2,6 +2,7 @@ import json
 import sqlite3
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock, patch
 import test_purchase
@@ -142,7 +143,7 @@ class Editor(unittest.TestCase):
             self.assertNotEqual(other["id"], job["id"])
             for op in ("take", "submit", "confirmed"):
                 self.assertTrue(self.b(op, other).json["ok"])
-            with sqlite3.connect(self.path + ".orders") as db:
+            with closing(sqlite3.connect(self.path + ".orders")) as db, db:
                 db.row_factory = sqlite3.Row
                 api = Mock()
                 api.card.return_value = "mid"
@@ -157,7 +158,7 @@ class Editor(unittest.TestCase):
         self.assertEqual(self.b("uncertain", job, failure="private").status_code, 409)
         for _ in range(2):
             self.assertEqual(self.b("uncertain", job, failure="red_alert").json["isolated"], job["id"])
-        with sqlite3.connect(self.path + ".orders") as db:
+        with closing(sqlite3.connect(self.path + ".orders")) as db, db:
             db.row_factory = sqlite3.Row
             api = Mock()
             api.card.return_value = "mid"
