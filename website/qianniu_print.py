@@ -49,9 +49,10 @@ def resolve_destination(db, cfg):
     )
 
 
-def receive(db, s):
+def receive(db, s, *, refreshed=False):
     # Reject invalid wire values even when the browser or bridge was bypassed.
     check_print_snapshot(s)
+    check(refreshed or s["state"] != "complete" or s["count"])
     check(all(r["sku"] != "规格待核" for r in s["rows"]), "请使用 unknown 标记缺失规格")
     now = p.clock()
     check(s["state"] != "missing" and 946684800000 <= s["captured_at"] < (now + 1) * 1000)
@@ -175,6 +176,7 @@ def verify(db, row, task):
     run = db.execute("SELECT * FROM qianniu_print_runs WHERE job_id=?", (row["id"],)).fetchone()
     cfg = settings(db)
     check(run and run["revision"] == cfg["revision"] and (run["is_test"] or cfg["enabled"]))
+    check(not run["is_test"] or cfg["target_group"] == "北极星测试群")
     dest = resolve_destination(db, cfg)
     payload, _, warning = compose(db, cfg, p.clock(), bool(run["is_test"]))
     check(not warning or cfg["send_warnings"])
@@ -194,6 +196,28 @@ def on_job_transition(db, row, state, reason=""):
     )
 
 
+def check_trial(db, b):
+    cfg = settings(db)
+    check(
+        set(b) <= {"op", "revision", "confirmFormal"}
+        and type(b.get("confirmFormal", False)) is bool
+    )
+    check(type(b["revision"]) is int and b["revision"] == cfg["revision"], "设置已变更，请刷新")
+    check(cfg["target_group"] == "北极星测试群", "试发仅限北极星测试群")
+    resolve_destination(db, cfg)
+    device = p.cfg(db, "device", {})
+    now = p.clock()
+    check(device.get(KEY) and 0 <= now - device["at"] <= 22, "B 工位离线或未升级千牛提醒")
+    check(not p.cfg(db, "paused") and not p.center.session(db), "请先恢复普通队列")
+    check(
+        not db.execute(
+            "SELECT 1 FROM qianniu_print_runs WHERE is_test=1 AND created_at>?", (now - 60,)
+        ).fetchone(),
+        "试发间隔至少 60 秒",
+    )
+    return cfg
+
+
 def admin(db, b, actor):
     cfg = settings(db)
     op = b["op"]
@@ -208,25 +232,6 @@ def admin(db, b, actor):
             "warning": warning,
         }
     check(type(b["revision"]) is int and b["revision"] == cfg["revision"], "设置已变更，请刷新")
-    if op == "qianniuPrintTest":
-        check(
-            set(b) <= {"op", "revision", "confirmFormal"}
-            and type(b.get("confirmFormal", False)) is bool
-        )
-        check(cfg["target_group"], "请先绑定千牛提醒目标群")
-        if cfg["target_group"] not in ROOMS:
-            check(b.get("confirmFormal") is True, "向正式群试发需要二次确认")
-        check(
-            not db.execute(
-                "SELECT 1 FROM qianniu_print_runs WHERE is_test=1 AND created_at>?", (now - 60,)
-            ).fetchone(),
-            "试发间隔至少 60 秒",
-        )
-        return {
-            "ok": True,
-            "job_id": enqueue(db, cfg, now, actor, True),
-            "qianniuPrintReminder": snapshot(db),
-        }
     check(op == "qianniuPrintSave" and set(b) == set(DEFAULT) | {"op"})
     check(type(b["enabled"]) is bool and type(b["send_warnings"]) is bool)
     check(

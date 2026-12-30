@@ -51,12 +51,16 @@ def test_minimal_permissions():
     ext = Path(r.__file__).parent / "extension"
     manifest = json.loads((ext / "manifest.json").read_text())
     assert manifest["manifest_version"] == 3
-    assert manifest["permissions"] == ["storage"]
+    assert manifest["permissions"] == ["storage", "alarms", "tabs"]
     assert manifest["host_permissions"] == ["http://127.0.0.1/*"]
     assert manifest["content_scripts"][0]["world"] == "ISOLATED"
     for path in ext.glob("*.js"):
         source = path.read_text()
+        if path.name == "worker.js":
+            assert source.count("chrome.tabs.reload(tab.id)") == 1
+            source = source.replace("chrome.tabs.reload(tab.id)", "")
         for api in (
+            ".focus(", "chrome.windows", "tabs.update", "dispatchEvent", "KeyboardEvent",
             ".click(",
             ".print(",
             ".reload(",

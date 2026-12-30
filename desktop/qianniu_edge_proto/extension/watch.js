@@ -19,7 +19,12 @@ function visibleGate(doc) {
 (async () => {
   const live = location.origin === "https://qn.taobao.com";
   const route = () => !live || orderRoute(location.href);
-  if (!route() || !await chrome.runtime.sendMessage("ready").catch(() => false)) return;
+  if (!route()) return;
+  const ready = await chrome.runtime.sendMessage(live ? {
+    ready:true, started:performance.timeOrigin, navigation:performance.getEntriesByType("navigation")[0]?.type
+  } : "ready").catch(() => false);
+  if (!ready) return;
+  let refreshing = ready.refresh === true;
   const read = live && fusionReader();
   let timer, deadline, last, waitingForRows = false, stopped = false;
   const observer = new MutationObserver(changed);
@@ -57,9 +62,10 @@ function visibleGate(doc) {
     if (blocked()) return;
     let page;
     try {
-      if (live && document.hidden) page = {filter:"fusion", state:"hidden"};
+      if (live && document.hidden && !refreshing) page = {filter:"fusion", state:"hidden"};
       else if (live) {
-        page = read(document, unstable);
+        if (refreshing && document.readyState !== "complete") return;
+        page = read(document, unstable, refreshing);
         // Apply the same spec-only guard immediately before crossing the extension boundary.
         for (const row of page.rows || []) row.sku = spec(row.sku);
       }
@@ -70,14 +76,29 @@ function visibleGate(doc) {
       }
     } catch { return stop("error"); }
     waitingForRows = page.diagnostic?.reason === "no_rows";
+    if (refreshing && page.state === "loading") {
+      last = null;
+      return;
+    }
     const signature = JSON.stringify(page);
+    if (refreshing) {
+      // Require two matching, quiet DOM reads after the document load event.
+      if (last !== signature) {
+        last = signature;
+        timer = setTimeout(() => collect(false), 750);
+        return;
+      }
+      refreshing = false;
+      last = null;
+    }
     if (signature === last) return;
     last = signature;
     if (live) page.captured_at = Date.now();
     if (!await chrome.runtime.sendMessage(page).catch(() => false)) stop();
   }
+  if (refreshing) window.addEventListener("load", () => changed(), {once:true});
   if (live) document.addEventListener("visibilitychange", () => {
-    if (document.hidden) collect(false);
+    if (document.hidden && !refreshing) collect(false);
     else changed();
   });
   observer.observe(document.documentElement, {subtree:true, childList:true, attributes:true, characterData:true});

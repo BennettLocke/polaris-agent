@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import console
 import purchase as p
+import qianniu_refresh as refresh
 import test_purchase
 from contract22 import ROOMS, validate
 
@@ -27,6 +28,10 @@ class PrintTests(unittest.TestCase):
         self.now = 1798516800
         self.heartbeat()
         self.enterContext(patch.object(p, "clock", side_effect=lambda: self.now))
+        self.enterContext(
+            patch.object(refresh, "millis", side_effect=lambda: self.now * 1000 + self.offset)
+        )
+        self.offset = 0
         self.db = self.path + ".orders"
         self.s = {
             "captured_at": self.now * 1000,
@@ -46,8 +51,18 @@ class PrintTests(unittest.TestCase):
     def upload(self, **kw):
         return self.b("qianniuSnapshot", snapshot=self.s | kw)
 
-    def trial(self):
-        return self.post("qianniuPrintTest", revision=1)
+    def trial(self, state="stable", snapshot=None):
+        def respond(_):
+            command = self.b("qianniuRefresh", result=None).json["command"]
+            self.assertNotIn("command", self.b("qianniuRefresh", result=None).json)
+            self.offset += 100
+            result = {"command": command, "state": state}
+            if state == "stable":
+                result["snapshot"] = dict(snapshot or self.s, captured_at=refresh.millis())
+            self.assertTrue(self.b("qianniuRefresh", result=result).json["ok"])
+
+        with patch.object(refresh.time, "sleep", side_effect=respond):
+            return self.post("qianniuPrintTest", revision=1)
 
     def poll(self):
         return self.b(qianniuPrintReminder=True, editor36=True).json
@@ -64,7 +79,7 @@ class PrintTests(unittest.TestCase):
         )
         self.assertEqual(self.save().status_code, 200)
         self.poll()
-        self.assertEqual(self.trial().status_code, 400)
+        self.assertEqual(self.trial("missing").status_code, 400)
         self.assertFalse(self.get()[qn.KEY]["runs"])
 
     def test_privacy_schema_and_replay(self):
@@ -179,7 +194,7 @@ class PrintTests(unittest.TestCase):
         self.save(send_warnings=True)
         self.poll()
         self.assertTrue(self.trial().json["ok"])
-        self.upload()
+        self.upload(captured_at=refresh.millis() + 1)
         self.assertFalse(self.poll()["ok"])
         self.assertEqual(self.get()[qn.KEY]["runs"][0]["status"], "review")
 
@@ -210,7 +225,7 @@ class PrintTests(unittest.TestCase):
         self.assertEqual(self.upload().status_code, 409)
         self.assertTrue(self.get()[qn.KEY]["is_stale"])
 
-    def test_formal_requires_verified_work_group_and_confirmation(self):
+    def test_formal_forbidden_even_with_confirmation(self):
         with p.store(self.db) as db:
             cfg = p.reminder.settings(db)
             cfg.update(
@@ -233,9 +248,9 @@ class PrintTests(unittest.TestCase):
         self.upload()
         self.assertEqual(self.trial().status_code, 400)
         self.assertEqual(
-            self.post("qianniuPrintTest", revision=1, confirmFormal=True).status_code, 200
+            self.post("qianniuPrintTest", revision=1, confirmFormal=True).status_code, 400
         )
-        self.assertEqual(self.poll()["job"]["room"], 6)
+        self.assertIsNone(self.poll()["job"])
 
     def test_before_grant_expiry_or_new_capture_stops_delivery(self):
         self.save(stale_minutes=5)
@@ -244,7 +259,8 @@ class PrintTests(unittest.TestCase):
         self.trial()
         job = self.poll()["job"]
         self.assertTrue(self.b("take", job).json["ok"])
-        self.now += 5
+        self.now += 300
+        self.heartbeat()
         self.assertFalse(self.b("submit", job).json["ok"])
         self.assertEqual(self.get()[qn.KEY]["runs"][0]["status"], "review")
 
@@ -263,5 +279,62 @@ class PrintTests(unittest.TestCase):
         for name in names[:-1]:
             self.assertIn(name, text)
         self.assertIn("B004 规格待核 × 1", text)
-        self.assertTrue(self.trial().json["ok"])
+        self.assertTrue(
+            self.trial(snapshot=dict(self.s, state="visible", count=4, rows=rows)).json["ok"]
+        )
         self.assertEqual(validate(self.poll()["job"])["text"], text)
+
+    def test_timeout_no_fallback_or_retry(self):
+        self.save(send_warnings=True)
+        self.upload()
+        self.poll()
+
+        def timeout(_):
+            self.offset = 28000
+
+        with patch.object(refresh.time, "sleep", side_effect=timeout) as wait:
+            self.assertIn("超时", self.post("qianniuPrintTest", revision=1).json["error"])
+            wait.assert_called_once()
+        self.assertNotIn("command", self.b("qianniuRefresh", result=None).json)
+        self.assertIn("冷却", self.trial().json["error"])
+        self.assertIsNone(self.poll()["job"])
+
+    def test_nonce_timestamp_and_stable_required(self):
+        with p.store(self.db) as db:
+            command = refresh.start(db)
+        self.b("qianniuRefresh", result=None)
+        self.offset = 50
+        valid = {
+            "command": command,
+            "state": "stable",
+            "snapshot": dict(self.s, captured_at=refresh.millis()),
+        }
+        for bad in (
+            {"command": dict(command, refresh_nonce="0" * 32)},
+            {"command": dict(command, requested_at=0)},
+            {"snapshot": self.s},
+            {"snapshot": dict(self.s, captured_at=refresh.millis() + 1)},
+            {"state": "loading"},
+            {"snapshot": dict(valid["snapshot"], buyer="private")},
+        ):
+            self.assertEqual(self.b("qianniuRefresh", result=valid | bad).status_code, 409)
+        self.assertIsNone(self.get()[qn.KEY]["snapshot"])
+        self.assertTrue(self.b("qianniuRefresh", result=valid).json["ok"])
+        self.assertEqual(self.b("qianniuRefresh", result=valid).status_code, 409)
+
+    def test_refresh_guards_and_verified_zero(self):
+        self.save(send_warnings=True)
+        self.upload()
+        for state, reason in refresh.ERRORS.items():
+            self.poll()
+            self.assertIn(reason, self.trial(state).json["error"])
+            self.assertIsNone(self.poll()["job"])
+            self.now += 61
+            self.heartbeat()
+            self.offset = 0
+        self.poll()
+        zero = dict(self.s, count=0, rows=[])
+        self.assertTrue(self.trial(snapshot=zero).json["nothing_to_print"])
+        self.assertIn("已核实待打印 0 笔", self.get()[qn.KEY]["preview_text"])
+        self.assertIsNone(self.poll()["job"])
+        self.assertFalse(self.get()[qn.KEY]["config"]["enabled"])

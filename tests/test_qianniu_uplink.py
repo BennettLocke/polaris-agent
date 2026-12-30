@@ -226,3 +226,42 @@ def test_full_chinese_page_fits_existing_request_limit(tmp_path):
         raw = conn.return_value.request.call_args.args[2]
         assert len(raw) <= 8192
         assert json.loads(raw)["snapshot"] == wire
+
+
+def test_refresh_correlates_new_session_without_weakening_passive_conflict():
+    stamp = int(time.time() * 1000)
+    command = {"refresh_nonce": "a" * 32, "requested_at": stamp - 1000}
+    with receiver.server("a" * 32) as http:
+        peer = Mock(return_value=command)
+        http.relay = uplink.Relay(peer)
+        assert http.batch.accept(MSG, stamp // 1000)
+        assert receiver.refresh(http, {}) == command
+        new = dict(MSG, captured_at=stamp, session="22345678-1234-4abc-8abc-123456789abc")
+        for change in ({"captured_at": stamp - 1000}, {"buyer": "private"}, {"state": "loading"}):
+            with pytest.raises(ValueError):
+                receiver.refresh(
+                    http, {"state": "stable", "command": command, "page": new | change}
+                )
+        assert http.batch.session == MSG["session"]
+        receiver.refresh(http, {"state": "stable", "command": command, "page": new.copy()})
+        peer.assert_called_with(
+            {"state": "stable", "command": command, "snapshot": uplink.project(MSG, stamp)},
+            refresh=True,
+        )
+        assert not http.batch.mixed and http.batch.session == new["session"]
+        with pytest.raises(ValueError):
+            receiver.refresh(http, {"state": "stable", "command": command, "page": new.copy()})
+        assert not http.batch.accept(MSG, stamp // 1000) and http.batch.mixed
+
+
+@pytest.mark.parametrize("reason", receiver.ALERTS)
+def test_refresh_gates_latch_and_never_carry_rows(reason):
+    with receiver.server("a" * 32) as http:
+        command = {"refresh_nonce": "b" * 32, "requested_at": int(time.time() * 1000)}
+        http.relay = uplink.Relay(Mock(return_value=command))
+        receiver.refresh(http, {})
+        message = {"command": command, "state": reason}
+        receiver.refresh(http, message)
+        http.relay.post.assert_called_with(message, refresh=True)
+        assert http.batch.alert == reason and not http.batch.accept(MSG, NOW)
+        assert http.relay.latest["rows"] == []
