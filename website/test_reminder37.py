@@ -447,17 +447,14 @@ class Reminder37Tests(unittest.TestCase):
             self.assertEqual(first_purchase["kind"], "进货")
             self.poll_b(reminder37=True)
 
-            # Reminder tick fetches ERP but stays pending_enqueue while purchase jobs are queued
+            # Enqueue immediately, while the runnable purchase still has priority.
             r37.tick(self.orders_path, now, fetcher=lambda d, s, l, **kw: sample_summary(date=d, today_unmade=4))
-            runs = self.get()["workReminder"]["runs"]
-            self.assertEqual(runs[0]["status"], "pending_enqueue")
-            self.assertEqual(runs[0]["jobId"], "")
-
-            # Even if a work_reminder IS queued and a new purchase arrives, poll returns purchase first
+            run = self.get()["workReminder"]["runs"][0]
+            self.assertEqual(run["status"], "queued")
+            self.assertTrue(run["jobId"])
+            self.assertEqual(self.poll_b(reminder37=True).json["job"]["id"], first_purchase["id"])
             with p.store(self.orders_path) as db:
-                db.execute("UPDATE jobs SET state='cancelled' WHERE state='queued'")
-                r37.deliver_pending(db, now)
-            self.assertEqual(self.get()["workReminder"]["runs"][0]["status"], "queued")
+                db.execute("UPDATE jobs SET state='cancelled' WHERE state='queued' AND id<>?", (run["jobId"],))
             # Now add a fresh purchase job while work_reminder is queued
             plan = self.post("preview", **dict(self.fixture, rev=2))
             self.assertEqual(plan.status_code, 200)

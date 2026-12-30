@@ -259,7 +259,7 @@ def queue_report(db,code,kind,counts,now):
 def deliver_reports(db,now):
     device=p.cfg(db,"device",{})
     if (not device.get("ops33") or now-device["at"]>22 or p.cfg(db,"paused",False)
-            or p.center.session(db) or db.execute("SELECT 1 FROM jobs WHERE state IN ('reserved','submitted','queued')").fetchone()):
+            or p.center.session(db)):
         return
     for r in db.execute("SELECT * FROM reports33 WHERE job IS NULL AND created>? ORDER BY created",(now-12*3600,)):
         task=json.loads(r["payload"])
@@ -278,7 +278,6 @@ def deliver_reports(db,now):
         task.update(room=4,items=[],ref=str(seq),vendor=0,priority=9,format="内部",origin="内部")
         key=p.center.append(db,task,p.secrets.token_hex(8),r["code"],0,now+1800,now)
         db.execute("UPDATE reports33 SET job=? WHERE code=?",(key,r["code"]))
-        break
 
 
 def report_enabled(db,task):

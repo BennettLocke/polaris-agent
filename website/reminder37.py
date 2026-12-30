@@ -412,14 +412,11 @@ def _can_deliver(db, now):
         return False
     if p.cfg(db, "paused", False) or p.center.session(db):
         return False
-    # Never preempt pending or in-flight purchase/other jobs.
-    if db.execute("SELECT 1 FROM jobs WHERE state IN ('queued','reserved','submitted')").fetchone():
-        return False
     return True
 
 
 def deliver_pending(db, now):
-    """Promote one pending_enqueue reminder into `jobs` when queue is idle and B supports reminderCycle."""
+    """Enqueue each eligible run under the caller's write transaction."""
     # Expire pending_enqueue items past their 30-minute grace window.
     for row in db.execute(
         "SELECT id, scheduled_at, created_at FROM work_reminder_runs WHERE status='pending_enqueue'"
@@ -435,13 +432,16 @@ def deliver_pending(db, now):
         return None
 
     cfg = settings(db)
-    pending = db.execute(
+    rows = db.execute(
         """SELECT * FROM work_reminder_runs
            WHERE status='pending_enqueue' AND job_id IS NULL
-           ORDER BY created_at ASC, rowid ASC LIMIT 1"""
-    ).fetchone()
-    if not pending:
-        return None
+           ORDER BY created_at ASC, rowid ASC"""
+    ).fetchall()
+    for pending in rows:
+        _enqueue(db, now, cfg, pending)
+
+
+def _enqueue(db, now, cfg, pending):
 
     if not pending["is_test"] and not cfg["enabled"]:
         db.execute(
@@ -946,7 +946,8 @@ def admin(path, b, actor, fetcher=None):
                 (run_id, biz_date, slot, target_group, scope, count, now, p.enc(payload), preview_text, now, now),
             )
             p.log(db, run_id, "reminderTest", actor)
-            job_id = deliver_pending(db, now)
+            deliver_pending(db, now)
+            job_id = db.execute("SELECT job_id FROM work_reminder_runs WHERE id=?", (run_id,)).fetchone()[0]
             return {
                 "ok": True,
                 "runId": run_id,

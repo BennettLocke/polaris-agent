@@ -46,6 +46,26 @@ class Editor(unittest.TestCase):
                 assert self.b(op, other).json["ok"]
             assert self.post("batchComplete", job_ids=[job["id"]]).json["completed"] == 1
 
+    def test_pregrant_failures_and_ledger_conflict_release_the_queue(self):
+        job = self.queue()
+        now = p.clock()
+        with patch.object(p, "clock", side_effect=lambda: now):
+            for attempt, delay in enumerate((5, 10, 0)):
+                self.advance(now)
+                assert self.busy(job, attempt, "send_failed", "E").json["ok"]
+                assert self.b(editor36=True).json["job"]["id"] != job["id"]
+                now += delay
+            conflict = self.b(editor36=True).json["job"]
+            assert self.b("editorEvent", conflict, kind="ledger_conflict", phase="E", eventId="c"*32, attempt=0, since=now).json["ok"]
+            other = self.b(editor36=True).json["job"]
+            for bad in (job, conflict):
+                self.assertNotEqual(other["id"], bad["id"])
+                with p.store(self.path+".orders") as db:
+                    row = db.execute("SELECT state,grant_at FROM jobs WHERE id=?", (bad["id"],)).fetchone()
+                    self.assertEqual(tuple(row), ("review", 0))
+            for op in ("take","submit","confirmed"):
+                self.assertTrue(self.b(op,other).json["ok"])
+
     def test_watchdog_dedup_and_privacy(self):
         event=dict(room=4,state="busy",code="busy",duration_sec=180,failures=0,
                    summary="客户端持续停滞，请复核")

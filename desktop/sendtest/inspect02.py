@@ -284,7 +284,7 @@ def inspect(frame, reader, op, step, session=None, popup=None, navigation=None):
             field = Box(82, 26, geo.listing.right-60, 49).crop(px)
             if np.mean(field.min(2) >= 249) < .65:
                 return dict(state='no_focus')
-            if not empty_search(px, query) and not single(reader, px, query, '搜索', .85):
+            if not navigation and not empty_search(px, query) and not single(reader, px, query, '搜索', .85):
                 return dict(state='query_busy')
             if session is not None:
                 session['focus'] = (key, geo)

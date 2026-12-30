@@ -51,9 +51,9 @@ sealed partial class Observer {
             keys.Select(k=>(int)k.key.vk).SequenceEqual(new[]{17,86,86,17})&&
             keys.Select(k=>k.key.flags).SequenceEqual(new uint[]{0,0,2,2});
     }
-    async Task PasteCustomEditor(IntPtr editor,uint sequence){
+    async Task PasteCustomEditor(IntPtr editor,uint sequence,int source){
         Require(editor==bound.Handle && ControlClass(editor)=="WeWorkWindow" && CheckPasteKeys(),"custom");
-        using(var img=bound.Paint(3))Require(Same(img),"changed");
+        using(var img=bound.Paint(3))Require(Same(img,source==6||source==9),"changed");
         CheckObserver();
         uint before=Lab.Tick();
         var position=Cursor.Position;
@@ -99,7 +99,7 @@ sealed partial class Observer {
             CheckNow();
             Require(own!=0&&editor==FocusedControl()&&Clipboard.GetText()==block&&own==GetClipboardSequenceNumber(),"clip-changed");
             if(type=="WeWorkWindow" && editor==bound.Handle){
-                await PasteCustomEditor(editor,own);
+                await PasteCustomEditor(editor,own,source);
             }else{
                 IntPtr result;
                 Require(SendMessageTimeout(editor,0x0302,IntPtr.Zero,IntPtr.Zero,0x22,500,out result)!=IntPtr.Zero,"paste");

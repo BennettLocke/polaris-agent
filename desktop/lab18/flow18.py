@@ -322,6 +322,9 @@ def serve(link, *, factory=Live, archive="Lab18Archive", inspect_action=None):
                 return
             op, g, d = request
             try:
+                if op == ord("J") and hasattr(rooms, "clicked"):
+                    reply(rooms.clicked(g, d))
+                    continue
                 if op == ord("U") and hasattr(rooms, "lookup_failure"):
                     reply(rooms.lookup_failure(g, d, "unstable"))
                     continue
@@ -364,6 +367,8 @@ def serve(link, *, factory=Live, archive="Lab18Archive", inspect_action=None):
                             }
                         )
                 elif op == ord("R") and (g==0 or g in rooms.readers or hasattr(rooms,"page25") and 5<=g<=204) and not frame.scan:
+                    if hasattr(rooms, "clicked") and not d:
+                        rooms.search_state = {}
                     gate, observed = rooms.sample(frame, g)
                     reply(gate)
                     if observed is None:

@@ -21,7 +21,7 @@ def summary(slot="night", total=2):
 
 
 class BagReminder(unittest.TestCase):
-    for method in ("setUp", "get", "post", "b", "orders_path", "set_time", "save_config"):
+    for method in ("setUp", "get", "post", "b", "orders_path", "set_time", "save_config", "poll_b"):
         locals()[method] = getattr(uv.Reminder37Tests, method)
 
     def save(self, **changes):
@@ -86,6 +86,40 @@ class BagReminder(unittest.TestCase):
                 p.transition(db, row, "confirmed")
             self.assertEqual(self.get()["bagReminder"]["runs"][0]["status"], "confirmed")
             self.assertFalse(self.get()["workReminder"]["runs"])
+
+    def test_backoff_does_not_block_silkscreen_or_daily(self):
+        now = uv.bj("2026-12-25 22:31:00")
+        with patch.object(p, "clock", side_effect=lambda: now):
+            self.set_time(now)
+            self.assertEqual(self.save(enabled=True, target_group=ROOMS[1]).status_code, 200)
+            a = uv.Reminder37Tests.formal_job(self, now)
+            self.assertTrue(self.b("unresolved", a).json["deferred"])
+            self.poll_b(ops33=True)
+            with p.store(self.orders_path) as db:
+                counts = dict(day="2026-12-25", sent=2, waiting=0, failed=0, missing=0, mismatch=0, duplicate=0)
+                p.assurance.queue_report(db, "daily-1", "进货日报", counts, now)
+                for _ in range(2):
+                    p.assurance.deliver_reports(db, now)
+                self.assertEqual(db.execute("SELECT count(*) FROM jobs WHERE ord='daily-1'").fetchone()[0], 1)
+            caps = dict(editor36=True, bagSilkscreenReminder=True, reminderCycle=True)
+            self.b(**caps)
+            fetch = Mock(return_value=summary())
+            for _ in range(2):
+                bag.tick(self.orders_path, now, fetch)
+            self.assertEqual(fetch.call_count, 1)
+            b = self.b(**caps).json["job"]
+            self.assertNotEqual(a["room"], b["room"])
+            self.assertTrue(b["work_reminder"]["bag_silkscreen"])
+            for op in ("checkTake", "take", "checkSubmit", "submit", "confirmed"):
+                self.assertTrue(self.b(op, b).json["ok"], op)
+                if op == "take":
+                    self.assertEqual(self.b(**caps).json["reason"], "busy")
+            self.assertEqual(self.get()["bagReminder"]["runs"][0]["status"], "confirmed")
+            with p.store(self.orders_path) as db:
+                self.assertEqual(db.execute("SELECT grant_at FROM jobs WHERE id=?", (a["id"],)).fetchone()[0], 0)
+            now += 31
+            self.set_time(now)
+            self.assertEqual(self.b(**caps).json["job"]["id"], a["id"])
 
     def test_test_keys_and_uv_queue(self):
         self.b(reminderCycle=True)

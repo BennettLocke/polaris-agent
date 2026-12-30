@@ -132,7 +132,7 @@ def test_recovery_reacquires_unread_but_keeps_baseline(sc, tmp_path, monkeypatch
     (["百金UV-肆计包装对接群 外部（23）"], "result"),
     (["百鑫uv-肆计包装对接群(6)外部"], "result"),
     (["百鑫uv-肆计包装对接群", "百鑫uv-肆计包装对接群"], "multiple"),
-    (["百鑫uv-肆计包装对接1群", "百鑫uv-肆计包装对接2群"], "multiple"),
+    (["百鑫uv-肆计包装对接1群", "百鑫uv-肆计包装对接2群"], "no_match"),
     (["其他群", "联系人", "百鑫uv-肆计包装对接群"], "no_match"),
     (["聊天记录", "百鑫uv-肆计包装对接群"], "no_match"),
 ])
@@ -155,7 +155,7 @@ def test_group_section_unique_similarity(sc, monkeypatch, rows, status):
     assert not sc.similar_group("12345678A", "12345678B")
 
 
-def test_title_canonicalization_only_in_header(sc):
+def test_title_preserves_raw_spelling_symbols_and_minimum_confidence(sc):
     from test_desktop_editor36 import load_unit
     unit = load_unit("HeaderReader", extra_scope={"similar_group": sc.similar_group, "pure_name": sc.pure_name})
     spans = [Obj(text="百金uv-肆计包装对接群", score=.97, box=Box(1, 1, 150, 20)),
@@ -164,10 +164,16 @@ def test_title_canonicalization_only_in_header(sc):
     reader.title = Box(0, 0, 250, 30)
     target = "百鑫uv-肆计包装对接群"
     reader.names = lambda: [target]
-    assert reader.read(None, reader.title)[0].text == target
+    raw = reader.read(None, reader.title)[0]
+    assert raw.text == "".join(w.text for w in spans) and raw.score == .95
     assert reader.read(None, Box(0, 50, 250, 80)) is spans
     reader.names = lambda: [target, "百银uv-肆计包装对接群"]
-    assert not reader.read(None, reader.title)
+    assert reader.read(None, reader.title)[0].text == raw.text
+    for suffix in ("2群", "-1群", "+1群", "·1群", "（1）群"):
+        spans[:] = [Obj(text="某某生产进度通知"+suffix, score=.96, box=reader.title)]
+        reader.names = lambda: ["某某生产进度通知1群"]
+        word = reader.read(None, reader.title)[0]
+        assert word.text == spans[0].text and word.score == .96
 
 
 def test_old_badge_cannot_start_a_new_timer(sc):
@@ -403,6 +409,8 @@ def test_search_terms_are_distinct_and_fit_input(sc, name, first):
 
 def test_search_only_prefix_and_group_numbers(sc):
     assert sc.query_for("远山印务一全能丝印对接群", 0, ["远山印务-彩印", "远山印务_包茶"]) == "全能丝印"
+    assert sc.query_for("百鑫uv-对接群") == "百鑫"
+    assert not sc.similar_group("某某生产进度通知1群", "某某生产进度通知2群")
     assert sc.query_for("小群") == "小群"
     assert sc.query_for("肆计包装-一品礼盒群") == "一品礼盒"
     assert all("肆计包装" not in sc.query_for("肆计包装一全能丝印对接群", i)
@@ -523,11 +531,14 @@ def test_three_preparation_failures_release_only_this_job(sc, tmp_path, last):
         for op, ok in [("S","search_box"), ("F","search_focus"), ("Q","result")]:
             if stage == "before_S" or (stage == "paste" and op == "Q"):
                 break
-            inspect.return_value = dict(state="layout" if op == stage else ok)
+            inspect.return_value = dict(state="layout" if op == stage else ok, matches=1)
             app.search(frame, 0, dest, op, None)
             if stage == op:
                 break
         if stage == "title":
+            assert app.clicked(0, dest)["state"] == "clicked"
+            assert app.navigate(frame, geo, 3, task)[0]["state"] == "title_wait"
+            app.search_state["deadline"] = time.monotonic()-1
             app.navigate(frame, geo, 3, task)
         else:
             app.lookup_failure(0, dest, "unstable")  # C# cleanup after a local or OCR failure
@@ -553,6 +564,84 @@ def test_three_preparation_failures_release_only_this_job(sc, tmp_path, last):
     assert app.lookup_failure(0, 5, "unstable")["state"] == "idle"
     fail(second, "F")
     title.return_value = True
+    assert app.navigate(frame, geo, 15, second)[0]["state"] == "navigate"
+    for op, ok in [("S","search_box"), ("F","search_focus"), ("Q","result")]:
+        inspect.return_value = dict(state=ok, matches=1)
+        app.search(frame, 0, 6, op, None)
+    assert app.clicked(0,6)["state"] == "clicked"
     assert app.navigate(frame, geo, 15, second) is None
     assert app.prep_failures == {"other": 1}
     assert queue.current() == second
+
+
+@pytest.mark.parametrize("change", ["none", "focus", "restart", "session", "catalog", "ticket", "wrong", "weak"])
+def test_unique_click_then_raw_title_controls_offer_and_grant(sc, tmp_path, change):
+    from test_desktop_editor36 import load_unit
+    from unittest.mock import Mock
+    f = finder(sc, tmp_path)
+    name = "百鑫uv-生产进度通知1群"
+    f.q.schedule["directory"]["5"] = [name, "进货群", 1, False, []]
+    task = dict(id="a"*32, room=5, supplier=dict(group=name, revision=1), text="工单")
+    f.q.current = lambda: task
+    f.q.grant = Mock(return_value=True)
+    geo = Obj(title=Box(300,19,580,54), chat=Box(302,60,900,460))
+    frame = Obj(pixels=np.zeros((700,920,3), np.uint8), dpi=96, physical=lambda b:b)
+    title = Obj(text=name, score=.97, box=geo.title)
+    def single(reader, px, box, expected):
+        words = reader.read(px, box)
+        return len(words)==1 and words[0].score>=.93 and words[0].text==expected
+    def inspect(frame, reader, op, step, session, panel, navigation):
+        return dict(state={"S":"search_box", "F":"search_focus", "Q":"result"}[op], matches=1)
+    def action(app, frame, g, op):
+        assert app.guard(frame,g) is geo
+        return dict(state="blank" if op=="E" else "ready")
+    unit = load_unit("PurchaseRooms", "HeaderReader", extra_scope=dict(
+        inspect=inspect, single=single, PROBE=250, query_for=sc.query_for, validate=lambda t:t,
+        adaptive=Obj(locate_navigation=lambda px:(geo,15), locate=lambda px:(geo,15)),
+        member_panel=Mock(side_effect=AssertionError("collapsed members panel")),
+        composer=lambda *args:("empty",Box(330,500,879,575),None), ReplyRooms=Obj(action=action)))
+    app = object.__new__(unit.PurchaseRooms)
+    app.ocr = unit.HeaderReader(Obj(read=lambda *args, **kw:[title]))
+    app.outbox, app.finder, app.search_state = f.q, f, {}
+    app.purchase = None
+    gate, out = app.sample(frame,0)
+    assert gate["state"]=="navigate" and gate["query"]=="百鑫" and out is None
+    assert app.clicked(0,5)["state"]=="revoked"
+    for op in "SFQ":
+        hit = app.search(frame,0,5,op,None)
+    assert hit["ticket"]==task["id"]
+    assert not app.selected(task,5)
+    assert app.clicked(0,5)["state"]=="clicked"
+    if change=="wrong":
+        title.text=name.replace("1群","2群")
+    if change=="weak":
+        title.score=.92
+        app.ocr.reader.read=lambda *args, **kw:[] if kw.get("single_line") else [title]
+    gate, out = app.sample(frame,5)
+    if change in ("wrong","weak"):
+        assert gate["state"]=="title_wait" and out is None
+        f.q.grant.assert_not_called()
+        return
+    assert gate["independent"]==1 and gate["layoutMask"]==15
+    frame.pixels[90:400] = 255
+    offer = app.commit(out)
+    assert offer["ticket"]==task["id"]
+    assert app.action(frame,5,"E")["state"]=="blank"
+    assert app.action(frame,5,"D")["state"]=="ready"
+    if change=="session":
+        f.q.schedule["window"]="next"
+    elif change=="catalog":
+        f.q.schedule["directory"]["5"][2]+=1
+    elif change=="ticket":
+        app.purchase=dict(task,id="b"*32)
+    elif change=="focus":
+        app.search_state={}
+    elif change=="restart":
+        del app.search_state
+    if change=="none":
+        assert app.authorize(5)["state"]=="authorized"
+        assert [c.args[1] for c in f.q.grant.call_args_list]==["checkTake","take","submit"]
+    else:
+        assert app.authorize(5)["state"]=="expired"
+        f.q.grant.assert_called_once_with(task,"checkTake")
+    assert app.authorize(5)["state"]=="expired"

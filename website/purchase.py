@@ -414,6 +414,8 @@ ERRORS = {
     "composer_not_visible": ("找不到输入框", "聊天输入区域不可见。", "恢复正常窗口布局并回到聊天底部。"),
     "editor_clear_failed": ("输入框清理失败", "无法确认旧草稿已清空。", "保存需要的内容，再手动清空输入框。"),
     "ambiguous": ("发送结果待核对", "未能确认群内是否已有这条消息。", "按时间和正文核对原群，切勿直接重复发送。"),
+    "ledger_conflict": ("本机发送账本冲突", "已有同单记录，已禁止自动重发。", "请核对原群记录和发送回执。"),
+    "draft_unverified": ("未确认草稿已清空", "授权前失去输入框，无法核实草稿。", "核对原群草稿和发送记录。"),
     "suspected": ("可能已发送", "群内发现相似消息。", "核对内容、时间及发送人后再处理。"),
     "history_gap": ("聊天记录不足", "可见记录不足以确认发送结果。", "查看更早的群消息并核对回执。"),
     "missing": ("群聊未找到", "企微搜索不到目标群。", "确认群全名和工位账号是否仍在群内。"),
@@ -649,6 +651,8 @@ DELIVERY_FAILURES = {
     "submit_timeout": "提交后核验超时，需人工核对",
 }
 REVIEW_REASONS = {
+    "ledger_conflict": "本机发送账本冲突，禁止自动重发",
+    "draft_unverified": "授权前无法确认草稿已清空，需核对",
     "ambiguous": "发送结果不明，需人工核对",
     "suspected": "疑似已人工发送，需核对",
     "history_gap": "聊天历史不足，无法确认是否已发",
@@ -688,6 +692,8 @@ def editor_event(db, row, b, incident, now):
         skipped = len(recent) == 3 and all(r["kind"] == kind for r in recent)
     if skipped:
         transition(db, row, "review", DRAFT_SKIPPED)
+    elif b["attempt"] >= 2 and kind == "send_failed":
+        transition(db, row, "review", "连续三次发送前检查未通过，需核对")
     elif row["grant_at"] or kind not in RETRY_REASONS or deadline <= now or row["state"] != "queued":
         transition(db, row, "review", REVIEW_REASONS.get(kind, "疑似已发、历史不足或故障超时，需核对"))
     else:

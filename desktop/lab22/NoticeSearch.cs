@@ -48,7 +48,7 @@ sealed partial class Observer {
     // With no selected chat, pin the header pixels across S/F/Q. The search
     // field, focus, owned popup and exact result still have independent guards.
     bool SearchSame(Bitmap frame,bool bootstrap){
-        return bootstrap?frame!=null&&title.SequenceEqual(Pixels(frame,head)):Same(frame);
+        return bootstrap?frame!=null&&title.SequenceEqual(Pixels(frame,head)):Same(frame,false);
     }
     async Task<Frame> SearchStep(int dest,char op,string state,bool bootstrap,IntPtr focus=default(IntPtr)){
 
@@ -166,47 +166,66 @@ sealed partial class Observer {
             Lab.Log("sweep25",new{at=Lab.Now,checkedPages,steps,why});
         }
     }
-    // C# 5 finally cannot await. Keep the reset bounded and independent of
-    // the OCR pipe, including when a read times out or the worker drains.
-    bool ResetSearch(){
-        var point=new Point(134,38);
-        if(bound==null||bound.Dpi!=96||head.Left<281||!ClickClientSafe(point))return false;
-        var focus=FocusedControl();
-        uint before=Lab.Tick(),when=unchecked((uint)Environment.TickCount);
-        if(when==0||when==before)when=unchecked(before+1);
-        var pos=Cursor.Position;
-        var keys=ClearAttemptKeys(when,false).Concat(new[]{
-            new Stroke(27,false,when),new Stroke(27,true,when)}).ToArray();
-        if(!Front()||PhysicalInputPressed()||focus!=FocusedControl()||Lab.Tick()!=before)return false;
-        uint sent=SendInput((uint)keys.Length,keys,Marshal.SizeOf(typeof(Stroke)));
-        System.Threading.Thread.Sleep(90);
-        return guard.RecordSyntheticInput(before,when,Lab.Tick(),pos,Cursor.Position,Now,"search-reset")
-            &&sent==keys.Length;
+    // FocusedControl checks thread, PID, root window and actual GUI focus.
+    // Also constrain the native edit to the search band. A main-window focus
+    // or a chat edit in the same process must never receive these messages.
+    bool SearchFocus(IntPtr focus){
+        if(!Front()||PhysicalInputPressed()||focus==IntPtr.Zero||focus==bound.Handle||
+            focus!=FocusedControl()||!NativeEdit(ControlClass(focus)))return false;
+        Rect r;
+        var origin=Point.Empty;
+        if(!ClientToScreen(bound.Handle,ref origin)||!GetWindowRect(focus,out r))return false;
+        var area=Rectangle.FromLTRB(r.x-origin.X,r.y-origin.Y,r.right-origin.X,r.bottom-origin.Y);
+        return area.Left>=76&&area.Top>=16&&area.Bottom<=60&&area.Right<=head.Left-35&&
+            area.Contains(134,38)&&area.Width>=60&&area.Height>=12;
     }
-    async Task PasteSearch(IntPtr focus,string query){
-        uint own=0;
+    bool SearchMessage(IntPtr focus,uint op,IntPtr arg,out IntPtr result){
+        result=IntPtr.Zero;
+        return SearchFocus(focus)&&SendMessageTimeout(focus,op,IntPtr.Zero,arg,0x22,400,out result)!=IntPtr.Zero;
+    }
+    bool ClearSearch(IntPtr focus){
+        IntPtr result;
+        // EM_SETSEL, WM_CLEAR, WM_GETTEXTLENGTH. Never read the old text.
+        return SearchMessage(focus,0xB1,new IntPtr(-1),out result)&&
+               SearchMessage(focus,0x303,IntPtr.Zero,out result)&&
+               SearchMessage(focus,0x0E,IntPtr.Zero,out result)&&result==IntPtr.Zero;
+    }
+    bool ResetSearch(){
+        CheckObserver();
+        if(bound==null||bound.Dpi!=96||head.Left<281||!ClickClientSafe(new Point(134,38)))return false;
+        bool clean=false;
         try{
-            CheckNow();
-            Require(FocusedControl()==focus,"query-focus");
-            Clipboard.SetText(query,TextDataFormat.UnicodeText);
-            own=GetClipboardSequenceNumber();
-            CheckNow();
-            Require(own!=0&&FocusedControl()==focus&&GetClipboardSequenceNumber()==own,"query-focus");
-            Require(await SendSyntheticChordAsync(PasteKeys,"paste"),"paste");
-            await Task.Delay(150);
-            Require(Front()&&FocusedControl()==focus&&GetClipboardSequenceNumber()==own,"paste-focus");
-        }catch(ExternalException){throw new InvalidOperationException("clipboard");}
-        finally{ReleaseNoticeText(own);}
+            for(int sample=0;sample<4&&!clean;sample++){
+                if(sample>0)System.Threading.Thread.Sleep(50);
+                var focus=FocusedControl();
+                if(!SearchFocus(focus))continue;
+                clean=ClearSearch(focus);
+                break;
+            }
+        }
+        finally{
+            // Click the empty top margin, never send Escape to WeWorkWindow.
+            if(!ClickClientSafe(new Point(134,10)))clean=false;
+        }
+        System.Threading.Thread.Sleep(90);
+        return clean&&Front()&&(popup==IntPtr.Zero||popup==bound.Handle||!IsWindowVisible(popup));
+    }
+    void PasteSearch(IntPtr focus,string query){
+        CheckNow();
+        IntPtr ignored;
+        Require(ClearSearch(focus)&&SearchFocus(focus),"query-focus");
+        Require(ReplaceSelection(focus,0x00c2,IntPtr.Zero,query,0x22,500,out ignored)!=IntPtr.Zero,"paste");
     }
     async Task SearchRoom(int dest,string query,bool bootstrap=false){
         if(dest<1||(dest>LastRoom&&dest!=250)||(bootstrap?active!=0||dest==250:active<1)||active>LastRoom||active==dest)return;
-        if(dest<=4&&String.IsNullOrEmpty(query))query=GroupName(dest);
-        else if(String.IsNullOrEmpty(query)||!System.Text.RegularExpressions.Regex.IsMatch(query,
-            @"\A[\u3400-\u9fffA-Za-z0-9（）()【】· _—－\-&+]{1,14}\z"))return;
-        string why="";int matches=0,chosen=0;bool direct=false,clean=false;
+        string ticket=null,why="";int matches=0,chosen=0;bool direct=false,clean=false;
         try{
+            if(dest<=4&&String.IsNullOrEmpty(query))query=GroupName(dest);
+            Require(!String.IsNullOrEmpty(query)&&System.Text.RegularExpressions.Regex.IsMatch(query,
+                @"\A[\u3400-\u9fffA-Za-z0-9（）()【】· _—－\-&+]{1,14}\z"),"query");
             Update("search",dest==250?"检查群聊分类，私聊跳过":"正在定位会话");
             CheckObserver();CheckNow();
+            popup=IntPtr.Zero;
             Require(ResetSearch(),"reset");
             var box=await SearchStep(dest,'S',"search_box",bootstrap);
             if(box.state=="sidebar"){
@@ -222,16 +241,15 @@ sealed partial class Observer {
             }
             Press(new Point(box.x,box.y),BoundsOf(box.guard),IntPtr.Zero);
             await Task.Delay(650);
-            await SearchStep(dest,'F',"search_focus",bootstrap);
             var focus=FocusedControl();
-            await PasteSearch(focus,query);
+            Require(ClearSearch(focus),"query-focus");
+            await SearchStep(dest,'F',"search_focus",bootstrap);
+            PasteSearch(focus,query);
             popup=IntPtr.Zero;
             var hit=await SearchStep(dest,'Q',"result",bootstrap,focus);
             Require(dest!=250,"probe-only");
-            matches=hit.matches;Require(matches==1&&FocusedControl()==focus,"no-unique-match");
-            ClickResult(hit);chosen=1;
-            expected=dest;
-            totals.switches++;
+            matches=hit.matches;Require(matches==1&&SearchFocus(focus),"no-unique-match");
+            ClickResult(hit);chosen=1;ticket=hit.ticket;
             Update("switch","核对搜索结果标题");
         }catch(InvalidOperationException e){
             if(e.Message=="reader-timeout"||e.Message=="reader-eof")throw;
@@ -243,8 +261,23 @@ sealed partial class Observer {
             try{clean=ResetSearch();}catch(InvalidOperationException){}
             Lab.Log("search23",new{at=Lab.Now,active,dest,why,matches,chosen,direct,clean});
         }
-        // A handled OCR miss has already consumed this attempt in Python.
-        if(chosen==0)await Call('U',active,dest,null);
+        if(chosen==1&&clean&&Quiet()){
+            if(!String.IsNullOrEmpty(ticket)){
+                IntPtr focus=IntPtr.Zero;
+                try{focus=FocusedControl();}catch(InvalidOperationException){}
+                if(focus==IntPtr.Zero){await Call('U',active,dest,null);return;}
+                var ack=await Call('J',active,dest,null);
+                selectedFocus=focus;
+                selectedTicket=ticket;
+                if(ack.state!="clicked"||ack.dest!=dest||!SelectionLive()){
+                    selectedTicket=null;
+                    chosen=0;
+                }
+            }
+            if(chosen==1){expected=dest;totals.switches++;return;}
+        }
+        // Python consumes an OCR rejection once, even if cleanup also failed.
+        await Call('U',active,dest,null);
     }
 }
 #endif
