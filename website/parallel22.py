@@ -12,6 +12,7 @@ import os
 import purchase as p
 from contract22 import DEFAULT_TEMPLATE, FIELDS, ROOMS, TARGETS, group_name, check, field, pattern, render
 
+OTHER_ENTER_PATTERN = r"^IN[0-9]{17}(-[0-9a-f]{12})?$"
 TZ = timezone(timedelta(hours=8))
 BASE = {"template": DEFAULT_TEMPLATE, "arrival": "", "note": ""}
 MARKS = (
@@ -25,7 +26,15 @@ MARKS = (
     "其他",
     "未核对",
 )
-SQL = """SELECT i.id,d.doc_no AS doc,UNIX_TIMESTAMP(d.confirmed_at) AS ts,
+
+
+def receipt_sql(q):
+    # Probe on the same connection, without reading any document values.
+    columns = q("SELECT * FROM stock_document LIMIT 0").description
+    has_gift = any(col[0].lower() == "gift_request_id" for col in columns)
+    gift_column = "d.gift_request_id," if has_gift else ""
+    gift_filter = "AND d.gift_request_id IS NULL" if has_gift else ""
+    return f"""SELECT i.id,d.doc_type,d.doc_no AS doc,{gift_column}UNIX_TIMESTAMP(d.confirmed_at) AS ts,
     IF(d.note LIKE '开单前自动补货%%','开单补货','单独进货') AS origin,
     d.related_party_id AS party,i.sku_id,i.sku_no_snapshot AS code,i.title_snapshot AS title,
     i.quantity AS qty,u.name AS unit,w.name AS warehouse,s.sku_no AS sku,s.color,
@@ -41,8 +50,19 @@ SQL = """SELECT i.id,d.doc_no AS doc,UNIX_TIMESTAMP(d.confirmed_at) AS ts,
     LEFT JOIN warehouse w ON w.id=d.warehouse_id AND w.is_enabled=1
     LEFT JOIN supplier_receipt r ON r.item_id=i.id
     WHERE d.direction='in' AND d.status='confirmed' AND d.confirmed_at IS NOT NULL
+    AND COALESCE(d.doc_no, '') NOT LIKE 'GP-%%' {gift_filter}
     AND d.canceled_at IS NULL AND i.quantity>0 AND (d.doc_type='purchase_in'
-    OR (d.doc_type='other_enter' AND d.doc_no REGEXP '^IN[0-9]{17}$')) """
+    OR (d.doc_type='other_enter' AND d.doc_no REGEXP '{OTHER_ENTER_PATTERN}')) """
+
+
+def is_gift_purchase(row):
+    for key in row.keys():
+        name = key.lower()
+        if name == "gift_request_id" and row[key] is not None:
+            return True
+        if name in ("doc", "doc_no") and str(row[key]).upper().startswith("GP-"):
+            return True
+    return False
 
 
 def watermark(transaction):
@@ -128,7 +148,7 @@ def read(transaction, *, ids=None, floor=None, period=None):
         suffix = " AND d.confirmed_at>=DATE_SUB(NOW(),INTERVAL 30 DAY) ORDER BY i.id DESC LIMIT 500"
     with transaction() as q:
         q("START TRANSACTION READ ONLY")
-        rows = q(SQL + suffix, *args).fetchall()
+        rows = q(receipt_sql(q) + suffix, *args).fetchall()
         if not rows:
             return []
         check(period is None or len(rows)<=10000,"当日明细过多，请人工核实")
@@ -141,7 +161,13 @@ def read(transaction, *, ids=None, floor=None, period=None):
             FROM product_spu WHERE deleted_at IS NULL AND default_supplier_id IS NOT NULL AND product_type NOT IN ('service','shipping')""").fetchall():
             if a["vendor"]:
                 defaults.setdefault(series(a), set()).add(a["vendor"])
-    return [resolve(x, bindings, defaults) for x in rows]
+    # MySQL REGEXP may ignore case under the column's collation.
+    return [
+        resolve(x, bindings, defaults)
+        for x in rows
+        if not is_gift_purchase(x)
+        and (x["doc_type"].lower() != "other_enter" or re.fullmatch(OTHER_ENTER_PATTERN, x["doc"]))
+    ]
 
 
 def init(db):
@@ -448,6 +474,7 @@ def setting(db, b, vs, user, upper):
 
 
 def make(db, row, vs, seq, mode, *, approved=False):
+    check(not is_gift_purchase(row), "礼盒进货不发送厂家通知")
     v = row["vendor"]
     profile = profiles(db).get(str(v))
     check(profile, "该厂家尚未配置试发群")
@@ -569,6 +596,8 @@ def observe(db, rows, vs):
     batches={}
     capable=p.cfg(db,"device",{}).get("cards29") is True
     for row in rows:
+        if is_gift_purchase(row):
+            continue
         # A missing route must stay held even when the ERP row is edited later.
         code="item-"+str(row["id"])
         if db.execute("SELECT 1 FROM fault232 WHERE code=?",(code,)).fetchone():

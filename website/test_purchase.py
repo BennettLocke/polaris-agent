@@ -1680,6 +1680,38 @@ class Purchases(unittest.TestCase):
             self.assertEqual(self.get()["jobs"][-1]["state"],"expired")
             self.assertEqual(self.get()["jobs"][-1]["grant_at"],0)
 
+    def test_gifts_skipped_even_if_read_returns_them(self):
+        self.setup_pilot()
+        row = self.rows[0]
+        self.rows = [
+            dict(row, id=11, doc="GP-1", gift_request_id=None),
+            dict(row, id=12, doc="GP-2", gift_request_id=123),
+            dict(row, id=13, doc="PO-20261230-001", gift_request_id=123),
+            dict(row, id=14, DOC_NO="gP-4"),
+            dict(row, id=15, GIFT_REQUEST_ID=""),
+            dict(row, id=16, doc="PO-6", gift_request_id=None),
+        ]
+        self.run_scan()
+        self.run_scan()
+        self.assertEqual(len(self.get()["jobs"]), 1)
+        with p.store(self.path + ".orders") as db:
+            self.assertEqual([r["item"] for r in db.execute("SELECT item FROM parallel_run")], [16])
+        job = self.b().json["job"]
+        self.assertTrue(self.b("take", job).json["ok"])
+        self.assertTrue(self.b("submit", job).json["ok"])
+
+    def test_gift_blocked_before_submit(self):
+        self.setup_pilot("sales")
+        self.run_scan()
+        job = self.b().json["job"]
+        self.assertTrue(self.b("take", job).json["ok"])
+        self.rows[-1]["gift_request_id"] = 123
+        with p.store(self.path + ".orders") as db:
+            with self.assertRaisesRegex(ValueError, "礼盒"):
+                p.parallel.make(db, self.rows[-1], {5: "测试厂家"}, 2201, "自动")
+        self.assertFalse(self.b("submit", job).json["ok"])
+        self.assertEqual(self.get()["jobs"][0]["grant_at"], 0)
+
     def test_parallel_scan_once_per_receipt(self):
         self.setup_pilot()
         self.rows.append(dict(self.rows[0], id=10))
