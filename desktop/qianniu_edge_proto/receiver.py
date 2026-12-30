@@ -533,6 +533,8 @@ def refresh(http, msg):
                 result["snapshot"] = snapshot or uplink.project(page, stamp)
                 uplink.validate_wire(result["snapshot"])
                 http.batch = batch
+                # The passive relay must not keep retrying the retired document.
+                http.relay.latest = None
         http.command = None
     http.relay.post(result, refresh=True)
     return {}

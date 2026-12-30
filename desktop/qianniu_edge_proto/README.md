@@ -1,6 +1,10 @@
 # 千牛待打印 · 本机只读清单
 
-`extension/` 在配对后观察 `https://qn.taobao.com/home.htm/qn-order*` 和本机两张演练页。仅使用 storage 与环回请求权限，顶层隔离脚本不点击、不翻页、不打印、不发群。接收端仅用 Python 标准库，数据保存在进程内。此版本待审，未部署到 B 工位。
+`extension/` 在配对后观察 `https://qn.taobao.com/home.htm/qn-order*` 和本机两张演练页。1.2.0 使用 storage、tabs、alarms 与环回请求权限，顶层隔离脚本不点击、不翻页、不打印、不发群。接收端仅用 Python 标准库，数据保存在进程内。此版本待审，未部署到 B 工位。
+
+## 1.2.0 试发前按需刷新
+
+仅在端口 18716 配对且桥已启用上报时可领取刷新指令。后台每 3.5 秒检查环回邮箱，休眠后由启动事件或 30 秒闹钟恢复。没有新指令不重载网页。只允许唯一千牛订单标签页，调用一次 tabs.reload，无窗口操作。刷新期间允许隐藏页在加载完成后稳定读表，连续两次结果一致才上报。仅明确的分页总数 0 与空态行同时存在可确认 0 单。浏览器冻结或休眠恢复不及时会超时，禁止自动重试。详细协议和升级见下方接口文档。
 
 ## 1.1.0 可选通知中心上报
 
@@ -47,7 +51,7 @@ B004 红色 M × 2（已取号未打）
 
 ## 离线验证
 
-从仓库根目录执行，依赖需提前装好。最后三项使用本机 Playwright、Chromium 和临时配置目录，不连接已有浏览器。
+从仓库根目录执行，依赖需提前装好。最后四项使用本机 Playwright、Chromium 和临时配置目录，不连接已有浏览器。
 
 ```sh
 python -m pytest tests/test_qianniu_edge_proto.py
@@ -55,13 +59,14 @@ node --test desktop/qianniu_edge_proto/*.test.js
 python desktop/qianniu_edge_proto/smoke.py
 python desktop/qianniu_edge_proto/probe_smoke.py
 python desktop/qianniu_edge_proto/fusion_smoke.py
+python desktop/qianniu_edge_proto/refresh_smoke.py  # 独立演练环境，需 18716 空闲
 ```
 
 ## 获准后在 Edge 演练假数据
 
 1. 在独立测试配置中进入 `edge://extensions` → 开发者模式 → 加载解压缩的扩展，选择本目录下的 `extension/`，记下扩展 ID。
 2. 在本目录运行 `python receiver.py 扩展ID`。默认随机端口，可加 `--port 18716`。终端会显示本机假页、汇总地址和一次启动专用的配对码。不要分享终端截图或将码放进 URL。
-3. 在扩展详情 → 扩展选项，填入端口和配对码并保存。手动打开终端给出的假页，再自然浏览第 2 页。扩展不翻页、不刷新、不轮询。HTML 模板由接收端替换日期与版本后提供，不能直接用 file URL 测试。
+3. 在扩展详情 → 扩展选项，填入端口和配对码并保存。手动打开终端给出的假页，再自然浏览第 2 页。假页不参与按需刷新。HTML 模板由接收端替换日期与版本后提供，不能直接用 file URL 测试。
 4. 在另一个终端输入以下命令，按提示输入端口和配对码。每次运行只查一次。查询超时或失败请停止使用旧清单。
 
 ```sh

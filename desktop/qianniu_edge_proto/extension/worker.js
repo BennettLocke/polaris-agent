@@ -57,9 +57,10 @@ async function poll() {
 
 async function capture(auth, pending, message, sender) {
   const {command, tab, started, discarded} = pending;
+  // A late security gate must still latch even when the server deadline has passed.
+  if (message.alert) return finish(auth, command, message.alert);
   if (Date.now() >= command.requested_at + 28000) return false;
   if (sender.tab?.id !== tab) return finish(auth, command, "multiple");
-  if (message.alert) return finish(auth, command, message.alert);
   if (message.ready) {
     if (!Number.isFinite(message.started) || message.started < started || !sender.documentId ||
         (message.navigation !== "reload" && !discarded)) return false;
@@ -81,6 +82,7 @@ async function handle(message, sender) {
   if (sender.url === chrome.runtime.getURL("options.html")) {
     if (!Number.isInteger(message.port) || message.port < 1 || message.port > 65535 ||
         !/^[a-f0-9]{64}$/.test(message.token) || (stopped && message.token === token)) return false;
+    await session.remove("pending");
     await storage.set({port: message.port, token: message.token, stopped: false});
     return true;
   }
