@@ -88,6 +88,13 @@ def smoke():
                 )
                 assert result["reported_at"] < command["requested_at"]
                 assert old != http.batch.session and not http.batch.mixed
+                page.evaluate("""() => {
+                    Object.defineProperty(document, 'hidden', {value:true});
+                    document.dispatchEvent(new Event("visibilitychange"));
+                    document.body.setAttribute("data-tick", "1");
+                }""")
+                page.wait_for_timeout(1200)
+                assert not http.batch.hidden and http.relay.latest is None
                 print("MV3 refresh OK")
             finally:
                 browser.close()

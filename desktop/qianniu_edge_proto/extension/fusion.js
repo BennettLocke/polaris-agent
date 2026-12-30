@@ -76,12 +76,16 @@ function pagination(root) {
   const active = root.querySelectorAll('.next-pagination-item.next-current,.next-pagination-item.next-selected,.next-pagination-item.next-active,[aria-current="page"]');
   const size = label(root.querySelector(".next-pagination-size-selector"));
   const total = label(root.querySelector(".next-pagination-total")) || label(root);
-  const pages = label(root).match(/共(\d+)页/);
+  const text = label(root);
+  const ratio = text.match(/(\d+)\/(\d+)页/);
+  const pages = text.match(/共(\d+)页/);
+  const page = active.length === 1 ? Number(label(active[0])) : !active.length && Number(ratio?.[1]);
+  if (ratio && (page !== Number(ratio[1]) || (pages && Number(pages[1]) !== Number(ratio[2])))) throw Error();
   return {
-    page:active.length === 1 ? Number(label(active[0])) : 0,
+    page,
     size:Number(size.match(/^(?:每页)?(\d+)(?:条(?:\/页)?)?$/)?.[1]),
     total:Number(total.match(/共(\d+)(?:条|笔|个订单|单|项)/)?.[1]),
-    pages:pages ? Number(pages[1]) : null
+    pages:pages ? Number(pages[1]) : ratio ? Number(ratio[2]) : null
   };
 }
 
@@ -198,21 +202,90 @@ function tokens(cell, product = false) {
   const values = [];
   let node;
   while ((node = walker.nextNode())) {
-    const text = product ? node.nodeValue : node.nodeValue.normalize("NFKC").trim();
-    if (text.trim()) values.push(product && values.length === 1 ? text : text.trim());
-    if (values.length > 48 || (text.length > 256 && !(product && values.length === 2))) throw Error();
+    if (product && node.parentElement.closest(
+      "script,style,button,textarea,[hidden],.remark,.buyer-note,.custom-text,.promotion,.merchant-code"
+    )) continue;
+    let text = product ? node.nodeValue : node.nodeValue.normalize("NFKC").trim();
+    if (product && node.parentElement.closest(".qty,.quantity,.item-quantity") &&
+        /^[1-9]\d{0,2}件?$/.test(text.trim())) text = "数量:" + text.trim();
+    if (text.trim()) values.push(text);
+    if (values.length > 48 || text.length > 1024) throw Error();
   }
   return values;
 }
 
+// A dimension belongs to the product. Only a separate multiplier and integer,
+// an explicit quantity label or a price followed by a multiplier can end an item.
+function quantityAt(values, i) {
+  const token = values[i].trim();
+  const match = token.match(/^(?:(?:[¥￥]\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?元)?\s*[x×*]|数量[:：]?)\s*([1-9]\d{0,2})件?$/i);
+  if (match) return {qty:Number(match[1]), length:1};
+  if (/^(?:[x×*]|数量[:：]?)$/i.test(token) && /^[1-9]\d{0,2}$/.test(values[i+1]?.trim()))
+    return {qty:Number(values[i+1]), length:2};
+  return null;
+}
+
 function printToolItem(values) {
-  const marker = values.indexOf("商家编码");
-  const variant = marker === 2 ? values[1] : null;
-  const quantity = values.at(-1);
-  if (![1,2].includes(marker) || !/^[x×*]$/i.test(values.at(-2)) || !/^[1-9]\d{0,2}$/.test(quantity) ||
-      values.filter(v => /^[x×*]$/i.test(v)).length !== 1) return {sku:null,qty:null};
-  const sku = spec(variant);
-  return {sku, qty:Number(quantity)};
+  const fields = [];
+  const counts = [];
+  let merchant = false;
+  for (let i = 0; i < values.length; i++) {
+    const value = values[i].trim();
+    const quantity = quantityAt(values, i);
+    if (quantity) {
+      counts.push(quantity.qty);
+      i += quantity.length - 1;
+      continue;
+    }
+    if (/^商家编码/.test(value)) merchant = true;
+    if (merchant || /^(?:商品|规格|单价|包邮|促销|热卖|限时优惠|满减|领券|优惠券|新品|复制|[-—]+)$/.test(value) ||
+        /^(?:[¥￥]\s*\d+(?:\.\d+)?|\d+(?:\.\d+)?元|\d+(?:\.\d+)?)$/.test(value)) continue;
+    if (/^(?:商品名称|商品名|商品规格|规格|颜色分类)[:：]?$/.test(value)) continue;
+    fields.push(values[i].replace(/^(?:商品名称|商品名|商品规格|规格)[:：]\s*/, ""));
+  }
+  const qty = counts.length === 1 ? counts[0] : null;
+  const safe = value => !/定制|刻字|印字|印刷内容|自定义|文案|赠言|寄语|促销|优惠|包邮|满减|领券|[a-z0-9]\.(?:com|cn|net|org)\b/i.test(value) && spec(value);
+  const title = fields.length === 2 && safe(fields[0]);
+  const variant = fields.at(-1);
+  const dimension = /^\d+(?:\s*[×x*]\s*\d+){1,3}$/i.test(variant);
+  let sku = null;
+  if (title && (safe(variant) || dimension)) sku = spec(title + " " + variant) || spec(variant);
+  else if (fields.length === 1 && /^(?:规格|颜色|尺码)[:：]|[0-9]|色|款/.test(variant))
+    sku = safe(variant) || null;
+  else if (fields.length === 2 && !title) sku = safe(variant) || null;
+  return {sku, qty};
+}
+
+function printToolItems(cell) {
+  // Prefer explicit item wrappers. Flat lists are split only at quantity boundaries.
+  const selector = ".product-item,.goods-item,.sku-item,.item-info,li";
+  const groups = [...cell.querySelectorAll(selector)].filter(el => !el.parentElement.closest(selector) ||
+    !cell.contains(el.parentElement.closest(selector)));
+  return (groups.length ? groups : [cell]).flatMap(group => {
+    const values = tokens(group, true);
+    // Dimensions may span several text nodes inside a single SKU.
+    for (let i = 0; i + 2 < values.length; i++) {
+      if (/\d(?:mm|cm)?$/i.test(values[i].trim()) && /^[×*x]$/i.test(values[i+1].trim()) &&
+          (/^\d+(?:mm|cm)$/i.test(values[i+2].trim()) ||
+           (/^\d+$/.test(values[i+2].trim()) && /^[×*x]/i.test(values[i+3]?.trim())))) {
+        values.splice(i, 3, values.slice(i, i+3).join(""));
+        i--;
+      }
+    }
+    const items = [];
+    let start = 0;
+    for (let i = 0; i < values.length; i++) {
+      const count = quantityAt(values, i);
+      if (!count) continue;
+      i += count.length - 1;
+      items.push(printToolItem(values.slice(start, i + 1)));
+      start = i + 1;
+    }
+    if (!items.length || (start < values.length && !/^商家编码/.test(values[start].trim()) &&
+        values.slice(start).some(v => !/^[¥￥]|元$/.test(v))))
+      items.push(printToolItem(values.slice(start)));
+    return items;
+  });
 }
 
 function expressState(values) {
@@ -289,8 +362,7 @@ function orderGrid(rows, width) {
   });
 }
 
-function fusionReader() {
-  const session = crypto.randomUUID();
+function fusionReader(session = crypto.randomUUID()) {
   const ids = new Map();
   function alias(value) {
     if (!/^\d{5,30}$/.test(value)) throw Error();
@@ -342,14 +414,21 @@ function fusionReader() {
       if (rows.length > 100) return report("incomplete", "row_limit");
       const {page, size, total, pages} = pager;
       if (parts.printTool && Number.isSafeInteger(page) && page > 0 && page <= 100) {
-        const items = rows.map(row => {
+        const items = rows.flatMap(row => {
           const cells = row.cells;
           const ids = tokens(cells[10]).filter(t => /^\d{5,30}$/.test(t));
           if (ids.length !== 1) throw Error();
-          return {order:alias(ids[0]), ...printToolItem(tokens(cells[6], true)),
-            printing:expressState(tokens(cells[8]))};
+          const order = alias(ids[0]);
+          const printing = expressState(tokens(cells[8]));
+          return printToolItems(cells[6]).map(item => ({order, printing, ...item}));
         });
-        return {...snapshot("visible"), page, rows:items};
+        const count = new Set(items.map(item => item.order)).size;
+        if (items.length > 100 || (pages !== null && (pages < page || (pages > 1 && count === total))) ||
+            (Number.isFinite(total) && (total < count || total > 10000 ||
+              (page > 1 && total === count)))) return report("incomplete");
+        const result = {...snapshot("visible"), page, rows:items};
+        if (Number.isSafeInteger(total)) result.total = total;
+        return result;
       }
       const n = Math.ceil(total / size);
       if (![page,size,total,n].every(x => Number.isSafeInteger(x) && x > 0) ||
@@ -393,4 +472,4 @@ function fusionReader() {
     } catch { return report("incomplete"); }
   };
 }
-if (typeof module !== "undefined") module.exports = {normalizeHeader, columns, spec, printing, align, printToolItem, expressState};
+if (typeof module !== "undefined") module.exports = {normalizeHeader, columns, spec, printing, align, printToolItem, pagination, expressState};

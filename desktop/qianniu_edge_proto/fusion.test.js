@@ -63,7 +63,7 @@ test("separate express and delivery slip state and ignore merchant code", () => 
   assert.equal(expressState(["未打发货单"]), "unknown");
   const sku = "示例泡袋-AB12345;50个;80mm×120mm";
   const tokens = ["茶叶包装", sku, "商家编码", "internal", "x", "2"];
-  assert.deepEqual(printToolItem(tokens), {sku, qty:2});
+  assert.deepEqual(printToolItem(tokens), {sku:"茶叶包装 " + sku, qty:2});
   assert.equal(printToolItem([...tokens,"x","3"]).qty,null);
   tokens[1] = "泡袋13812345678";
   assert.equal(printToolItem(tokens).sku,null);
@@ -99,4 +99,20 @@ test("header controls do not widen business labels or expose private columns", (
   }
   for (const name of ["商品信息其他", "商品设置信息", "订单号详情"])
     assert.deepEqual(columns([normalizeHeader(name)]), {});
+});
+
+test("title, variant, merchant metadata and price are independent of quantity", () => {
+  const {printToolItem:item} = require("./extension/fusion.js");
+  for (const price of ["¥28.00", "28.00元", "28.00"]) {
+    const fields = ["包邮","茶叶泡袋","金色 55MM×150MM",price];
+    assert.deepEqual(item(fields), {sku:"茶叶泡袋 金色 55MM×150MM",qty:null});
+    assert.deepEqual(item([...fields,"×3"]), {sku:"茶叶泡袋 金色 55MM×150MM",qty:3});
+  }
+  assert.deepEqual(item(["双罐礼盒","300×195×73","数量：4"]), {sku:"双罐礼盒 300×195×73",qty:4});
+  assert.deepEqual(item(["茶叶礼盒","商家编码","internal","×","6"]), {sku:null,qty:6});
+  for (const unsafe of ["泡袋138-1234-5678","礼盒123456789012","礼盒https://example.com",
+    "定制文字内容","印字内容","礼盒example.cn","促销特价礼盒"]) {
+    assert.deepEqual(item([unsafe,"金色","x","1"]), {sku:"金色",qty:1});
+    assert.deepEqual(item(["茶叶礼盒",unsafe,"x","1"]), {sku:null,qty:1});
+  }
 });

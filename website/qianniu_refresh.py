@@ -19,6 +19,7 @@ ERRORS = {
     "qr": "千牛需要扫码登录，请人工处理",
     "slider": "千牛触发滑块验证，请人工处理",
     "captcha": "千牛触发安全验证，请人工处理",
+    "blocked": "千牛安全验证拦截，请人工处理",
     "stopped": "扩展已停报，请人工检查并重新配对",
     "error": "千牛页面异常或加载失败，请人工检查",
     "incomplete": "千牛页面结构异常，无法核实清单",
@@ -72,6 +73,32 @@ def exchange(db, result):
             normalized = max(command["requested_at"] + 1, now - (reported - stamp))
             printing.receive(db, s, normalized=normalized)
             job["capture"] = normalized
+    if state in (
+        "login",
+        "qr",
+        "slider",
+        "captcha",
+        "error",
+        "blocked",
+        "stopped",
+        "conflict",
+        "multiple",
+        "missing",
+        "empty",
+        "incomplete",
+    ):
+        # Revoke pending grants even if the independent passive relay is delayed.
+        warning = (
+            state
+            if state in ("login", "qr", "slider", "captcha", "conflict", "empty", "incomplete")
+            else "error"
+        )
+        p.put(db, "qianniuPage", {})
+        p.put(
+            db,
+            "qianniuSnapshot",
+            dict(state=warning, page=0, count=0, rows=[], captured_at=now, received_at=p.clock()),
+        )
     p.put(db, KEY, dict(job, status=state))
     return {"ok": True}
 

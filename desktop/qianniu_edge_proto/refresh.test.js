@@ -101,3 +101,36 @@ test("only local start gates reload and capture under B clock skew", async () =>
     assert.equal(x.results[0].state,"stable");
   }
 });
+
+test("hidden background refresh ignores visibility churn but reports changes and stops on gates", async () => {
+  const sent = [], events = {};
+  let tick, qty = 1, gate = false;
+  const document = {
+    hidden:true, readyState:"complete",
+    querySelectorAll:s => gate && s.includes("captcha.taobao") ?
+      [{getClientRects:()=>[1],checkVisibility:()=>true}] : [],
+    addEventListener:(name, fn)=>events[name]=fn
+  };
+  const context = {
+    document, location:new URL(url), orderRoute:route, performance, crypto:require("node:crypto"),
+    MutationObserver:class {observe(){} disconnect(){}}, window:{addEventListener(){}},
+    setTimeout(fn,ms){if(ms<4000) tick=fn;return 1;}, clearTimeout(){},
+    fusionReader:session=>()=>({session, filter:"fusion",state:"visible",rows:[{qty,sku:"茶盒"}]}),
+    spec:s=>s, chrome:{runtime:{async sendMessage(m){
+      if(m.ready) return {refresh:true};
+      sent.push(m);
+      return true;
+    }}}
+  };
+  await vm.runInNewContext(fs.readFileSync(path.join(__dirname,"extension/watch.js"),"utf8"),context);
+  await tick();
+  await tick();
+  events.visibilitychange();
+  assert.deepEqual(sent.map(s=>s.state), ["visible"]);
+  qty++;
+  events.visibilitychange();
+  assert.equal(sent[1].rows[0].qty,2);
+  gate = true;
+  events.visibilitychange();
+  assert.equal(sent[2].alert,"captcha");
+});

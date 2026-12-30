@@ -164,6 +164,13 @@ def test_csharp_purchase_format_work_reminder_whitelist(tmp_path):
                            "is_test":True,"note":"茶"*24})
         assert len(text)>1200
         print_texts.append(text)
+    for state, count in (("complete", 2), ("visible", 20)):
+        snapshot = dict(state=state, captured_at=1798516800000, page=1, count=count,
+                        rows=[dict(long_rows[0], sku="岩茶泡袋 金色 55MM×150MM"),
+                              dict(long_rows[1], sku="双罐礼盒 300×195×73")])
+        print_texts.append(print_text(dict(qianniu_print=snapshot, updated="2026-12-29 12:00",
+                                           is_test=True, note="")))
+    assert all(len(body) <= 1800 for body in print_texts)
     driver = tmp_path / "CheckReminderFormat.cs"
     driver.write_text(
         r'''
@@ -176,6 +183,7 @@ class CheckReminderFormat {
         Require(!PurchaseFormat.Duty("值班待跟进，远山印务@星桥群有新消息，测试0123",4),"group mention");
         string eve = args[0], night = args[1], morn = args[2], zero = args[3];
         for(int i=8;i<args.Length;i++) Require(PurchaseFormat.WorkReminder(args[i],1),"print "+i);
+        Require(!PurchaseFormat.WorkReminder(args[9].Replace("，分页总数待核对"," / 共 35 笔（未自动翻页）"),1),"legacy header");
         Require(!PurchaseFormat.WorkReminder(args[8].Replace("1 笔","2 笔"),1),"print count");
         Require(!PurchaseFormat.WorkReminder(args[9].Replace("B001","B002"),1),"print alias");
         foreach(string bad in new[]{"礼盒13812345678","泡袋138-1234-5678","礼盒1234567890123456789",

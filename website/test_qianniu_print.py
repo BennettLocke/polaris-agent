@@ -72,6 +72,95 @@ class PrintTests(unittest.TestCase):
     def poll(self):
         return self.b(qianniuPrintReminder=True, editor36=True).json
 
+    def test_hidden_one_second_after_reload_preserves_take_without_renewal(self):
+        self.save()
+        self.poll()
+        source = "a" * 32
+        fresh = dict(
+            self.s,
+            source=source,
+            count=2,
+            total=2,
+            rows=[
+                dict(ROW, sku="茶叶泡袋 金色 55MM×150MM"),
+                dict(ROW, code="B002", sku="双罐礼盒 300×195×73", qty=2),
+            ],
+        )
+        self.assertTrue(self.trial(snapshot=fresh).json["ok"])
+        before = self.get()[qn.KEY]
+        self.now += 1
+        hidden = dict(
+            source=source, state="hidden", captured_at=qn.millis(), page=0, count=0, rows=[]
+        )
+        for _ in range(2):
+            self.assertTrue(self.upload(**hidden).json["ok"])
+        after = self.get()[qn.KEY]
+        self.assertTrue(after["hidden"])
+        self.assertEqual(after["snapshot"], before["snapshot"])
+        self.assertIn("共 2 笔（本页已读齐）", after["coverage"])
+        self.assertIn("已核实待打印 2 笔", after["preview_text"])
+        self.assertEqual(self.upload(**fresh).status_code, 409)
+        job = validate(self.poll()["job"])
+        self.assertEqual(set(job["work_reminder"]["qianniu_print"]), set(self.s))
+        for op in ("checkTake", "take", "checkSubmit", "submit"):
+            self.assertTrue(self.b(op, job).json["ok"])
+        self.now += 300
+        self.heartbeat()
+        self.assertTrue(self.get()[qn.KEY]["is_stale"])
+
+    def test_visible_coverage_does_not_change_legacy_group_text(self):
+        self.upload(state="visible", source="a" * 32, count=20, total=35)
+        result = self.post("qianniuPrintPreview").json
+        self.assertEqual(result["coverage"], "第 1 页可见 20 笔 / 共 35 笔（未自动翻页）")
+        self.assertIn("分页总数待核对", result["preview_text"])
+        self.now += 1
+        self.upload(state="visible", captured_at=qn.millis())
+        self.assertFalse(self.get()[qn.KEY]["coverage"])
+
+    def test_hidden_cannot_hide_order_change_or_warning(self):
+        self.save(send_warnings=True)
+        source = "a" * 32
+        for state in (
+            "hidden",
+            "login",
+            "qr",
+            "slider",
+            "captcha",
+            "error",
+            "conflict",
+            "complete",
+        ):
+            with self.subTest(state=state):
+                self.poll()
+                self.assertTrue(self.trial(snapshot=dict(self.s, source=source)).json["ok"])
+                job = self.poll()["job"]
+                self.now += 1
+                if state == "complete":
+                    self.upload(captured_at=qn.millis(), source=source, rows=[dict(ROW, qty=3)])
+                else:
+                    extra = {"source": "b" * 32} if state == "hidden" else {}
+                    self.upload(
+                        captured_at=qn.millis(), state=state, page=0, count=0, rows=[], **extra
+                    )
+                self.assertFalse(self.b("take", job).json["ok"])
+                self.now += 61
+                self.heartbeat()
+
+    def test_saved_group_or_revision_change_revokes_take(self):
+        self.save()
+        for changes in ({"revision": 2}, {"target_group": ROOMS[1]}):
+            self.poll()
+            self.assertTrue(self.trial(snapshot=dict(self.s, source="b" * 32)).json["ok"])
+            job = self.poll()["job"]
+            with p.store(self.db) as db:
+                original = qn.settings(db)
+                p.put(db, qn.KEY, original | changes)
+            self.assertFalse(self.b("take", job).json["ok"])
+            with p.store(self.db) as db:
+                p.put(db, qn.KEY, original)
+            self.now += 61
+            self.heartbeat()
+
     def test_defaults_missing_warning_and_auth(self):
         state = self.get()[qn.KEY]
         self.assertEqual(state["config"], qn.DEFAULT)

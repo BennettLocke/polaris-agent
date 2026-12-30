@@ -256,7 +256,7 @@ def test_refresh_correlates_new_session_without_weakening_passive_conflict(skew)
             {
                 "state": "stable",
                 "command": command,
-                "snapshot": uplink.project(MSG, stamp),
+                "snapshot": uplink.transport(uplink.project(MSG, stamp), new),
                 "claimed_at": http.claimed_at,
                 "reported_at": stamp,
             },
@@ -298,3 +298,51 @@ def test_refresh_local_deadline_is_exclusive():
                 },
             )
         assert http.relay.post.call_count == 1
+
+
+def test_print_tool_totals_and_legacy_projection():
+    from desktop.lab22.contract22 import check_print_snapshot, split_print_upload
+
+    rows = [dict(MSG["rows"][0], order=i, sku="茶叶泡袋 金色 55MM×150MM") for i in range(1, 21)]
+    for count, total, expected in ((2, 2, "complete"), (20, 35, "visible"), (2, None, "visible")):
+        msg = dict(MSG, rows=rows[:count])
+        if total:
+            msg["total"] = total
+        receiver.validate(msg, NOW)
+        wire = uplink.transport(uplink.project(msg, NOW * 1000), msg)
+        uplink.validate_wire(wire)
+        s, source, reported = split_print_upload(wire)
+        assert reported == total and source == MSG["session"].replace("-", "")
+        assert s["state"] == expected and s["count"] == count
+        assert len(s["rows"]) == min(count, 15)
+        check_print_snapshot(s)
+        with pytest.raises(ValueError):
+            check_print_snapshot(wire)
+    for change in ({"printing": "partial"}, {"qty": None}, {"sku": None}, {"order": 1}):
+        msg = dict(MSG, rows=[rows[0], rows[1] | change], total=2)
+        assert uplink.project(msg, NOW * 1000)["state"] == "visible"
+    batch = receiver.Batch()
+    assert batch.accept(dict(MSG, rows=[dict(rows[0], sku=None), dict(rows[0], qty=None)]), NOW)
+    assert batch.summary(NOW)["结构原因"] == {
+        "spec_missing_or_unsafe": 1,
+        "quantity_missing_or_ambiguous": 1,
+    }
+    hidden = {k: MSG[k] for k in ("session", "filter")} | {"state": "hidden"}
+    assert batch.accept(hidden, NOW)
+    assert not batch.accept(dict(hidden, session=MSG["session"].replace("1", "2")), NOW)
+    assert batch.mixed
+
+
+def test_hidden_never_coalesces_unsent_order_change():
+    sent = []
+    relay = uplink.Relay(sent.append)
+    first = uplink.transport(uplink.project(MSG, NOW * 1000), MSG)
+    changed = dict(first, captured_at=NOW * 1000 + 1)
+    hidden = dict(first, captured_at=NOW * 1000 + 2, state="hidden", page=0, count=0, rows=[])
+    relay.offer(first)
+    relay.step(NOW)
+    relay.offer(changed)
+    relay.offer(hidden)
+    relay.step(NOW + 1)
+    relay.step(NOW + 2)
+    assert sent == [first, changed, hidden]

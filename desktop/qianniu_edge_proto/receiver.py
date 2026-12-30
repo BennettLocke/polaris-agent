@@ -197,6 +197,9 @@ def validate_live(msg):
             r"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}", msg["session"]
         )
     )
+    if msg.get("state") == "hidden":
+        check(set(msg) == base)
+        return
     if msg.get("state") in ("loading", "empty", "incomplete"):
         if "diagnostic" in msg:
             base.add("diagnostic")
@@ -216,6 +219,9 @@ def validate_live(msg):
         check(set(msg) == base)
         return
     if msg.get("state") == "visible":
+        if "total" in msg:
+            base.add("total")
+            integer(msg["total"], 1, 10000)
         check(set(msg) == base | {"page", "rows"})
         integer(msg["page"], 1, 100)
         check(type(msg["rows"]) is list and 0 < len(msg["rows"]) <= 100)
@@ -341,6 +347,12 @@ class Batch:
             self.hidden = True
             return True
         validate(msg, now)
+        if msg.get("state") == "hidden" and not self.alert:
+            if self.session and self.session != msg["session"]:
+                self.mixed = True
+                return False
+            self.hidden = True
+            return True
         self.hidden = False
         if self.alert:
             return False
@@ -417,10 +429,19 @@ class Batch:
                 lines.append(
                     f"{code} {row['sku'] or '规格待核'} × {row['qty'] or '?'}（{labels[row['printing']]}）"
                 )
+            total = page.get("total")
+            coverage = f"共 {total} 笔（未自动翻页）" if total else "分页总数待核对"
+            reasons = Counter()
+            for row in page["rows"]:
+                if not row["sku"]:
+                    reasons["spec_missing_or_unsafe"] += 1
+                if not row["qty"]:
+                    reasons["quantity_missing_or_ambiguous"] += 1
             return dict(
                 result,
+                结构原因=dict(reasons),
                 当前页明细=lines,
-                提示=f"第{page['page']}页可见 {len(codes)} 笔订单，包裹数及分页总数待核对",
+                提示=f"第 {page['page']} 页可见 {len(codes)} 笔 / {coverage}，包裹数待核对",
             )
         if self.diagnostic:
             result["诊断"] = self.diagnostic
@@ -533,10 +554,12 @@ def refresh(http, msg):
             else:
                 result.update(claimed_at=http.claimed_at, reported_at=now)
                 result["snapshot"] = snapshot or uplink.project(page, stamp)
+                result["snapshot"] = uplink.transport(result["snapshot"], page)
                 uplink.validate_wire(result["snapshot"])
                 http.batch = batch
                 # The passive relay must not keep retrying the retired document.
                 http.relay.latest = None
+                http.relay.pending_hidden = None
         http.command = None
     http.relay.post(result, refresh=True)
     return {}
@@ -631,7 +654,8 @@ class Handler(BaseHTTPRequestHandler):
                     check(stamp is not None)
                 accepted = self.server.batch.accept(msg, now)
                 if self.server.relay and (accepted or self.server.batch.mixed):
-                    self.server.relay.offer(uplink.project(msg, stamp, self.server.batch.mixed))
+                    wire = uplink.project(msg, stamp, self.server.batch.mixed)
+                    self.server.relay.offer(uplink.transport(wire, msg))
 
         except (OSError, http.client.HTTPException):
             return self.respond(503, reason="offline")

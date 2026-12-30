@@ -775,7 +775,7 @@ type PrintConfig = {
   send_warnings:boolean; note:string; revision:number;
 };
 type PrintState = {
-  config:PrintConfig; groups:string[]; warning:boolean; is_stale:boolean; preview_text:string;
+  config:PrintConfig; coverage?:string; hidden?:boolean; groups:string[]; warning:boolean; is_stale:boolean; preview_text:string;
   snapshot:null|{captured_at:number;received_at:number};
   runs:{id:string;status:string;error:string;created_at:number;is_test:number;target_group:string}[];
 };
@@ -792,6 +792,7 @@ function PrintPanel({data,busy,save,state}:{state:PrintState}&PanelProps) {
         <span className={"o-tag "+(config.enabled?"on":"")}>{config.enabled?"每日 "+config.time:"定时已关闭"}</span>
       </div>
       <p>采集 {when25(snapshot ? snapshot.captured_at/1000 : undefined)}　接收 {when25(snapshot?.received_at)}</p>
+      {state.coverage&&<p>{state.coverage}{state.hidden?" · 页面已隐藏":""}</p>}
       <small>按已保存配置预览 · 试发时标题会标注“试发”</small>
       <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{state.preview_text}</pre>
       {!ready&&<p className="o-alert">B 工位离线或未上报千牛清单能力，暂不可试发。</p>}

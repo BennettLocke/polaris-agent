@@ -74,6 +74,7 @@ async function capture(auth, pending, message, sender) {
   if (["empty","incomplete"].includes(message.state)) return finish(auth, command, message.state);
   if (!["orders","visible","zero"].includes(message.state) || message.captured_at <= started)
     return finish(auth, command, "error");
+  await session.set({observed:tab});
   return finish(auth, command, "stable", message);
 }
 
@@ -82,7 +83,7 @@ async function handle(message, sender) {
   if (sender.url === chrome.runtime.getURL("options.html")) {
     if (!Number.isInteger(message.port) || message.port < 1 || message.port > 65535 ||
         !/^[a-f0-9]{64}$/.test(message.token) || (stopped && message.token === token)) return false;
-    await session.remove("pending");
+    await session.remove(["pending", "observed"]);
     await storage.set({port: message.port, token: message.token, stopped: false});
     return true;
   }
@@ -97,6 +98,10 @@ async function handle(message, sender) {
   }
   if (message !== "ready" && !message.alert && live !== (message.filter === "fusion")) return false;
   if (message === "ready") return true;
+  return forward(base, token, message);
+}
+
+async function forward(base, token, message) {
   if (message.alert) await storage.set({stopped: true});
   const response = await fetch(base + "/snapshot", {
     method: "POST", redirect: "error", credentials: "omit", signal: AbortSignal.timeout(3000),
@@ -119,15 +124,21 @@ function serialize(action) {
 }
 function inspect(id, url) {
   serialize(async () => {
-    const {pending} = await session.get("pending");
-    if (!pending || pending.tab !== id || (url && orderRoute(url))) return;
+    const {pending, observed} = await session.get(["pending", "observed"]);
+    if ((pending ? pending.tab : observed) !== id || (url && orderRoute(url))) return;
     let reason = "missing";
     if (url) {
       const host = new URL(url).hostname;
       reason = host === "login.taobao.com" ? "login" :
         /^(captcha|sec|pass)\.taobao\.com$/.test(host) ? "captcha" : "error";
     }
-    await finish(await storage.get(null), pending.command, reason);
+    await session.remove("observed");
+    if (pending) await finish(await storage.get(null), pending.command, reason);
+    else {
+      const {port, token, stopped} = await storage.get(null);
+      if (token && !stopped) await forward("http://127.0.0.1:" + port, token,
+        {alert:reason === "missing" ? "error" : reason, captured_at:Date.now()});
+    }
   });
 }
 chrome.tabs.onRemoved.addListener(id => inspect(id));

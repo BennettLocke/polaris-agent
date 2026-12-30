@@ -178,6 +178,23 @@ PRINT_WARNINGS = {
 }
 
 
+def split_print_upload(upload):
+    """Keep relay metadata outside the strict 0.37.15 work reminder schema."""
+    check(type(upload) is dict)
+    s = upload.copy()
+    source = s.pop("source", "")
+    total = s.pop("total", None)
+    check_print_snapshot(s)
+    if "source" in upload:
+        check(type(source) is str and re.fullmatch("[a-f0-9]{32}", source))
+        check(s["state"] in ("hidden", "visible", "complete"))
+    if "total" in upload:
+        check(s["state"] in ("visible", "complete") and type(total) is int)
+        check(1 <= s["count"] <= total <= 10000)
+        check(s["state"] != "complete" or total == s["count"])
+    return s, source, total
+
+
 def check_print_snapshot(s):
     check(type(s) is dict and set(s) == {"state", "captured_at", "page", "count", "rows"})
     check(type(s["captured_at"]) is int and 0 < s["captured_at"] < 4102444800000)

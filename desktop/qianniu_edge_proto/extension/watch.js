@@ -4,7 +4,7 @@ function visibleGate(doc) {
     qr: '.qrcode-login,[data-block="qr"]',
     slider: '.nc-container,#nocaptcha,[data-block="slider"]',
     captcha: '.baxia-dialog,iframe[src^="https://captcha.taobao.com/"],[data-block="captcha"]',
-    error: '[data-block="error"]'
+    error: '[data-block="error"],[data-block="blocked"]'
   };
   for (const [reason, selector] of Object.entries(selectors)) {
     for (const el of doc.querySelectorAll(selector)) {
@@ -25,7 +25,10 @@ function visibleGate(doc) {
   } : "ready").catch(() => false);
   if (!ready) return;
   let refreshing = ready.refresh === true;
-  const read = live && fusionReader();
+  const session = live && crypto.randomUUID();
+  const read = live && fusionReader(session);
+  // Continue observing real changes after a silent reload, even while backgrounded.
+  const background = refreshing;
   let timer, deadline, last, waitingForRows = false, stopped = false;
   const observer = new MutationObserver(changed);
   function stop(alert) {
@@ -38,7 +41,7 @@ function visibleGate(doc) {
   }
   function blocked() {
     if (stopped) return true;
-    if (!route()) { stop(); return true; }
+    if (!route()) { stop(background ? "error" : null); return true; }
     const gate = visibleGate(document);
     if (gate) { stop(gate); return true; }
     return false;
@@ -62,10 +65,10 @@ function visibleGate(doc) {
     if (blocked()) return;
     let page;
     try {
-      if (live && document.hidden && !refreshing) page = {filter:"fusion", state:"hidden"};
+      if (live && document.hidden && !background) page = {filter:"fusion", session, state:"hidden"};
       else if (live) {
         if (refreshing && document.readyState !== "complete") return;
-        page = read(document, unstable, refreshing);
+        page = read(document, unstable, background);
         // Apply the same spec-only guard immediately before crossing the extension boundary.
         for (const row of page.rows || []) row.sku = spec(row.sku);
       }
@@ -92,6 +95,8 @@ function visibleGate(doc) {
       last = null;
     }
     if (signature === last) return;
+    // Only the refresh mailbox accepts verified empty pages.
+    if (!refreshing && page.state === "zero" && last) page.state = "empty";
     last = signature;
     if (live) page.captured_at = Date.now();
     if (!await chrome.runtime.sendMessage(page).catch(() => false)) stop();

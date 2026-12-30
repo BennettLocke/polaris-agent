@@ -59,8 +59,9 @@ def project(msg, captured, conflict=False):
     codes = {}
     items = []
     rows = msg["rows"]
-    complete = (
-        state == "orders" and msg["page"] == msg["pages"] == 1 and msg["total"] <= msg["size"]
+    complete = msg["page"] == 1 and (
+        (state == "visible" and bool(msg.get("total")))
+        or (state == "orders" and msg["pages"] == 1 and msg["total"] <= msg["size"])
     )
     today = day(captured // 1000)
     for row in rows:
@@ -83,14 +84,14 @@ def project(msg, captured, conflict=False):
                     printing = "unknown"
             elif printing == "none":
                 printing = "unprinted"
-        if sku == "unknown" or not row["qty"]:
+        if sku == "unknown" or not row["qty"] or printing != "unprinted":
             complete = False
         items.append({"code": code, "sku": sku, "qty": row["qty"] or 0, "printing": printing})
     complete = (
         complete
         and len(rows) <= 15
         and len(rows) == len(codes) == msg["total"]
-        and len({r["parcel"] for r in rows}) == len(rows)
+        and (state == "visible" or len({r["parcel"] for r in rows}) == len(rows))
     )
     return dict(
         out,
@@ -101,7 +102,34 @@ def project(msg, captured, conflict=False):
     )
 
 
+def transport(snapshot, msg):
+    """Relay-only metadata, never part of the desktop work reminder."""
+    if snapshot["state"] not in ("complete", "visible", "hidden") or "session" not in msg:
+        return snapshot
+    wire = dict(snapshot, source=msg["session"].replace("-", ""))
+    if msg.get("total") and snapshot["state"] != "hidden":
+        wire["total"] = msg["total"]
+    return wire
+
+
 def validate_wire(s):
+    s = s.copy()
+    if "source" in s:
+        source = s.pop("source")
+        if (
+            type(source) is not str
+            or not re.fullmatch("[a-f0-9]{32}", source)
+            or s.get("state") not in ("complete", "visible", "hidden")
+        ):
+            raise ValueError
+    if "total" in s:
+        total = s.pop("total")
+        if (
+            s["state"] not in ("visible", "complete")
+            or type(total) is not int
+            or not 1 <= s["count"] <= total <= 10000
+        ):
+            raise ValueError
     if (
         set(s) != {"captured_at", "state", "page", "count", "rows"}
         or type(s["captured_at"]) is not int
@@ -174,6 +202,7 @@ class Relay:
         self.post = post
         self.ttl = stale_minutes * 60
         self.latest = None
+        self.pending_hidden = None
         self.wake = threading.Event()
         self.retry = 0
         self.next_attempt = 0
@@ -182,7 +211,19 @@ class Relay:
 
     def offer(self, s):
         validate_wire(s)
+        if (
+            s["state"] == "hidden"
+            and s.get("source")
+            and self.latest
+            and self.latest.get("source") == s["source"]
+            and self.latest["state"] in ("complete", "visible")
+            and self.latest != self.last
+        ):
+            # Never coalesce an unsent order change into a visibility event.
+            self.pending_hidden = s
+            return
         if not self.latest or s["captured_at"] > self.latest["captured_at"]:
+            self.pending_hidden = None
             self.latest = s
             self.wake.set()
 
@@ -194,11 +235,12 @@ class Relay:
         if now < captured:
             return
         if now - captured >= self.ttl or day(now) != day(captured):
-            s = dict(s, state="stale", page=0, count=0, rows=[])
+            s = dict(captured_at=s["captured_at"], state="stale", page=0, count=0, rows=[])
             if self.last == s:
                 return
         if (
             self.last
+            and (not s.get("source") or self.last == s)
             and now < self.heartbeat
             and dict(s, captured_at=self.last["captured_at"]) == self.last
         ):
@@ -213,6 +255,9 @@ class Relay:
             self.retry = 0
             self.last = s
             self.heartbeat = now + 120
+            pending = self.pending_hidden
+            if self.latest is s and pending:
+                self.offer(pending)
 
     def run(self):
         while True:
