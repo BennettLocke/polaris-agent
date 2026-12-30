@@ -535,7 +535,10 @@ sealed partial class Observer {
         if(!Front()||focus==IntPtr.Zero||focus!=FocusedControl())return false;
         var point=new Point(field.Left+42,field.Top+23);
         if(!ClientToScreen(bound.Handle,ref point)||WindowFromPoint(point)!=focus)return false;
-        if(focus==bound.Handle)return ControlClass(focus)=="WeWorkWindow"&&(!destructive||MainCaretIn(field));
+        // Both destructive callers have clicked this field and rechecked
+        // its room and geometry with H. Qt need not publish a Win32 caret.
+        if(focus==bound.Handle)return ControlClass(focus)=="WeWorkWindow"&&
+            (!destructive||(EditorIdle()&&MainCaretIn(field,true)));
         return NativeEdit(ControlClass(focus));
     }
     async Task<bool> FocusAndClearComposer(Frame gate,bool includeDelete){
@@ -552,12 +555,13 @@ sealed partial class Observer {
                               field.Top+Math.Min(23,Math.Max(8,field.Height/2)));
         if(!ClickClientSafe(clickPt))return false;
         await Task.Delay(55);
-        if(!EditorIdle()||!ComposerFocus(FocusedControl(),field,true))return false;
+        var focus=FocusedControl();
+        if(!EditorIdle()||!ComposerFocus(focus,field))return false;
         using(var fresh=bound.Paint(3)){
             if(fresh==null)return false;
             var proof=await Call('H',gate.group,0,fresh);
             if(proof.state!="editor"||proof.group!=gate.group||BoundsOf(proof.entry)!=field||
-               !EditorIdle()||!ComposerFocus(FocusedControl(),field,true))return false;
+               !EditorIdle()||!ComposerFocus(focus,field,true))return false;
         }
         bool sent=await SendSyntheticChordAsync(t=>ClearAttemptKeys(t,includeDelete),
             includeDelete?"clear-2":"clear-1",false);

@@ -1300,6 +1300,9 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             if state == "empty" and entry:
                 return {"state": "clean", "group": g, "ticket": ticket, "layoutMask": mask, "entry": frame.physical(entry),
                             "title": frame.physical(geo.title)}
+            if mode == 9 and entry and state in ("draft", "composer", "button", "ready"):
+                return dict(state="busy", vCode="editor_not_empty", group=g, layoutMask=mask,
+                            entry=frame.physical(entry), title=frame.physical(geo.title))
             return {"state": "busy", "vCode": "editor_not_empty"}
         if not hasattr(self,"heals"):
             self.heals={}

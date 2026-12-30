@@ -684,7 +684,7 @@ def test_partial_geometry_search_only_and_task_revocation():
     app.ocr.read.return_value=[]
     pixels[30:43,112:206]=40
     assert app.search(frame,0,2,"S",None)["state"]=="search_box"
-    assert app.search(frame,0,2,"F",None)["state"]=="search_focus"
+    assert app.search(frame,0,2,"F",None)["state"]=="query_busy"
     app.ocr.read.assert_not_called()
     pixels[30:43,112:206]=255
     assert app.search(frame,0,2,"S",None)["state"]=="search_box"
@@ -712,3 +712,20 @@ def test_partial_geometry_search_only_and_task_revocation():
     assert app.search(frame,0,2,"S",None)["state"]=="revoked"
     for op in "EDV":
         assert reader.inspect(frame,app.ocr,op,3)["state"]=="layout"
+
+
+def test_draft_recheck_returns_coordinates_only_for_verified_composer():
+    geo = NS(title="title")
+    locate = Mock(return_value=(geo, 15))
+    composer = Mock(return_value=("draft", "entry", None))
+    unit = load_unit("PurchaseRooms", extra_scope=dict(adaptive=NS(locate=locate), composer=composer))
+    app = object.__new__(unit.PurchaseRooms)
+    app.guard = Mock(return_value=geo)
+    app.ocr = None
+    frame = NS(dpi=96, pixels=None, physical=lambda b: b)
+    assert app.editor_gate(frame, 5, 9) == dict(state="busy", vCode="editor_not_empty", group=5,
+                                                layoutMask=15, entry="entry", title="title")
+    composer.return_value = ("size", None, None)
+    assert "entry" not in app.editor_gate(frame, 5, 9)
+    app.guard.return_value = None
+    assert app.editor_gate(frame, 5, 9) == {"state": "revoked"}

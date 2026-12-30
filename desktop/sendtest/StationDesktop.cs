@@ -89,12 +89,16 @@ abstract class StationDesktop : Form {
         IntPtr ignored;
         return HasOpenMenu(out ignored);
     }
-    protected bool MainCaretIn(Rectangle field){
+    // A successful GUI query can legitimately report no Win32 caret on Qt.
+    // Never treat a failed query, foreign caret or changed focus as missing.
+    protected bool MainCaretIn(Rectangle field,bool allowMissing=false){
         uint pid;
         var gui=new Gui();gui.size=Marshal.SizeOf(gui);
         uint tid=GetWindowThreadProcessId(bound.Handle,out pid);
-        return tid!=0&&pid==bound.Pid&&GetGUIThreadInfo(tid,ref gui)&&gui.focus==bound.Handle&&
-            gui.caret==bound.Handle&&field.Contains(gui.rect.Left,gui.rect.Top);
+        if(tid==0||pid!=bound.Pid||!GetGUIThreadInfo(tid,ref gui)||(gui.flags&~1)!=0||
+            gui.capture!=IntPtr.Zero||gui.active!=bound.Handle||gui.focus!=bound.Handle)return false;
+        if(gui.caret==IntPtr.Zero)return allowMissing;
+        return gui.caret==bound.Handle&&field.Contains(gui.rect.Left,gui.rect.Top);
     }
     protected IntPtr FocusedControl(){
         uint pid;

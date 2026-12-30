@@ -251,6 +251,24 @@ sealed partial class Observer {
             if(b==null||!title.SequenceEqual(Pixels(b,head))||
                 !SameEntry(snapshot,Pixels(b,entry),entry.Width))return false;
         }
+#if LAB22
+        if(editor==bound.Handle){
+            // A custom search field and the composer may share their HWND.
+            // Re-anchor to the draft and verify it again after the click.
+            if(!EditorIdle()||!ClickClientSafe(new Point(entry.Left+42,entry.Top+23)))return false;
+            await Task.Delay(55);
+            if(!EditorIdle()||!ComposerFocus(editor,entry))return false;
+            using(var fresh=bound.Paint(3)){
+                if(fresh==null)return false;
+                var proof=await Call('H',active,9,fresh);
+                if(proof.state!="busy"||proof.group!=active||proof.layoutMask!=15||
+                    BoundsOf(proof.title)!=head||BoundsOf(proof.entry)!=entry)return false;
+            }
+            using(var now=bound.Paint(3))
+                if(now==null||!title.SequenceEqual(Pixels(now,head))||
+                   !SameEntry(snapshot,Pixels(now,entry),entry.Width))return false;
+        }
+#endif
         uint before=Lab.Tick(),when=unchecked((uint)Environment.TickCount);
         var pos=Cursor.Position;
         if(when==0||when==before)return false;
