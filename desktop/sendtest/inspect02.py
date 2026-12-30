@@ -397,7 +397,7 @@ def inspect(frame, reader, op, step, session=None, popup=None, navigation=None):
         if selection is not None:
             payload.update(selection)
         if box is None:
-            return dict(state=kind)
+            return dict(state=kind, **(selection or {}))
         right=388 if navigation else 362
         return point(kind, Box(135, box.top-3, right, box.bottom+3), box.center)
     if op == 'V':

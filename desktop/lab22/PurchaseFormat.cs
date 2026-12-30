@@ -28,7 +28,7 @@ static class PurchaseFormat {
     const string Alert=@"\A(?:模拟异常|进货异常)：(?:未找到厂家|厂家归属冲突|厂家未绑定群|群聊未找到|存在同名群|搜索结果不确定|商品资料异常|发送待核对|确认未发送|通知已过期|设备恢复|群配置变化)\n商品："+Field+@"{1,23}\n说明："+Field+@"{1,22}\n测试[0-9]{4}请核对\z";
     internal static bool Duty(string s,int group){
         if(String.IsNullOrEmpty(s))return false;
-        if(group==4)return Regex.IsMatch(s,@"\A值班待跟进，[\u3400-\u9fffA-Za-z0-9（）()【】· _\-&+]{2,24}有新消息，测试[0-9]{4}\z");
+        if(group==4)return Regex.IsMatch(s,@"\A值班待跟进，[\u3400-\u9fffA-Za-z0-9（）()【】· _—－\-&+]{2,24}有新消息，测试[0-9]{4}\z");
         if(group<1||group>204)return false;
         return Array.IndexOf(new[]{
             "收到，设计师已下班，我已通知同事，明天上班后会尽快联系您。",

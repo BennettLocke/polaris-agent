@@ -157,6 +157,63 @@ def locate_navigation(px):
     return Geometry(Box(left+2,top+2,right-1,bottom-1),title,listing),mask
 
 
+def outgoing_failure(tile):
+    """Return geometry relative to the chat. Never retain the input frame."""
+    diag = dict(bubble=None, band=None, icon=None, area=0, core=0)
+    if not tile.size:
+        return diag
+    b, g, r = tile.astype(np.int16).transpose(2, 0, 1)
+    # Pale blue or turquoise background, with holes for text. No maximum
+    # height or top margin: a wrapped outgoing list can fill the viewport.
+    tint = (g >= 185) & (g-r >= 13) & (b >= 145) & ((b-r >= 30) | (g-r >= 45))
+    stats = cv2.connectedComponentsWithStats(tint.astype(np.uint8))[2]
+    width = tile.shape[1]
+    # A tinted avatar may hang below its message. A bubble must extend
+    # beyond the right avatar rail even when it contains just one word.
+    bubbles = [(y+h, x, y, x+w) for x, y, w, h, area in stats[1:].tolist()
+               if 56 <= x <= width-56 and 5 <= width-x-w <= 88 and w >= 28 and h >= 18
+               and area >= .45*w*h]
+    if not bubbles:
+        return diag
+    bottom, left, top, right = max(bubbles)
+    diag["bubble"] = (left, top, right, bottom)
+    # Leave the incoming avatar rail and the bubble edge out of the mask.
+    lo, hi = max(56, left-48), left-4
+    if hi-lo < 10:
+        return diag
+    diag["band"] = (lo, top, hi, bottom)
+    strip = tile[top:bottom, lo:hi].astype(np.int16)
+    b, g, r = strip.transpose(2, 0, 1)
+    red = ((r >= 190) & (r-g >= 70) & (r-b >= 70)).astype(np.uint8)
+    _, labels, stats, _ = cv2.connectedComponentsWithStats(red)
+    for i, (x, y, w, h, area) in enumerate(stats[1:].tolist(), 1):
+        if not (10 <= w <= 32 and 10 <= h <= 32 and .8 <= w/h <= 1.25
+                and 55 <= area <= 800 and .52 <= area/(w*h) <= .85):
+            continue
+        blob = (labels[y:y+h, x:x+w] == i).astype(np.uint8)
+        contour = cv2.findContours(blob, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[0][0]
+        perimeter = cv2.arcLength(contour, True)
+        if 4*np.pi*cv2.contourArea(contour) < .72*perimeter**2:
+            continue
+        # Only count white pixels enclosed by the disk, never its white corners.
+        inside = np.zeros_like(blob)
+        cv2.drawContours(inside, [contour], -1, 1, -1)
+        white = (strip[y:y+h, x:x+w].min(2) >= 208) & (inside != 0)
+        yy, xx = np.where(white)
+        diag.update(area=area, core=len(xx))
+        if not (4 <= len(xx) <= .20*w*h and np.ptp(xx) <= .36*w
+                and np.ptp(yy) >= .32*h and abs(xx.mean()-(w-1)/2) <= .16*w):
+            continue
+        surround = strip[max(0,y-2):y+h+2, max(0,x-2):x+w+2]
+        background = (surround.min(2) >= 205) & (np.ptp(surround, axis=2) <= 28)
+        background[min(2,y):min(2,y)+h, min(2,x):min(2,x)+w] = False
+        if background.sum() < .75*(background.size-w*h):
+            continue
+        diag["icon"] = (lo+x, top+y, w, h)
+        break
+    return diag
+
+
 def selector(px,listing,ocr,active,registry,templates):
     """Only locate another visible matching test label. Never search through previews."""
     tile=listing.crop(px)

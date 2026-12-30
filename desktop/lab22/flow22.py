@@ -1281,12 +1281,13 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             state, entry, _ = composer(frame.pixels, geo, self.ocr, "")
             ticket = ""
             if mode == 10:
-                from flow19 import red_alert
-                if not self.purchase or self.stage != "V" or actual_room(self.purchase) != g:
+                if (not self.purchase or self.stage != "V" or actual_room(self.purchase) != g
+                        or not self.offer or self.offer[:2] != (g, self.purchase["id"])
+                        or getattr(self, "verification", (None,))[0] != (self.offer[1], self.offer[3])):
                     return {"state": "revoked"}
                 ticket = self.purchase["id"]
-                if red_alert(frame.pixels, geo.chat):
-                    return {"state": "failed", "vCode": "red_alert"}
+                if state == "empty" and entry:
+                    self.observe_alert(frame.pixels, geo.chat, first=True)
             if state == "empty" and entry:
                 return {"state": "clean", "group": g, "ticket": ticket, "layoutMask": mask, "entry": frame.physical(entry),
                             "title": frame.physical(geo.title)}
@@ -1337,8 +1338,8 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         if mode!=0 or state not in ("draft","composer","button","ready"):
             return {"state":"busy"}
         query=""
-        if g>4 and self.finder and g in self.finder.names:
-            query=query_for(self.finder.names[g])
+        if self.finder and g in self.finder.names:
+            query=self.search_query(g, self.finder.names[g], self.outbox.current())
         return dict(state="editor",group=g,ticket=task["id"] if task else "",entry=frame.physical(entry),
                     title=frame.physical(geo.title),chat=frame.physical(geo.chat),query=query)
 
@@ -1368,21 +1369,40 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             return dict(probe,layoutMask=gate.get("layoutMask",-1)),None
         return gate,out
 
+    def search_query(self, dest, name, task):
+        # Freeze the hint for this job/round even if the directory is refreshed
+        # between routing, typing and checking the popup.
+        if not task or actual_room(task) != dest:
+            return query_for(name) if dest > 4 else name
+        if not hasattr(self, "search_plans"):
+            self.search_plans = {}
+        job = task["id"]
+        plans = self.search_plans
+        if job not in plans or plans[job][0] != name:
+            if len(plans) >= 256:
+                plans.pop(next(iter(plans)))
+            peers = self.finder.names.values() if dest > 4 else ()
+            plans[job] = (name, [query_for(name, i, peers) for i in range(4)], 0)
+        _, terms, attempt = plans[job]
+        return terms[attempt % len(terms)]
+
     def task_route(self,task):
         """Recheck the current binding both before search and before offering a draft."""
         dest=actual_room(task)
-        query=""
+        name=TARGETS[dest-1] if 1<=dest<=4 else ""
         for field,allowed in (("center31",self.internal_allowed),("supplier",self.supplier_allowed),
                               ("work_reminder",self.reminder_allowed),("channel_reply",self.channel_allowed)):
             if field not in task:continue
             if not allowed(task):return 0,""
-            if dest>4:query=query_for(task[field]["group"])
+            if dest>4:name=task[field]["group"]
         duty=task.get("duty")
         if duty and duty["room"]>4:
             if not self.finder or not self.finder.sync():return 0,""
             if self.finder.catalog.get(duty["room"],[])[:4]!=[duty["group"],"客户群",duty["revision"],True]:return 0,""
-            if dest>4:query=query_for(duty["group"])
-        return dest,query
+            if dest>4:name=duty["group"]
+        if self.finder and not name:
+            name=self.finder.names.get(dest,"")
+        return dest,self.search_query(dest,name,task) if self.finder and name else ""
 
     def needs_center(self,task):
         return (task.get("trial") and task.get("manual","flow")=="flow"
@@ -1413,7 +1433,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             self.finder.intent=None
             self.finder.pending_visit=None
         self.navigation_id=task["id"]
-        return dict(state="navigate",dest=dest,query=query_for(name) if dest>4 else "",
+        return dict(state="navigate",dest=dest,query=self.search_query(dest,name,task) if self.finder else "",
                     title=frame.physical(geo.title),layoutMask=mask),None
 
     def read_sample(self,frame,expected):
@@ -1470,14 +1490,18 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         if (self.search_state.get("route") == (g, dest) and current and actual_room(current) == dest
                 and current["id"] == self.search_state.get("id")):
             self.search_state.pop("route", None)
+            job = current["id"]
+            if reason != "unstable" and job in getattr(self, "search_plans", {}):
+                name, terms, attempt = self.search_plans[job]
+                self.search_plans[job] = (name, terms, attempt + 1)
             self.outbox.grant(current, {"no_match":"missing", "multiple":"multiple"}.get(reason, "unresolved"))
         return {"state": "deferred"}
 
     def search(self, frame, g, dest, op, panel):
         f=self.finder
         navigation=(g,dest)
+        task=self.outbox.current()
         if g==0:
-            task=self.outbox.current()
             if (not task or task["id"]!=getattr(self,"navigation_id",None)
                     or dest!=self.navigation_target(task) or frame.dpi!=96):
                 return {"state":"revoked"}
@@ -1488,14 +1512,21 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             table=dict(f.names)
             if dest==PROBE and group_name(f.probe):table[PROBE]=f.probe
             if dest not in table or dest in f.catalog and f.catalog[dest][1]=="忽略":return {"state":"scope"}
-            navigation=(g,dest,table,query_for(table[dest]) if dest>4 else table[dest])
+            # A refreshed directory must not retarget an already issued search.
+            if task and actual_room(task)==dest:
+                plan = getattr(self, "search_plans", {}).get(task["id"])
+                if plan and plan[0] != table[dest]:
+                    return {"state":"revoked"}
+            navigation=(g,dest,table,self.search_query(dest,table[dest],task))
         elif (g and g not in self.readers) or dest not in self.readers or g==dest:
             return {"state":"scope"}
         elif f:
-            navigation = (g, dest, dict(f.names), TARGETS[dest-1])
+            navigation = (g, dest, dict(f.names), self.search_query(dest,TARGETS[dest-1],task))
         key=(g,dest)
         if op=="S":
-            self.search_state={"owned":self.search_state.get("owned","")}
+            self.search_state={"owned":self.search_state.get("owned",""), "id":task["id"] if task else None}
+            if task and actual_room(task)==dest and f:
+                self.search_state["attempt"]=self.search_plans[task["id"]][2]
             if f and f.intent and f.intent[0]==dest and self.outbox.current():
                 f.intent=None
                 return {"state":"busy"}
@@ -1504,7 +1535,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         if self.search_state.get("observing") and (self.outbox.current() or not f.sync().get("monitor")):
             f.pending_visit=None
             return {"state":"busy"}
-        if op in ("q", "Q") and self.search_state.get("id"):
+        if op in ("F", "q", "Q") and self.search_state.get("id"):
             current = self.outbox.current()
             if not current or current["id"] != self.search_state["id"]:
                 return {"state": "revoked"}
@@ -1520,7 +1551,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             return {"state":"anchor"}
         answer=inspect(frame,self.ocr,op,3,self.search_state,panel,navigation)
         if op == "Q" and self.search_state.get("multiple"):
-            answer = {"state": "multiple"}
+            answer = {"state": "multiple", **{k: answer.get(k) for k in ("section_y","rows","best")}}
         if g and f and f.pending_visit:
             state=answer["state"]
             if (op=="S" and state=="search_box" and dest!=PROBE and dest in f.hints
@@ -1537,8 +1568,9 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                     return dict(answer,**hit,dest=dest)
             if state not in ("result","search_box","clear_fixed","search_focus"):
                 f.finish_visit(state if state in ("structure","query","name_count","no_match","no_section","title") else "changed")
-        if f and dest>4 and (op=="Q" or answer["state"] not in ("search_box","search_focus")):
-            f.record(op,room=dest,result=answer["state"])
+        if f and (op=="Q" or answer["state"] not in ("search_box","search_focus")):
+            f.record(op,room=dest,result=answer["state"],attempt=self.search_state.get("attempt",0),
+                     section_y=answer.get("section_y"),rows=answer.get("rows",0),best=answer.get("best",0))
         if op in ("S","F") and hasattr(self.outbox,"folder"):
             try:
                 diag=dict(stage=op,state=answer["state"],at=int(time.time()),x=answer.get("x",0),
@@ -1558,9 +1590,6 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             self.search_state["owned"]=navigation[3] if len(navigation)==4 else TARGETS[dest-1]
         if op=="Q" and answer["state"] in ("no_match","multiple","name_count","structure","no_section","incomplete","query"):
             self.lookup_failure(g, dest, answer["state"])
-        if op=="S":
-            current=self.outbox.current()
-            self.search_state["id"]=current["id"] if current else None
         answer["dest"]=dest
         return answer
 
@@ -1616,6 +1645,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         # before placing any supplier draft. Ordinary work does not tour other rooms.
         if self.needs_center(task):
             if g!=4:
+                v["query"]=TARGETS[3]
                 v["dest"]=4
                 return v
             self.checked=task["id"]

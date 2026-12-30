@@ -1,5 +1,6 @@
 """Unit and integration tests for website/reminder37.py and purchase/discovery25 integration."""
 
+from contextlib import closing
 from datetime import datetime
 from io import BytesIO
 import json
@@ -395,7 +396,7 @@ class Reminder37Tests(unittest.TestCase):
 
     def assert_lookup_alert(self, job, now):
         import sqlite3
-        with sqlite3.connect(self.orders_path) as db:
+        with closing(sqlite3.connect(self.orders_path)) as db, db:
             db.row_factory = sqlite3.Row
             row = db.execute("SELECT * FROM jobs WHERE id=?", (job["id"],)).fetchone()
             self.assertEqual((row["state"], row["grant_at"]), ("lookup_failed", 0))
