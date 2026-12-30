@@ -12,6 +12,7 @@ import os
 import purchase as p
 from contract22 import DEFAULT_TEMPLATE, FIELDS, ROOMS, TARGETS, group_name, check, field, pattern, render
 
+OTHER_ENTER_PATTERN = r"^IN[0-9]{17}(-[0-9a-f]{12})?$"
 TZ = timezone(timedelta(hours=8))
 BASE = {"template": DEFAULT_TEMPLATE, "arrival": "", "note": ""}
 MARKS = (
@@ -33,7 +34,7 @@ def receipt_sql(q):
     has_gift = any(col[0].lower() == "gift_request_id" for col in columns)
     gift_column = "d.gift_request_id," if has_gift else ""
     gift_filter = "AND d.gift_request_id IS NULL" if has_gift else ""
-    return f"""SELECT i.id,d.doc_no AS doc,{gift_column}UNIX_TIMESTAMP(d.confirmed_at) AS ts,
+    return f"""SELECT i.id,d.doc_type,d.doc_no AS doc,{gift_column}UNIX_TIMESTAMP(d.confirmed_at) AS ts,
     IF(d.note LIKE '开单前自动补货%%','开单补货','单独进货') AS origin,
     d.related_party_id AS party,i.sku_id,i.sku_no_snapshot AS code,i.title_snapshot AS title,
     i.quantity AS qty,u.name AS unit,w.name AS warehouse,s.sku_no AS sku,s.color,
@@ -51,7 +52,7 @@ def receipt_sql(q):
     WHERE d.direction='in' AND d.status='confirmed' AND d.confirmed_at IS NOT NULL
     AND COALESCE(d.doc_no, '') NOT LIKE 'GP-%%' {gift_filter}
     AND d.canceled_at IS NULL AND i.quantity>0 AND (d.doc_type='purchase_in'
-    OR (d.doc_type='other_enter' AND d.doc_no REGEXP '^IN[0-9]{{17}}$')) """
+    OR (d.doc_type='other_enter' AND d.doc_no REGEXP '{OTHER_ENTER_PATTERN}')) """
 
 
 def is_gift_purchase(row):
@@ -160,7 +161,13 @@ def read(transaction, *, ids=None, floor=None, period=None):
             FROM product_spu WHERE deleted_at IS NULL AND default_supplier_id IS NOT NULL AND product_type NOT IN ('service','shipping')""").fetchall():
             if a["vendor"]:
                 defaults.setdefault(series(a), set()).add(a["vendor"])
-    return [resolve(x, bindings, defaults) for x in rows if not is_gift_purchase(x)]
+    # MySQL REGEXP may ignore case under the column's collation.
+    return [
+        resolve(x, bindings, defaults)
+        for x in rows
+        if not is_gift_purchase(x)
+        and (x["doc_type"].lower() != "other_enter" or re.fullmatch(OTHER_ENTER_PATTERN, x["doc"]))
+    ]
 
 
 def init(db):
