@@ -52,7 +52,7 @@ def receipt_sql(q):
     WHERE d.direction='in' AND d.status='confirmed' AND d.confirmed_at IS NOT NULL
     AND COALESCE(d.doc_no, '') NOT LIKE 'GP-%%' {gift_filter}
     AND d.canceled_at IS NULL AND i.quantity>0 AND (d.doc_type='purchase_in'
-    OR (d.doc_type='other_enter' AND d.doc_no REGEXP '{OTHER_ENTER_PATTERN}')) """
+    OR (d.doc_type='other_enter' AND d.doc_no REGEXP ?)) """
 
 
 def is_gift_purchase(row):
@@ -148,7 +148,8 @@ def read(transaction, *, ids=None, floor=None, period=None):
         suffix = " AND d.confirmed_at>=DATE_SUB(NOW(),INTERVAL 30 DAY) ORDER BY i.id DESC LIMIT 500"
     with transaction() as q:
         q("START TRANSACTION READ ONLY")
-        rows = q(receipt_sql(q) + suffix, *args).fetchall()
+        # console.transaction converts every '?' to '%s', including inside SQL literals.
+        rows = q(receipt_sql(q) + suffix, OTHER_ENTER_PATTERN, *args).fetchall()
         if not rows:
             return []
         check(period is None or len(rows)<=10000,"当日明细过多，请人工核实")
