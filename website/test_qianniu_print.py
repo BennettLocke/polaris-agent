@@ -441,6 +441,55 @@ class PrintTests(unittest.TestCase):
         self.assertIsNone(self.poll()["job"])
         self.assertFalse(self.get()[qn.KEY]["config"]["enabled"])
 
+    def test_refresh_empty_and_zero_finish_on_first_poll_without_queueing(self):
+        with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1]), *sys.path]):
+            from desktop.qianniu_edge_proto import receiver, uplink
+
+        def peer(result, *, refresh):
+            response = self.b("qianniuRefresh", result=result)
+            self.assertTrue(response.json["ok"])
+            return response.json.get("command")
+
+        def respond(_):
+            with receiver.server("a" * 32) as bridge, patch.object(receiver, "time") as clock:
+                bridge.relay = uplink.Relay(peer)
+                clock.time.return_value = qn.millis() / 1000
+                command = receiver.refresh(bridge, {})
+                self.now += 7
+                clock.time.return_value = qn.millis() / 1000
+                result = {"command": command, "state": "empty"}
+                if verified:
+                    result.update(
+                        state="stable",
+                        page={
+                            "filter": "fusion",
+                            "state": "zero",
+                            "session": "12345678-1234-4abc-8abc-123456789abc",
+                            "captured_at": qn.millis() - 1,
+                        },
+                    )
+                receiver.refresh(bridge, result)
+                self.assertIsNone(bridge.command)
+
+        self.save(send_warnings=True)
+        for verified in (False, True):
+            self.poll()
+            with patch.object(refresh.time, "sleep", side_effect=respond) as sleep:
+                reply = self.post("qianniuPrintTest", revision=1).json
+            sleep.assert_called_once_with(0.2)
+            if verified:
+                self.assertTrue(reply["nothing_to_print"])
+                self.assertIsNone(reply["job_id"])
+            else:
+                self.assertEqual(reply["error"], "千牛空表，无法核实订单总数")
+                self.assertNotIn("nothing_to_print", reply)
+                self.assertEqual(self.get()[qn.KEY]["state"], "empty")
+            self.assertEqual(self.get()[qn.KEY]["runs"], [])
+            self.assertIsNone(self.poll()["job"])
+            self.now += 61
+            self.heartbeat()
+            self.offset = 0
+
     def test_clock_skew_normalizes_before_queue(self):
         with patch.object(sys, "path", [str(Path(__file__).resolve().parents[1]), *sys.path]):
             from desktop.qianniu_edge_proto import receiver, uplink

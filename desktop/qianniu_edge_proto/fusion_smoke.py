@@ -93,8 +93,8 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
             )
             page.goto("https://qn.taobao.com/home.htm/qn-order/unshipped?secret=neverSend#orders")
 
-            def read():
-                assert received.wait(4), payloads
+            def read(timeout=4):
+                assert received.wait(timeout), payloads
                 received.clear()
                 return browser.request.get(
                     url, headers={"Authorization": "Bearer " + http.token}
@@ -203,7 +203,8 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
             assert "武夷岩茶礼盒250g×2罐 × 2、蓝色 L × 1" in text and "总包裹数 1" in text
             assert "部分打印" in text and "已取号未打" in text and "规格待核" in text
             render('<tr class="first last no-hover"><td colspan="12">暂无数据</td></tr>')
-            assert "空表" in read()
+            assert "加载中" in read()
+            assert "空表" in read(8)
             render(first, '<span class="next-pagination-item">1</span>')
             assert "pagination/invalid_pager" in read()
             # Detached tables with no Fusion wrapper, no total and two independent print badges.
@@ -296,7 +297,7 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
             page.evaluate("document.body.dataset.block = 'login'")
             page.wait_for_timeout(750)
             assert [json.loads(p).get("alert") for p in payloads].count("slider") == 1
-            assert len(payloads) == 15
+            assert len(payloads) == 16  # Includes loading before the unverified empty row.
             stamps = [json.loads(raw)["captured_at"] for raw in payloads]
             assert stamps == sorted(stamps) and min(stamps) >= http.started * 1000
             for secret in ("虚构", "13812345678", "12345678901234", "987654321", "neverSend"):

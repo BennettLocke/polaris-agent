@@ -369,6 +369,38 @@ function orderGrid(rows, width) {
   });
 }
 
+const emptySelector = ".next-table-empty,.next-table-empty-content,.next-empty,.next-empty-description,.order-empty,.empty-state";
+const emptyText = /^(?:暂无数据|暂无订单|无数据|暂无相关订单|暂无相关数据|没有相关订单)$/;
+function displayed(el) {
+  return el && el.getClientRects().length &&
+    el.checkVisibility({visibilityProperty:true, opacityProperty:true});
+}
+
+function visibleLabel(el) {
+  if (!displayed(el)) return "";
+  const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  let node;
+  while ((node = walker.nextNode())) {
+    if (node.nodeValue.trim() && !displayed(node.parentElement)) return "";
+  }
+  return label(el);
+}
+
+function verifiedZero(root, cell, pager) {
+  if (!displayed(pager) || pager.querySelector('.next-pagination-item,[aria-current="page"]')) return false;
+  const total = pager.querySelector(".next-pagination-total") || pager;
+  if (!/^共0(?:条|笔|个订单|单|项)(?:,?共0页)?$/.test(visibleLabel(total))) return false;
+  // A hidden total, another count or detached body rows invalidate the zero proof.
+  if (/共[1-9]\d*(?:条|笔|个订单|单|项|页)/.test(label(pager))) return false;
+  const doc = root.ownerDocument;
+  if ([...doc.querySelectorAll("tbody > tr," + cardSelector)].some(row =>
+    !row.closest("thead," + fixed) && !row.contains(cell))) return false;
+  const scope = root.parentElement || root;
+  const markers = cell ? [cell] : [...scope.querySelectorAll(emptySelector)].filter(el =>
+    !el.closest("td,th," + fixed) && (!el.closest(".next-table") || el.closest(".next-table") === root));
+  return markers.some(el => emptyText.test(visibleLabel(el)));
+}
+
 function fusionReader(session = crypto.randomUUID()) {
   const ids = new Map();
   function alias(value) {
@@ -389,34 +421,37 @@ function fusionReader(session = crypto.randomUUID()) {
       const parts = tableParts(doc, diag);
       if (!parts) return report("incomplete");
       diag.rowsCount = Math.min(9999, parts.rows.length);
-      const busy = parts.root.closest('[aria-busy="true"],.next-loading') || parts.root;
-      if (busy.matches('[aria-busy="true"]') ||
-          [...busy.querySelectorAll('.next-loading-tip,.next-loading-indicator,[aria-busy="true"]')]
-            .some(el => !el.closest("td") && el.getClientRects().length &&
-              el.checkVisibility({visibilityProperty:true, opacityProperty:true}))) {
+      const {rows, width, map, root} = parts;
+      const cell = rows.length === 1 && rows[0].cells.length === 1 &&
+        !rows[0].querySelector("table") ? rows[0].cells[0] : null;
+      const scope = root.closest(".next-loading") || (root.matches("table") ? root.parentElement : root);
+      if (root.closest('[aria-busy="true"]') ||
+          [...scope.querySelectorAll('.next-loading-tip,.next-loading-indicator,[aria-busy="true"]')]
+            .some(el => (!el.closest("td") || cell?.contains(el)) && displayed(el))) {
         return report("loading", "table_busy");
       }
-      if (!parts.rows.length) return report("loading", "no_rows");
+      const pagers = doc.querySelectorAll(".next-pagination");
+      if (!rows.length || cell) {
+        if (cell) {
+          const placeholder = rows[0].classList.contains("no-hover") || cell.colSpan === width ||
+            cell.querySelector(emptySelector);
+          const text = placeholder && label(cell);
+          if (!placeholder || (text && !emptyText.test(text))) {
+            diag.stage = "pagination";
+            return report("incomplete", "single_cell");
+          }
+        }
+        if (doc.readyState !== "complete") return report("loading", "no_rows");
+        if (refreshing && pagers.length === 1 && verifiedZero(root, cell, pagers[0]))
+          return snapshot("zero");
+        if (!rows.length) return report("empty", "no_rows");
+        diag.stage = "pagination";
+        return report("empty", "empty_row");
+      }
       diag.stage = "pagination";
       diag.reason = "invalid_pager";
-      const {rows, width, map} = parts;
-      const pagers = doc.querySelectorAll(".next-pagination");
       if (pagers.length > 1) return report("incomplete", "multiple_pagers");
       const pager = pagers.length && pagination(pagers[0]);
-      if (rows.length === 1 && rows[0].cells.length === 1 && !rows[0].querySelector("table")) {
-        const row = rows[0];
-        const placeholder = row.classList.contains("no-hover") || row.cells[0].colSpan === width ||
-          row.querySelector(".next-table-empty");
-        if (placeholder && !pager?.page && !(pager?.total > 0) &&
-            !pagers[0]?.querySelector(".next-pagination-item") &&
-            /^(暂无数据|暂无订单|无数据|暂无相关订单)?$/.test(label(row.cells[0]))) {
-          if (refreshing && pager?.total === 0 &&
-              /^共0(?:条|笔|个订单|单|项)(?:[，,]?共0页)?$/.test(label(pagers[0].querySelector(".next-pagination-total"))))
-            return snapshot("zero");
-          return report("empty", "empty_row");
-        }
-        return report("incomplete", "single_cell");
-      }
       if (!pager) return report("incomplete", "no_pager");
       if (rows.length > 100) return report("incomplete", "row_limit");
       const {page, size, total, pages} = pager;
