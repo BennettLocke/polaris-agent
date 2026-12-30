@@ -712,7 +712,7 @@ class Finder:
 
 def query_for(name, attempt=0, peers=()):
     """Use literal substrings only. Search hints never participate in name proof."""
-    separators = "-—－_ "
+    separators = "-—－_ ·&+（）()【】"
     # A new directory may have only one supplier. Also learn recurring company
     # prefixes from independent names once the directory has filled out.
     others = set(peers) - {name}
@@ -730,7 +730,7 @@ def query_for(name, attempt=0, peers=()):
             start += 1
         core = name[start:].lstrip(separators)
     else:
-        parts = re.split(r"[-—－_ ]+", name, maxsplit=1)
+        parts = re.split(r"[-—－_ ·&+（）()【】]+", name, maxsplit=1)
         core = parts[0] if len(parts) == 1 or common(parts[1]) else parts[1]
     core = core.strip(separators)
     if len(core) < 2:
@@ -746,7 +746,18 @@ def query_for(name, attempt=0, peers=()):
         return text.strip(separators)
 
     prefix = fit(name)
+    # Prefer an uninterrupted, distinctive Chinese span. Do not stitch
+    # across punctuation or Latin text: every hint must occur literally.
+    chinese = re.findall(r"[\u3400-\u9fff]{2,}", core)
+    if not chinese:
+        chinese = [part for part in re.findall(r"[\u3400-\u9fff]{2,}", name) if not common(part)]
     first = core[:4] if core != name else prefix
+    if chinese:
+        span = max(chinese, key=lambda part: (not common(part), len(part)))
+        stem = span.removesuffix("对接群")
+        if len(stem) >= 2:
+            span = stem
+        first = span[:4] if core != name or span != name else prefix
     tail = core.removesuffix("群")[-4:]
     options = []
     for term in (first, core, tail, core[1:5], core[:3], core[-3:], core[:2], core[-2:],
@@ -772,14 +783,16 @@ def group_header(px,reader):
 
 def pure_name(label):
     text = "".join(unicodedata.normalize("NFKC", label).casefold().split())
-    return re.sub(r"(?:外部(?:群)?|\([0-9]+\))+$", "", text)
+    text = re.sub(r"(?:外部(?:群)?|\([0-9]+\))+$", "", text)
+    return re.sub(r"[-—–_·]", "", text)
 
 
 def group_similarity(label, target):
     actual, expected = pure_name(label), pure_name(target)
     # Even a single different ordinal can pass 90% on a long title.
     ordinal = r"([一二三四五六七八九十]+)群"
-    if not expected or re.findall(ordinal, actual) != re.findall(ordinal, expected):
+    if ("…" in label or "..." in actual or not expected
+            or re.findall(ordinal, actual) != re.findall(ordinal, expected)):
         return 0.
     return SequenceMatcher(None, actual, expected, autojunk=False).ratio()
 

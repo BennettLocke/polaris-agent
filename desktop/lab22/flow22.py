@@ -1423,6 +1423,8 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             name=self.finder.names[dest]
         else:name=TARGETS[dest-1]
         if single(self.ocr,frame.pixels,geo.title,name):
+            getattr(self, "prep_failures", {}).pop(task["id"], None)
+            self.search_state = {}
             if mask==15:return None  # normal reader rechecks title, composer and chat
             if task.get("kind")=="群定位":
                 self.outbox.grant(task,"found")
@@ -1432,7 +1434,12 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         if self.finder:
             self.finder.intent=None
             self.finder.pending_visit=None
+        previous = getattr(self, "search_state", {})
+        if previous.get("stage") == "title" and previous.get("pending") and previous.get("id") == task["id"]:
+            if self.lookup_failure(previous["pending"][0], dest, "title")["state"] == "deferred":
+                return dict(state="navigation_idle",layoutMask=mask),None
         self.navigation_id=task["id"]
+        self.search_state = dict(id=task["id"], pending=(0, dest), stage="S")
         return dict(state="navigate",dest=dest,query=self.search_query(dest,name,task) if self.finder else "",
                     title=frame.physical(geo.title),layoutMask=mask),None
 
@@ -1486,25 +1493,50 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         return dict(gate,layoutMask=int(mask)),out
 
     def lookup_failure(self, g, dest, reason):
+        # Consume once. C# can also report the same failed step after cleanup.
+        state = self.search_state
         current = self.outbox.current()
-        if (self.search_state.get("route") == (g, dest) and current and actual_room(current) == dest
-                and current["id"] == self.search_state.get("id")):
-            self.search_state.pop("route", None)
-            job = current["id"]
-            if reason != "unstable" and job in getattr(self, "search_plans", {}):
-                name, terms, attempt = self.search_plans[job]
-                self.search_plans[job] = (name, terms, attempt + 1)
-            self.outbox.grant(current, {"no_match":"missing", "multiple":"multiple"}.get(reason, "unresolved"))
+        if (state.get("pending") != (g, dest) or not current
+                or current["id"] != state.get("id")
+                or dest != (4 if self.needs_center(current) else actual_room(current))):
+            return {"state": "idle"}
+        state.pop("pending")
+        state.pop("route", None)
+        job = current["id"]
+        if state.get("multiple"):
+            reason = "multiple"
+        if not hasattr(self, "prep_failures"):
+            self.prep_failures = {}
+        if state["stage"] in ("S", "F", "title") and reason != "multiple":
+            if len(self.prep_failures) >= 256 and job not in self.prep_failures:
+                self.prep_failures.pop(next(iter(self.prep_failures)))
+            count = self.prep_failures[job] = self.prep_failures.get(job, 0) + 1
+            if self.finder:
+                self.finder.record(state["stage"], room=dest, result=reason, failures=count,
+                                   attempt=state.get("attempt", 0))
+            if count < 3:
+                return {"state": "retry"}
+            reason = "unresolved"
+        self.prep_failures.pop(job, None)
+        if reason != "unstable" and job in getattr(self, "search_plans", {}):
+            name, terms, attempt = self.search_plans[job]
+            self.search_plans[job] = (name, terms, attempt + 1)
+        self.outbox.grant(current, {"no_match":"missing", "multiple":"multiple"}.get(reason, "unresolved"))
         return {"state": "deferred"}
 
     def search(self, frame, g, dest, op, panel):
         f=self.finder
         navigation=(g,dest)
         task=self.outbox.current()
+        key=(g,dest)
         if g==0:
             if (not task or task["id"]!=getattr(self,"navigation_id",None)
                     or dest!=self.navigation_target(task) or frame.dpi!=96):
                 return {"state":"revoked"}
+        if op=="S":
+            self.search_state = dict(id=task["id"] if task else None, pending=key, stage="S")
+        elif self.search_state.get("pending") == key and self.search_state.get("stage") != "title":
+            self.search_state["stage"] = op.upper()
         if f and (g>4 or dest>4):
             if not f.sync() or (g and g not in f.names) or g==dest:return {"state":"scope"}
             if dest==PROBE and self.outbox.current():
@@ -1517,16 +1549,14 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                 plan = getattr(self, "search_plans", {}).get(task["id"])
                 if plan and plan[0] != table[dest]:
                     return {"state":"revoked"}
-            navigation=(g,dest,table,self.search_query(dest,table[dest],task))
+            navigation=(g,dest,table)
         elif (g and g not in self.readers) or dest not in self.readers or g==dest:
             return {"state":"scope"}
         elif f:
-            navigation = (g, dest, dict(f.names), self.search_query(dest,TARGETS[dest-1],task))
-        key=(g,dest)
+            navigation = (g, dest, dict(f.names))
         if op=="S":
-            self.search_state={"owned":self.search_state.get("owned",""), "id":task["id"] if task else None}
-            if task and actual_room(task)==dest and f:
-                self.search_state["attempt"]=self.search_plans[task["id"]][2]
+            if task and task["id"] in getattr(self, "search_plans", {}):
+                self.search_state["attempt"] = self.search_plans[task["id"]][2] % 4
             if f and f.intent and f.intent[0]==dest and self.outbox.current():
                 f.intent=None
                 return {"state":"busy"}
@@ -1566,17 +1596,11 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                     f.pending_visit=(*f.pending_visit[:3],True)
                     f.record("direct",room=dest)
                     return dict(answer,**hit,dest=dest)
-            if state not in ("result","search_box","clear_fixed","search_focus"):
-                f.finish_visit(state if state in ("structure","query","name_count","no_match","no_section","title") else "changed")
-        if f and (op=="Q" or answer["state"] not in ("search_box","search_focus")):
+            if state not in ("result","search_box","search_focus"):
+                f.finish_visit(state if state in ("structure","name_count","no_match","no_section","title") else "changed")
+        if f and (op=="Q" or (not task and answer["state"] not in ("search_box","search_focus"))):
             f.record(op,room=dest,result=answer["state"],attempt=self.search_state.get("attempt",0),
                      section_y=answer.get("section_y"),rows=answer.get("rows",0),best=answer.get("best",0))
-        if op in ("S","F") and hasattr(self.outbox,"folder"):
-            try:
-                diag=dict(stage=op,state=answer["state"],at=int(time.time()),x=answer.get("x",0),
-                          width=frame.width,group=g,room=dest)
-                (self.outbox.folder/"search29.json").write_text(json.dumps(diag),"utf8")
-            except (OSError,ValueError,TypeError):pass
         if op=="Q" and dest==PROBE:
             if answer["state"]=="result":
                 f.proved(f.probe)
@@ -1587,8 +1611,10 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             f.cool[dest]=time.monotonic()+12
         if op=="F" and answer["state"]=="search_focus":
             self.search_state["route"]=key
-            self.search_state["owned"]=navigation[3] if len(navigation)==4 else TARGETS[dest-1]
-        if op=="Q" and answer["state"] in ("no_match","multiple","name_count","structure","no_section","incomplete","query"):
+        elif op=="Q" and answer["state"]=="result":
+            self.search_state.pop("route", None)
+            self.search_state["stage"]="title"
+        elif answer["state"] not in ("search_box", "search_focus"):
             self.lookup_failure(g, dest, answer["state"])
         answer["dest"]=dest
         return answer
@@ -1631,6 +1657,10 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         dest,query=self.task_route(task)
         if not dest:return v
         if query:v["query"]=query
+        if g != dest:
+            self.search_state = dict(id=task["id"], pending=(g, dest), stage="S")
+        else:
+            getattr(self, "prep_failures", {}).pop(task["id"], None)
         if v.get("dest") and g>4:return v
         g = v["group"]
         if task.get("kind")=="下班回复" and task["room"]==g and not approved:

@@ -375,10 +375,13 @@ def test_global_staff_compact_sync_and_night_takeover(sc,tmp_path):
 
 @pytest.mark.parametrize("name,first", [
     ("肆计包装一全能丝印对接群", "全能丝印"),
-    ("百鑫uv-肆计包装对接群", "百鑫uv"),
-    ("肆计包装-包茶对接群", "包茶对接"),
-    ("肆计包装-彩印对接群", "彩印对接"),
+    ("百鑫uv-肆计包装对接群", "百鑫"),
+    ("肆计包装-包茶对接群", "包茶"),
+    ("肆计包装-彩印对接群", "彩印"),
     ("海风纸品", "海风纸品"),
+    ("A7星海uv—肆计包装对接群", "星海"),
+    ("肆计包装·UV蓝鲸印务对接群", "蓝鲸印务"),
+    ("North-UVFactory", "UVFa"),
     ("长江包装材料采购群", "长江包装材料"),
     ("远山印务—定制礼盒对接群", "定制礼盒"),
     ("远山印务－定制礼盒对接群", "定制礼盒"),
@@ -404,6 +407,9 @@ def test_search_only_prefix_and_group_numbers(sc):
     assert sc.query_for("肆计包装-一品礼盒群") == "一品礼盒"
     assert all("肆计包装" not in sc.query_for("肆计包装一全能丝印对接群", i)
                for i in range(4))
+    assert sc.similar_group("百鑫ＵＶ—肆计包装对接群（15）", "百鑫uv-肆计包装对接群")
+    assert sc.similar_group("百鑫uv肆计包装对接群", "百鑫uv-肆计包装对接群")
+    assert not sc.similar_group("百鑫uv-肆计包装对接…", "百鑫uv-肆计包装对接群")
     assert sc.pure_name("肆计包装一群") == "肆计包装一群"
     for prefix in ("肆计包装", "肆计包装定制供应商沟通"):
         assert not sc.similar_group(prefix+"一群", prefix+"二群")
@@ -423,7 +429,8 @@ def test_job_rotation_only_on_terminal_miss(sc, tmp_path):
     f.q.grant = Mock()
     terms = []
     def inspect(frame, ocr, op, step, session, panel, navigation):
-        terms.append(navigation[3])
+        assert navigation[1:] == (dest, f.names)
+        terms.append(app.search_query(dest, name, task))
         return dict(state={"S":"search_box", "F":"search_focus", "Q":"no_match"}[op],
                     section_y=76, rows=3, best=82)
     unit = load_unit("PurchaseRooms", extra_scope=dict(inspect=inspect, single=lambda *a: False,
@@ -475,5 +482,77 @@ def test_fixed_room_search_keeps_term_until_terminal_failure(sc, tmp_path):
                 continue
             inspection.return_value = dict(state=state)
             assert app.search(frame, 1, 2, op, None)["state"] == state
-            assert inspection.call_args.args[-1][3] == term
+            assert inspection.call_args.args[-1] == (1, 2, f.names)
+            assert app.search_plans[task["id"]][1][attempt] == term
     assert f.q.grant.call_count == 3
+
+
+@pytest.mark.parametrize("last", ["S", "F", "before_S", "paste", "title"])
+def test_three_preparation_failures_release_only_this_job(sc, tmp_path, last):
+    from test_desktop_editor36 import load_unit
+    from unittest.mock import Mock
+    import threading
+    import time
+
+    title = Mock(return_value=False)
+    inspect = Mock()
+    unit = load_unit("PurchaseRooms", "Outbox", extra_scope=dict(
+        inspect=inspect, single=title, PROBE=250, query_for=sc.query_for))
+    queue = object.__new__(unit.Outbox)
+    queue.folder, queue.epoch, queue.state_lock = tmp_path, 0, threading.Lock()
+    queue.call = Mock(return_value={"ok": True, "deferred": True})
+    queue.report = sc.Reporter()
+    names = ("百鑫uv-肆计包装对接群", "肆计包装一全能丝印对接群")
+    queue.schedule = dict(monitor=True, read=sc.clock, directory={
+        str(i): [name, "进货群", 1, False, []] for i, name in enumerate(names, 5)})
+    app = object.__new__(unit.PurchaseRooms)
+    app.outbox, app.finder, app.ocr = queue, sc.Finder(queue), None
+    frame = Obj(pixels=None, dpi=96, physical=lambda b:b)
+    geo = Obj(title=1)
+
+    def job(ident, room):
+        return dict(id=ident, room=room, text="模拟消息", supplier=dict(group=names[room-5], revision=1))
+
+    def poll(task):
+        assert queue._set_next(queue.epoch, (time.monotonic(), task))
+
+    def fail(task, stage):
+        poll(task)
+        dest = task["room"]
+        assert app.navigate(frame, geo, 3, task)[0]["state"] == "navigate"
+        for op, ok in [("S","search_box"), ("F","search_focus"), ("Q","result")]:
+            if stage == "before_S" or (stage == "paste" and op == "Q"):
+                break
+            inspect.return_value = dict(state="layout" if op == stage else ok)
+            app.search(frame, 0, dest, op, None)
+            if stage == op:
+                break
+        if stage == "title":
+            app.navigate(frame, geo, 3, task)
+        else:
+            app.lookup_failure(0, dest, "unstable")  # C# cleanup after a local or OCR failure
+
+    first, second = job("first", 5), job("second", 6)
+    fail(first, "S")
+    fail(job("other", 5), "F")
+    fail(first, "F")
+    queue.call.assert_not_called()
+    assert app.prep_failures == {"first": 2, "other": 1}
+    old_epoch = queue.epoch
+    fail(first, last)
+    queue.call.assert_called_once_with("unresolved", first)
+    assert queue.current() is None
+    assert not queue._set_next(old_epoch, (time.monotonic(), first))
+    log = (tmp_path/"discovery293.json").read_text("utf8")
+    event = json.loads(log)["recent"][-1]
+    assert event["failures"] == 3 and event["stage"] in ("S", "F", "title")
+    assert event["attempt"] == 0 and event["result"] in ("layout", "unstable", "title")
+    assert all(value not in str(json.loads(log)) for value in [*names, first["text"], first["id"]])
+    poll(second)
+    assert app.navigate(frame, geo, 3, queue.current())[0]["query"] == "全能丝印"
+    assert app.lookup_failure(0, 5, "unstable")["state"] == "idle"
+    fail(second, "F")
+    title.return_value = True
+    assert app.navigate(frame, geo, 15, second) is None
+    assert app.prep_failures == {"other": 1}
+    assert queue.current() == second

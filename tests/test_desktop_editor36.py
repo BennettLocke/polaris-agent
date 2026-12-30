@@ -659,7 +659,7 @@ def test_partial_geometry_search_only_and_task_revocation():
     result=Mock(return_value=("result",Box(140,100,320,130)))
     targets=("群一","群二","群三")
     reader=extract("desktop/sendtest/inspect02.py",
-        {"inspect","single","search_box","search_bar","focused_search","recover_search"},
+        {"inspect","single","search_box","empty_search"},
         dict(Box=Box,np=np,adaptive=adaptive,NAMES=targets,ROUTE=(2,3,1,2),search_result=result))
     unit=load_unit("PurchaseRooms",extra_scope=dict(inspect=reader.inspect,TARGETS=targets,PROBE=250))
     app=object.__new__(unit.PurchaseRooms)
@@ -671,11 +671,14 @@ def test_partial_geometry_search_only_and_task_revocation():
     app.outbox=NS(current=lambda:task)
     app.ocr=Mock()
     app.ocr.read.return_value=[]
-    assert app.search(frame,0,2,"S",None)["state"]=="search"
-    app.ocr.read.return_value=[NS(text="搜索",score=.99)]
+    pixels[30:43,112:206]=40
+    assert app.search(frame,0,2,"S",None)["state"]=="search_box"
+    assert app.search(frame,0,2,"F",None)["state"]=="query_busy"
+    pixels[30:43,112:206]=255
     assert app.search(frame,0,2,"S",None)["state"]=="search_box"
     assert app.search(frame,0,2,"F",None)["state"]=="search_focus"
-    app.ocr.read.return_value=[NS(text="群二",score=.99)]
+    pixels[30:43,112:206]=40  # pasted mixed-language hint
+    app.ocr.read.side_effect=AssertionError("must never OCR the pasted hint")
     popup=NS(width=390,height=405,dpi=96,pixels=None)
     app.outbox.grant = Mock()
     result.return_value = ("no_match", None)
@@ -686,7 +689,7 @@ def test_partial_geometry_search_only_and_task_revocation():
     hit=app.search(frame,0,2,"Q",popup)
     assert hit["state"]=="result" and hit["dest"]==2 and "entry" not in hit
     assert app.search(frame,0,2,"Q",popup)["state"]=="anchor"
-    app.ocr.read.return_value=[NS(text="搜索",score=.99)]
+    pixels[30:43,112:206]=255
     assert app.search(frame,0,2,"S",None)["state"]=="search_box"
     assert app.search(frame,0,2,"F",None)["state"]=="search_focus"
     app.ocr.read.return_value=[NS(text="群二",score=.99)]

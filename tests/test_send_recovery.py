@@ -249,3 +249,109 @@ class Observer {
     subprocess.run([compiler, "/nologo", "/warn:0", "/r:System.Drawing.dll", driver],
                    cwd=tmp_path, check=True)
     subprocess.run([tmp_path / "Search.exe"], cwd=tmp_path, check=True, timeout=15)
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows C# compiler")
+def test_search_clears_and_collapses_on_every_exit(tmp_path):
+    # Exercise the real reset, clipboard lifetime and finally with a fake desktop.
+    source = (ROOT / "desktop/lab22/NoticeSearch.cs").read_text("utf8")
+    editor = (ROOT / "desktop/lab22/EditorGuard.cs").read_text("utf8")
+    paste = (ROOT / "desktop/lab22/PurchasePaste.cs").read_text("utf8")
+    methods = (editor[editor.index("    static Stroke[] ClearAttemptKeys"):editor.index("    static bool PhysicalInputPressed")]
+               + paste[paste.index("    static Stroke[] PasteKeys"):paste.index("    static bool CheckPasteKeys")]
+               + source[source.index("    bool ResetSearch"):source.index("#endif")])
+    driver = tmp_path / "Reset.cs"
+    driver.write_text(r"""
+using System;
+using System.Drawing;
+using System.Linq;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+class Observer {
+    struct Stroke {
+        public int key;
+        public Stroke(int vk,bool up,uint stamp){key=up?-vk:vk;}
+    }
+    static class Lab {
+        public static uint Tick(){return 123;}
+        public static int Now;
+        public static void Log(string name,object data){}
+    }
+    static class Cursor {public static Point Position;}
+    static class Clipboard {
+        public static string value;
+        public static void SetText(string text,int fmt){value=text;}
+    }
+    static class TextDataFormat {public const int UnicodeText=1;}
+    uint GetClipboardSequenceNumber(){return 8;}
+    void ReleaseNoticeText(uint own){Require(own==8,"ownership"); Clipboard.value=null;}
+    class Frame {
+        public int x=134,y=38,matches=1,Dpi=96,switches;
+        public string state;
+        public Rectangle guard=new Rectangle(108,22,150,32);
+    }
+    Frame bound=new Frame(),totals=new Frame();
+    Observer guard {get{return this;}}
+    bool RecordSyntheticInput(uint a,uint b,uint c,Point d,Point e,int f,string g){return true;}
+    Rectangle head=new Rectangle(316,19,200,35),chat;
+    int active=0,expected,Now,clears,clicks,reports;
+    const int LastRoom=204;
+    IntPtr popup;
+    bool open=true,focused;
+    string field="stale",mode;
+    void Require(bool ok,string error){if(!ok)throw new InvalidOperationException(error);}
+    void Update(string phase,string message,string why=""){}
+    void CheckObserver(){}
+    void CheckNow(){}
+    string GroupName(int id){return "";}
+    Rectangle BoundsOf(Rectangle box){return box;}
+    bool Hit(Point pt,int d){throw new Exception();}
+    bool Front(){return true;}
+    bool PhysicalInputPressed(){return false;}
+    IntPtr FocusedControl(){return new IntPtr(focused?1:2);}
+    bool ClickClientSafe(Point p){
+        Require(p==new Point(134,38),"area");focused=open=true;return true;
+    }
+    uint SendInput(uint count,Stroke[] keys,int size){
+        Require(focused&&keys.Select(x=>x.key).SequenceEqual(new[]{17,65,-65,-17,8,-8,27,-27}),"clear");
+        clears++;field="";focused=open=false;
+        return count;
+    }
+    void Press(Point p,Rectangle box,IntPtr f){focused=true;}
+    Task<bool> SendSyntheticChordAsync(Func<uint,Stroke[]> factory,string kind){
+        Require(focused&&field==""&&!open&&factory(1).Select(x=>x.key).SequenceEqual(new[]{17,86,-86,-17}),"paste");
+        open=true;field=Clipboard.value;
+        if(mode=="paste")throw new ExternalException();
+        return Task.FromResult(true);
+    }
+    Task<Frame> SearchStep(int dest,char op,string state,bool boot,IntPtr focus=default(IntPtr)){
+        if(op=='S'&&(field!=""||open))throw new Exception("stale");
+        if(op=='Q'){
+            if(field!="uv-ABC"||!open||Clipboard.value!=null)throw new Exception("clipboard");
+            if(mode=="timeout")throw new InvalidOperationException("reader-timeout");
+            if(mode=="cancel")throw new OperationCanceledException();
+            if(mode=="exception")throw new ApplicationException();
+        }
+        if(mode==op.ToString())throw new InvalidOperationException(op+"-layout");
+        return Task.FromResult(new Frame{state=state});
+    }
+    void ClickResult(Frame hit){if(mode=="click")throw new InvalidOperationException("hidden");clicks++;}
+    Task<Frame> Call(char op,int g,int d,Bitmap b){Require(op=='U',"protocol");reports++;return Task.FromResult(new Frame());}
+    void Run(string scenario){
+        mode=scenario;
+        try{SearchRoom(5,"uv-ABC",true).GetAwaiter().GetResult();}
+        catch(OperationCanceledException){if(mode!="cancel")throw;}
+        catch(ApplicationException){if(mode!="exception")throw;}
+        catch(InvalidOperationException e){if(mode!="timeout"||e.Message!="reader-timeout")throw;}
+        Require(clears==2&&!open&&field==""&&Clipboard.value==null,"cleanup "+mode);
+        Require(clicks==(mode=="ok"?1:0)&&expected==(mode=="ok"?5:0),"decision "+mode);
+        Require(reports==("S F Q paste click".Split(' ').Contains(mode)?1:0),"report "+mode);
+    }
+    static void Main(){
+        foreach(string scenario in "ok S F Q paste timeout cancel exception click".Split(' '))new Observer().Run(scenario);
+    }
+""" + methods.replace("Task.Delay(", "Task.Delay(0*").replace("Thread.Sleep(90)", "Thread.Sleep(0)"), "utf8")
+    compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    subprocess.run([compiler, "/nologo", "/warn:0", "/codepage:65001", "/r:System.Drawing.dll", driver],
+                   cwd=tmp_path, check=True)
+    subprocess.run([tmp_path / "Reset.exe"], cwd=tmp_path, check=True, timeout=15)

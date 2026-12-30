@@ -45,7 +45,6 @@ sealed partial class Observer {
         }
         return owner;
     }
-    readonly long[] nextSearch=new long[251];
     // With no selected chat, pin the header pixels across S/F/Q. The search
     // field, focus, owned popup and exact result still have independent guards.
     bool SearchSame(Bitmap frame,bool bootstrap){
@@ -94,7 +93,7 @@ sealed partial class Observer {
             var answer=await Call(op,active,dest,b,false,panel);
             CheckNow();
             if(panel!=null)Require(Front()&&FocusedControl()==focus,"query-focus");
-            Require(answer.state==state||(op=='S'&&(answer.state=="clear_fixed"||answer.state=="sidebar")),op+"-"+answer.state);
+            Require(answer.state==state||(op=='S'&&answer.state=="sidebar"),op+"-"+answer.state);
             Require(answer.group==active&&answer.dest==dest&&BoundsOf(answer.title)==head&&
                 (bootstrap?answer.entry==null:BoundsOf(answer.entry)==entry),"identity");
             var box=BoundsOf(answer.guard);
@@ -167,14 +166,48 @@ sealed partial class Observer {
             Lab.Log("sweep25",new{at=Lab.Now,checkedPages,steps,why});
         }
     }
+    // C# 5 finally cannot await. Keep the reset bounded and independent of
+    // the OCR pipe, including when a read times out or the worker drains.
+    bool ResetSearch(){
+        var point=new Point(134,38);
+        if(bound==null||bound.Dpi!=96||head.Left<281||!ClickClientSafe(point))return false;
+        var focus=FocusedControl();
+        uint before=Lab.Tick(),when=unchecked((uint)Environment.TickCount);
+        if(when==0||when==before)when=unchecked(before+1);
+        var pos=Cursor.Position;
+        var keys=ClearAttemptKeys(when,false).Concat(new[]{
+            new Stroke(27,false,when),new Stroke(27,true,when)}).ToArray();
+        if(!Front()||PhysicalInputPressed()||focus!=FocusedControl()||Lab.Tick()!=before)return false;
+        uint sent=SendInput((uint)keys.Length,keys,Marshal.SizeOf(typeof(Stroke)));
+        System.Threading.Thread.Sleep(90);
+        return guard.RecordSyntheticInput(before,when,Lab.Tick(),pos,Cursor.Position,Now,"search-reset")
+            &&sent==keys.Length;
+    }
+    async Task PasteSearch(IntPtr focus,string query){
+        uint own=0;
+        try{
+            CheckNow();
+            Require(FocusedControl()==focus,"query-focus");
+            Clipboard.SetText(query,TextDataFormat.UnicodeText);
+            own=GetClipboardSequenceNumber();
+            CheckNow();
+            Require(own!=0&&FocusedControl()==focus&&GetClipboardSequenceNumber()==own,"query-focus");
+            Require(await SendSyntheticChordAsync(PasteKeys,"paste"),"paste");
+            await Task.Delay(150);
+            Require(Front()&&FocusedControl()==focus&&GetClipboardSequenceNumber()==own,"paste-focus");
+        }catch(ExternalException){throw new InvalidOperationException("clipboard");}
+        finally{ReleaseNoticeText(own);}
+    }
     async Task SearchRoom(int dest,string query,bool bootstrap=false){
-        if(dest<1||(dest>LastRoom&&dest!=250)||(bootstrap?active!=0||dest==250:active<1)||active>LastRoom||active==dest||Now<nextSearch[dest])return;
+        if(dest<1||(dest>LastRoom&&dest!=250)||(bootstrap?active!=0||dest==250:active<1)||active>LastRoom||active==dest)return;
         if(dest<=4&&String.IsNullOrEmpty(query))query=GroupName(dest);
         else if(String.IsNullOrEmpty(query)||!System.Text.RegularExpressions.Regex.IsMatch(query,
             @"\A[\u3400-\u9fffA-Za-z0-9（）()【】· _—－\-&+]{1,14}\z"))return;
-        string why="";int matches=0,chosen=0;bool direct=false,reportUnstable=false;
+        string why="";int matches=0,chosen=0;bool direct=false,clean=false;
         try{
             Update("search",dest==250?"检查群聊分类，私聊跳过":"正在定位会话");
+            CheckObserver();CheckNow();
+            Require(ResetSearch(),"reset");
             var box=await SearchStep(dest,'S',"search_box",bootstrap);
             if(box.state=="sidebar"){
                 var rect=BoundsOf(box.guard);
@@ -187,65 +220,31 @@ sealed partial class Observer {
                 Update("switch","已打开未读会话，正在确认群名");
                 return;
             }
-            if(box.state=="clear_fixed"){
-                var zone=BoundsOf(box.guard);
-                Require(box.y==38&&box.x==zone.Right-21&&box.x>=183&&box.x<(bootstrap?head.Left-7:chat.Left)-50,"clear-position");
-                Press(new Point(box.x,box.y),zone,IntPtr.Zero);
-                await Task.Delay(660);
-                // F proves the search field is empty even when clearing kept the focus.
-                using(var fresh=bound.Paint(3))Require(SearchSame(fresh,bootstrap),"changed");
-                Press(new Point(134,38),zone,IntPtr.Zero);
-            }else Press(new Point(box.x,box.y),BoundsOf(box.guard),IntPtr.Zero);
+            Press(new Point(box.x,box.y),BoundsOf(box.guard),IntPtr.Zero);
             await Task.Delay(650);
             await SearchStep(dest,'F',"search_focus",bootstrap);
-            if(box.state=="clear_fixed")Lab.Log("recovery29",new{at=Lab.Now,action="search-cleared",active,dest});
             var focus=FocusedControl();
-            foreach(char ch in query){
-                CheckNow();
-                IntPtr result;
-                Require(FocusedControl()==focus&&SendMessageTimeout(focus,0x102,new IntPtr(ch),
-                    new IntPtr(1),0x22,400,out result)!=IntPtr.Zero,"query-focus");
-            }
-            Frame hit;
+            await PasteSearch(focus,query);
             popup=IntPtr.Zero;
-            try{
-                hit=await SearchStep(dest,'Q',"result",bootstrap,focus);
-            }catch(InvalidOperationException err){
-                reportUnstable=err.Message=="unstable"&&Quiet()&&Front()&&FocusedControl()==focus;
-                // Dismiss only the dropdown this worker opened. Never type over a user query.
-                if(err.Message.StartsWith("Q-")&&err.Message!="Q-query"&&popup!=IntPtr.Zero&&Quiet()&&Front()&&FocusedControl()==focus){
-                    using(var verify=new Bitmap(390,405)){
-                        if(Overlay(verify)==popup){
-                            CheckNow();
-                            IntPtr ignored;
-                            SendMessageTimeout(focus,0x100,new IntPtr(27),new IntPtr(1),0x22,400,out ignored);
-                            SendMessageTimeout(focus,0x101,new IntPtr(27),new IntPtr(unchecked((int)0xc0010001)),0x22,400,out ignored);
-                        }
-                    }
-                }
-                if(err.Message=="Q-multiple")matches=2;
-                if(dest==250 && (err.Message=="Q-registered"||err.Message=="Q-not_group")){
-                    why=err.Message;return;
-                }
-                throw;
-            }
+            var hit=await SearchStep(dest,'Q',"result",bootstrap,focus);
             Require(dest!=250,"probe-only");
             matches=hit.matches;Require(matches==1&&FocusedControl()==focus,"no-unique-match");
             ClickResult(hit);chosen=1;
             expected=dest;
             totals.switches++;
-            Update("switch","核对搜索结果标题 "+GroupName(dest));
+            Update("switch","核对搜索结果标题");
         }catch(InvalidOperationException e){
-            why=e.Message.Length<=35?e.Message:"search";
-            nextSearch[dest]=Now+(why=="S-search"||why=="F-query_busy"?4500:12000);
-            Update("defer",why=="Q-name_count"?"群名未读全，暂缓本次定位":
-                why=="Q-structure"?"搜索结果布局不清，暂缓本次定位":
-                why=="Q-no_section"?"未看到群聊分类，跳过本次定位":
-                "本次定位未完成，继续处理其他任务",why);
+            if(e.Message=="reader-timeout"||e.Message=="reader-eof")throw;
+            why=System.Text.RegularExpressions.Regex.IsMatch(e.Message,@"\A[A-Za-z0-9_-]{1,35}\z")?e.Message:"search";
+            if(why=="Q-multiple")matches=2;
+            if(dest==250&&(why=="Q-registered"||why=="Q-not_group"))return;
+            Update("defer","本次定位未完成，继续处理其他任务",why);
         }finally{
-            Lab.Log("search23",new{at=Lab.Now,active,dest,why,matches,chosen,direct});
+            try{clean=ResetSearch();}catch(InvalidOperationException){}
+            Lab.Log("search23",new{at=Lab.Now,active,dest,why,matches,chosen,direct,clean});
         }
-        if(reportUnstable)await Call('U',active,dest,null);
+        // A handled OCR miss has already consumed this attempt in Python.
+        if(chosen==0)await Call('U',active,dest,null);
     }
 }
 #endif
