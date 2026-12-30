@@ -489,15 +489,16 @@ def refresh(http, msg):
             return {}
         check(type(command) is dict and set(command) == {"requested_at", "refresh_nonce"})
         check(re.fullmatch("[0-9a-f]{32}", command["refresh_nonce"]))
-        integer(command["requested_at"], 1, int(time.time() * 1000))
+        integer(command["requested_at"], 1, 4102444799999)
         with http.lock:
             http.command = command
+            http.claimed_at = int(time.time() * 1000)
         return command
     with http.lock:
         command = http.command
         check(command and msg["command"] == command)
         now = int(time.time() * 1000)
-        check(now < command["requested_at"] + 28000)
+        check(http.claimed_at <= now < http.claimed_at + 28000)
         state = msg["state"]
         result = {"command": command, "state": state}
         if state in FAILURES:
@@ -510,7 +511,7 @@ def refresh(http, msg):
             page = msg["page"]
             check(type(page) is dict and page.get("filter") == "fusion")
             stamp = page.pop("captured_at")
-            integer(stamp, command["requested_at"] + 1, now)
+            integer(stamp, http.claimed_at + 1, now)
             check(page["state"] in ("orders", "visible", "zero"))
             if page["state"] == "zero":
                 check(set(page) == {"filter", "session", "state"})
@@ -530,6 +531,7 @@ def refresh(http, msg):
             if http.batch.alert or http.batch.session == batch.session or http.batch.revision:
                 result["state"] = "conflict"
             else:
+                result.update(claimed_at=http.claimed_at, reported_at=now)
                 result["snapshot"] = snapshot or uplink.project(page, stamp)
                 uplink.validate_wire(result["snapshot"])
                 http.batch = batch

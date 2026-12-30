@@ -228,24 +228,38 @@ def test_full_chinese_page_fits_existing_request_limit(tmp_path):
         assert json.loads(raw)["snapshot"] == wire
 
 
-def test_refresh_correlates_new_session_without_weakening_passive_conflict():
+@pytest.mark.parametrize("skew", [-57000, -3000, 3000, 57000])
+def test_refresh_correlates_new_session_without_weakening_passive_conflict(skew):
     stamp = int(time.time() * 1000)
-    command = {"refresh_nonce": "a" * 32, "requested_at": stamp - 1000}
+    command = {"refresh_nonce": "a" * 32, "requested_at": stamp - 1000 - skew}
     with receiver.server("a" * 32) as http:
         peer = Mock(return_value=command)
         http.relay = uplink.Relay(peer)
         assert http.batch.accept(MSG, stamp // 1000)
-        assert receiver.refresh(http, {}) == command
+        with patch.object(receiver.time, "time", return_value=(stamp - 500) / 1000):
+            assert receiver.refresh(http, {}) == command
         new = dict(MSG, captured_at=stamp, session="22345678-1234-4abc-8abc-123456789abc")
-        for change in ({"captured_at": stamp - 1000}, {"buyer": "private"}, {"state": "loading"}):
+        for change in (
+            {"captured_at": http.claimed_at},
+            {"captured_at": stamp - 1000},
+            {"buyer": "private"},
+            {"state": "loading"},
+        ):
             with pytest.raises(ValueError):
                 receiver.refresh(
                     http, {"state": "stable", "command": command, "page": new | change}
                 )
         assert http.batch.session == MSG["session"]
-        receiver.refresh(http, {"state": "stable", "command": command, "page": new.copy()})
+        with patch.object(receiver.time, "time", return_value=stamp / 1000):
+            receiver.refresh(http, {"state": "stable", "command": command, "page": new.copy()})
         peer.assert_called_with(
-            {"state": "stable", "command": command, "snapshot": uplink.project(MSG, stamp)},
+            {
+                "state": "stable",
+                "command": command,
+                "snapshot": uplink.project(MSG, stamp),
+                "claimed_at": http.claimed_at,
+                "reported_at": stamp,
+            },
             refresh=True,
         )
         assert not http.batch.mixed and http.batch.session == new["session"]
@@ -265,3 +279,22 @@ def test_refresh_gates_latch_and_never_carry_rows(reason):
         http.relay.post.assert_called_with(message, refresh=True)
         assert http.batch.alert == reason and not http.batch.accept(MSG, NOW)
         assert http.relay.latest["rows"] == []
+
+
+def test_refresh_local_deadline_is_exclusive():
+    with receiver.server("a" * 32) as http, patch.object(receiver, "time") as clock:
+        clock.time.return_value = NOW
+        command = {"refresh_nonce": "a" * 32, "requested_at": (NOW + 57) * 1000}
+        http.relay = uplink.Relay(Mock(return_value=command))
+        receiver.refresh(http, {})
+        clock.time.return_value = NOW + 28
+        with pytest.raises(ValueError):
+            receiver.refresh(
+                http,
+                {
+                    "state": "stable",
+                    "command": command,
+                    "page": dict(MSG, captured_at=(NOW + 27) * 1000),
+                },
+            )
+        assert http.relay.post.call_count == 1

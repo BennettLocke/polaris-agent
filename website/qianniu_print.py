@@ -2,6 +2,7 @@
 
 import re
 import secrets
+import time
 from datetime import datetime
 
 import purchase as p
@@ -49,21 +50,43 @@ def resolve_destination(db, cfg):
     )
 
 
-def receive(db, s, *, refreshed=False):
+MAX_SKEW = 120000
+CLOCK_ERROR = "B 工位与服务器时钟偏移超过 120 秒，请校准时间后再试"
+
+
+def millis():
+    return time.time_ns() // 1000000
+
+
+def receive(db, s, *, normalized=None):
     # Reject invalid wire values even when the browser or bridge was bypassed.
     check_print_snapshot(s)
-    check(refreshed or s["state"] != "complete" or s["count"])
+    check(normalized is not None or s["state"] != "complete" or s["count"])
     check(all(r["sku"] != "规格待核" for r in s["rows"]), "请使用 unknown 标记缺失规格")
     now = p.clock()
-    check(s["state"] != "missing" and 946684800000 <= s["captured_at"] < (now + 1) * 1000)
+    raw = s["captured_at"]
+    check(s["state"] != "missing" and raw >= 946684800000)
     old = p.cfg(db, "qianniuSnapshot")
-    # A local expiry may only downgrade an existing capture, never renew it.
-    if old and old["captured_at"] == s["captured_at"] and s["state"] == "stale":
-        p.put(db, "qianniuSnapshot", dict(s, received_at=old["received_at"]))
+    # Compare B timestamps before normalization so retries cannot renew a capture.
+    previous = p.cfg(db, "qianniuSourceTime", old["captured_at"] if old else None)
+    if old and raw <= previous:
+        check(raw == previous and normalized is None)
+        replay = dict(s, captured_at=old["captured_at"], received_at=old["received_at"])
+        if s["state"] == "stale":
+            p.put(db, "qianniuSnapshot", replay)
+        else:
+            check(replay == old)
         return {"ok": True, "received_at": old["received_at"]}
-    if old and old["captured_at"] >= s["captured_at"]:
-        check(dict(s, received_at=old["received_at"]) == old)
-        return {"ok": True, "received_at": old["received_at"]}
+    if normalized is None:
+        now_ms = millis()
+        check(raw <= now_ms + MAX_SKEW, CLOCK_ERROR)
+        normalized = min(raw, now_ms)
+        if old and normalized <= old["captured_at"]:
+            # A slow B clock may follow a server-normalized refresh.
+            normalized = min(now_ms, old["captured_at"] + raw - previous)
+    check(not old or normalized > old["captured_at"])
+    s = dict(s, captured_at=normalized)
+    p.put(db, "qianniuSourceTime", raw)
     p.put(db, "qianniuSnapshot", dict(s, received_at=now))
     return {"ok": True, "received_at": now}
 

@@ -35,8 +35,8 @@ async function setup(tabs, stopped=false) {
   vm.runInContext(fs.readFileSync(path.join(__dirname,"extension/worker.js"),"utf8"),context);
   const flush = () => vm.runInContext("queue",context);
   await flush();
-  const pull = async () => {
-    commands.push({refresh_nonce:"a".repeat(32), requested_at:Date.now()-10});
+  const pull = async (skew=0) => {
+    commands.push({refresh_nonce:"a".repeat(32), requested_at:Date.now()-10-skew});
     listeners.alarm();
     await flush();
   };
@@ -86,5 +86,18 @@ test("login redirect, slider, captcha and error latch stop across later commands
     await x.pull();
     assert.equal(x.results[1].state,"stopped");
     assert.deepEqual(x.calls,[7]);
+  }
+});
+
+test("only local start gates reload and capture under B clock skew", async () => {
+  for (const skew of [-57000,-3000,3000,57000]) {
+    const x = await setup([{url,id:7}]);
+    await x.pull(skew);
+    assert.deepEqual(x.calls,[7]);
+    const started = (await x.local.get()).lastReload;
+    assert.equal(await x.send({ready:true, started:started-1, navigation:"reload"}), false);
+    assert.equal((await x.send({ready:true, started, navigation:"reload"})).refresh,true);
+    assert.equal(await x.send({filter:"fusion",state:"orders",captured_at:started+1}),true);
+    assert.equal(x.results[0].state,"stable");
   }
 });

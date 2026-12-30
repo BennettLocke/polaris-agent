@@ -98,9 +98,9 @@ B001 坑涧肉桂-SJ00900;100个;55MM×150MM × 1（快递单未打）
 
 ## 1.2.0 试发前刷新协议
 
-- 管理请求仍为 qianniuPrintTest。服务端在 SQLite config 记录唯一 refresh_nonce 和 Unix 毫秒 requested_at，提交后释放写锁，等候最多 28 秒。设备通过原鉴权入口 qianniuRefresh 携带 result=null 领取一次，空闲时返回 ok，领取后返回 command。无指令时仅查询邮箱，禁止触发订单页请求。设备结果走同一入口，result 只含 command、state，成功时另含 snapshot。普通 qianniuSnapshot 不能完成请求。
+- 管理请求仍为 qianniuPrintTest。服务端在 SQLite config 记录唯一 refresh_nonce 和 Unix 毫秒 requested_at，提交后释放写锁，等候最多 28 秒。设备通过原鉴权入口 qianniuRefresh 携带 result=null 领取一次，空闲时返回 ok，领取后返回 command。无指令时仅查询邮箱，禁止触发订单页请求。设备结果走同一入口，result 只含 command、state，成功时另含 snapshot 和 B 机毫秒时间 claimed_at、reported_at。普通 qianniuSnapshot 不能完成请求。
 - 扩展通过原 Origin、配对码和 127.0.0.1:18716 的 POST /refresh 向桥请求指令。桥只向固定 HTTPS 入口发起出站请求。后台保存冷却时刻和本次标签，按需调用一次 chrome.tabs.reload。新文档须在指令发起后创建，匹配标签、导航类型和 documentId。discarded 标签允许恢复导航。页面加载完成且 DOM 静稳后间隔 750 毫秒再读，比对一致才返回。后台计时器受限、浏览器休眠、丢包或时钟不同步都可能导致超时，无重刷和旧快照回退。
-- 桥仅对本次新会话重建 Batch，保留验证锁。服务端独立检查已领取、未过期、command 全匹配、stable、采集严格晚于请求且不在未来。入队前再核快照、配置和工位，原领取及提交复核照常执行。登录、安全验证、结构异常和标签歧义均终止。普通空表不能算 0，只有新文档空态行和分页明确共 0 条才允许 complete、page=1、count=0、rows=[]，响应 nothing_to_print=true、job_id=null，不入队。三表 visible 仍须允许不全提醒，空明细不发。当前页面重载不证明淘宝后端已同步，无法核齐分页时不宣称全店总数。
+- 桥仅对本次新会话重建 Batch，保留验证锁。服务端独立检查已领取、未过期、command 全匹配、stable。B 机要求 claimed_at < captured_at ≤ reported_at < claimed_at + 28000，扩展按本地 started 计时。114 独立按 requested_at 限时 28 秒，复核 B 机时间顺序，采集和回报与接收时刻偏差均不得超过 120 秒。按接收时刻减去 B 机采集至回报的耗时换算，最早为 requested_at + 1。普通上报保持原字段，未来偏差不超过 120 秒时钳至接收时刻，按原始采集时间去重，重放不续期。入队前再核快照、配置和工位，原领取及提交复核照常执行。登录、安全验证、结构异常和标签歧义均终止。普通空表不能算 0，只有新文档空态行和分页明确共 0 条才允许 complete、page=1、count=0、rows=[]，响应 nothing_to_print=true、job_id=null，不入队。三表 visible 仍须允许不全提醒，空明细不发。当前页面重载不证明淘宝后端已同步，无法核齐分页时不宣称全店总数。
 - 前端同步点见本仓 website/PurchasePage.tsx。旧版 request 的 12 秒超时短于服务端窗口，断开后服务端仍可能完成入队。旧按钮也会被历史告警禁用，确认框展示旧清单。仅试发改用 35 秒超时，说明按刷新后数据发送，区分 0 单和入队成功。上线前独立核对 ERP 实际构建及代理超时，切勿因前端超时重复试发。
 
 ## 获准后分阶段上线与回滚

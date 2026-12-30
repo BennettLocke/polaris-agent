@@ -68,7 +68,10 @@ def smoke():
                 page.wait_for_timeout(1200)
                 old = http.batch.session
                 assert old and http.batch.state == "empty"
-                command = {"refresh_nonce": "a" * 32, "requested_at": int(time.time() * 1000)}
+                command = {
+                    "refresh_nonce": "a" * 32,
+                    "requested_at": int(time.time() * 1000) + 57000,
+                }
                 commands.append(command)
                 for _ in range(120):
                     page.wait_for_timeout(100)
@@ -78,7 +81,12 @@ def smoke():
                 result = results[0]
                 assert result["command"] == command and result["state"] == "stable", result["state"]
                 assert result["snapshot"]["count"] == 0
-                assert result["snapshot"]["captured_at"] > command["requested_at"]
+                assert (
+                    result["claimed_at"]
+                    < result["snapshot"]["captured_at"]
+                    <= result["reported_at"]
+                )
+                assert result["reported_at"] < command["requested_at"]
                 assert old != http.batch.session and not http.batch.mixed
                 print("MV3 refresh OK")
             finally:

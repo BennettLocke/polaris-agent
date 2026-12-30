@@ -34,9 +34,9 @@ async function begin(auth, command) {
   if (tab.pendingUrl) return finish(auth, command, "error");
   const started = Date.now();
   if (started - auth.lastReload < 60000) return finish(auth, command, "cooldown");
-  if (started >= command.requested_at + 28000) return;
   await storage.set({lastReload:started});
   await session.set({pending:{command, started, tab:tab.id, discarded:tab.discarded}});
+  if (Date.now() >= started + 28000) return;
   try {
     await chrome.tabs.reload(tab.id);
   } catch {
@@ -48,7 +48,7 @@ async function poll() {
   const auth = await storage.get(null);
   if (auth.port !== 18716 || !auth.token) return;
   const {pending} = await session.get("pending");
-  if (pending && Date.now() < pending.command.requested_at + 28000) return;
+  if (pending && Date.now() < pending.started + 28000) return;
   if (pending) await session.remove("pending");
   const command = await bridge(auth, {});
   if (/^[0-9a-f]{32}$/.test(command.refresh_nonce) && Number.isSafeInteger(command.requested_at))
@@ -59,7 +59,7 @@ async function capture(auth, pending, message, sender) {
   const {command, tab, started, discarded} = pending;
   // A late security gate must still latch even when the server deadline has passed.
   if (message.alert) return finish(auth, command, message.alert);
-  if (Date.now() >= command.requested_at + 28000) return false;
+  if (Date.now() >= started + 28000) return false;
   if (sender.tab?.id !== tab) return finish(auth, command, "multiple");
   if (message.ready) {
     if (!Number.isFinite(message.started) || message.started < started || !sender.documentId ||

@@ -12,6 +12,7 @@ from contract22 import check
 KEY = "qianniuRefresh"
 TIMEOUT = 28000
 ERRORS = {
+    "clock": printing.CLOCK_ERROR,
     "missing": "未找到千牛订单标签页",
     "multiple": "存在多个千牛订单标签页，请只保留一个",
     "login": "千牛登录失效，请人工登录并重新配对",
@@ -28,12 +29,8 @@ ERRORS = {
 EXPIRED = "千牛刷新超时（28 秒），未发送，请检查本地桥和扩展"
 
 
-def millis():
-    return time.time_ns() // 1000000
-
-
 def start(db):
-    now = millis()
+    now = printing.millis()
     previous = p.cfg(db, KEY)
     check(not previous or now - previous["command"]["requested_at"] >= 60000, ERRORS["cooldown"])
     command = {"refresh_nonce": secrets.token_hex(16), "requested_at": now}
@@ -43,7 +40,7 @@ def start(db):
 
 def exchange(db, result):
     job = p.cfg(db, KEY)
-    now = millis()
+    now = printing.millis()
     if not job or now >= job["command"]["requested_at"] + TIMEOUT:
         check(result is None, EXPIRED)
         return {"ok": True}
@@ -58,12 +55,23 @@ def exchange(db, result):
     if state in ERRORS:
         check(set(result) == {"command", "state"})
     else:
-        check(state == "stable" and set(result) == {"command", "state", "snapshot"})
+        check(
+            state == "stable"
+            and set(result) == {"command", "state", "snapshot", "claimed_at", "reported_at"}
+        )
         s = result["snapshot"]
         check(s["state"] in ("visible", "complete"))
-        check(command["requested_at"] < s["captured_at"] <= now)
-        printing.receive(db, s, refreshed=True)
-        job["capture"] = s["captured_at"]
+        claimed, stamp, reported = result["claimed_at"], s["captured_at"], result["reported_at"]
+        check(all(type(t) is int for t in (claimed, stamp, reported)))
+        check(0 < claimed < stamp <= reported < claimed + TIMEOUT)
+        if abs(stamp - now) > printing.MAX_SKEW or abs(reported - now) > printing.MAX_SKEW:
+            # Commit a terminal failure so the waiting admin receives the reason immediately.
+            state = "clock"
+        else:
+            check(now > command["requested_at"])
+            normalized = max(command["requested_at"] + 1, now - (reported - stamp))
+            printing.receive(db, s, normalized=normalized)
+            job["capture"] = normalized
     p.put(db, KEY, dict(job, status=state))
     return {"ok": True}
 
@@ -91,14 +99,18 @@ def trial(path, body, actor):
             reader.row_factory = sqlite3.Row
             job = p.cfg(reader, KEY)
             check(
-                job["command"] == command and millis() < command["requested_at"] + TIMEOUT, EXPIRED
+                job["command"] == command and printing.millis() < command["requested_at"] + TIMEOUT,
+                EXPIRED,
             )
             status = job["status"]
             if status in ("pending", "claimed"):
                 continue
             check(status == "stable", ERRORS.get(status, ERRORS["error"]))
         with p.store(path) as db:
-            check(millis() < command["requested_at"] + TIMEOUT and p.cfg(db, KEY) == job, EXPIRED)
+            check(
+                printing.millis() < command["requested_at"] + TIMEOUT and p.cfg(db, KEY) == job,
+                EXPIRED,
+            )
             current = p.cfg(db, "qianniuSnapshot")
             check(
                 current["captured_at"] == job["capture"]
