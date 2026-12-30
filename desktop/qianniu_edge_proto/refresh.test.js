@@ -134,3 +134,60 @@ test("hidden background refresh ignores visibility churn but reports changes and
   events.visibilitychange();
   assert.equal(sent[2].alert,"captcha");
 });
+
+test("empty settles only the current refresh and never sends a stable snapshot", async () => {
+  const x = await setup([{url,id:7}]);
+  await x.pull();
+  const started = (await x.local.get()).lastReload;
+  await x.send({ready:true, started, navigation:"reload"});
+  const page = {filter:"fusion", state:"empty", captured_at:started+1};
+  await x.send(page, "old");
+  await x.send({...page, captured_at:started});
+  await x.send({...page, captured_at:undefined});
+  assert.equal(x.results.length,0);
+  await x.send(page);
+  assert.equal(x.results.length,1);
+  assert.equal(x.results[0].state,"empty");
+  assert.equal(x.results[0].page,undefined);
+});
+
+test("quiet empty refresh waits six seconds and restarts after a loading signal", async () => {
+  let now = 0, state = "empty", mutate;
+  const sent = [], timers = new Map();
+  const context = {
+    document:{readyState:"complete",querySelectorAll:()=>[],addEventListener(){}},
+    location:new URL(url), orderRoute:route, performance:{now:()=>now,getEntriesByType:()=>[]},
+    crypto:require("node:crypto"), window:{addEventListener(){}},
+    MutationObserver:class {constructor(fn){mutate=fn;} observe(){} disconnect(){}},
+    setTimeout(fn,ms){timers.set(fn,now+ms);return fn;}, clearTimeout(fn){timers.delete(fn);},
+    fusionReader:session=>()=>({session,filter:"fusion",state}),
+    chrome:{runtime:{async sendMessage(m){
+      if(m.ready) return {refresh:true};
+      sent.push([m.state,now]);
+      return true;
+    }}}
+  };
+  async function advance(to) {
+    while (timers.size) {
+      const [fn,at] = [...timers].sort((a,b)=>a[1]-b[1])[0];
+      if (at > to) break;
+      timers.delete(fn);
+      now = at;
+      await fn();
+    }
+    now = to;
+  }
+  await vm.runInNewContext(fs.readFileSync(path.join(__dirname,"extension/watch.js"),"utf8"),context);
+  await advance(5000);
+  assert.deepEqual(sent,[]);
+  state = "loading";
+  mutate();
+  await advance(6000);
+  state = "empty";
+  mutate();
+  await advance(12000);
+  assert.deepEqual(sent,[]);
+  await advance(14000);
+  assert.equal(sent.length,1);
+  assert.equal(sent[0][0],"empty");
+});

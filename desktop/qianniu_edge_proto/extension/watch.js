@@ -29,7 +29,7 @@ function visibleGate(doc) {
   const read = live && fusionReader(session);
   // Continue observing real changes after a silent reload, even while backgrounded.
   const background = refreshing;
-  let timer, deadline, last, waitingForRows = false, stopped = false;
+  let timer, deadline, last, emptySince, waitingForRows = false, stopped = false;
   const observer = new MutationObserver(changed);
   function stop(alert) {
     if (stopped) return;
@@ -50,10 +50,12 @@ function visibleGate(doc) {
     if (blocked()) return;
     // While waiting for data, unrelated animation attributes must not keep
     // postponing a pending read of newly inserted order rows.
-    if (waitingForRows && timer && records?.every(record =>
-      record.type === "attributes" && !record.target.closest(
-        "table,.next-table,.next-table-body,.next-pagination,.order-card,.order-item,[role=row]"
+    if ((refreshing || waitingForRows) && timer && records?.every(record =>
+      record.type === "attributes" && record.attributeName !== "aria-busy" && !record.target.closest(
+        "table,.next-table,.next-table-body,.next-pagination,.order-card,.order-item,[role=row],.next-loading,.next-loading-tip,.next-loading-indicator,[aria-busy]"
       ))) return;
+    emptySince = undefined;
+    if (refreshing) last = null;
     clearTimeout(timer);
     if (live && !deadline) deadline = setTimeout(() => collect(true), 4000);
     timer = setTimeout(() => collect(false), live ? 500 : 150);
@@ -78,15 +80,28 @@ function visibleGate(doc) {
         page = readFakePage(tables[0]);
       }
     } catch { return stop("error"); }
-    waitingForRows = page.diagnostic?.reason === "no_rows";
+    waitingForRows = page.state === "empty" || page.diagnostic?.reason === "no_rows";
+    // Poll even when the empty DOM never mutates. Loading or a new row cancels the wait.
+    if (live && page.state === "empty") {
+      emptySince ??= performance.now();
+      const remaining = 6000 - (performance.now() - emptySince);
+      if (remaining > 0) {
+        timer = setTimeout(() => collect(false), Math.min(750, remaining));
+        if (refreshing) return;
+        page.state = "loading";
+      }
+    } else emptySince = undefined;
     if (refreshing && page.state === "loading") {
+      // A CSS transition can hide a spinner without a DOM mutation.
+      if (!unstable && page.diagnostic?.reason === "table_busy" && performance.now() < 28000)
+        timer = setTimeout(() => collect(false), 750);
       last = null;
       return;
     }
     const signature = JSON.stringify(page);
     if (refreshing) {
       // Require two matching, quiet DOM reads after the document load event.
-      if (last !== signature) {
+      if (page.state !== "empty" && last !== signature) {
         last = signature;
         timer = setTimeout(() => collect(false), 750);
         return;
@@ -101,7 +116,7 @@ function visibleGate(doc) {
     if (live) page.captured_at = Date.now();
     if (!await chrome.runtime.sendMessage(page).catch(() => false)) stop();
   }
-  if (refreshing) window.addEventListener("load", () => changed(), {once:true});
+  if (live) window.addEventListener("load", () => changed(), {once:true});
   if (live) document.addEventListener("visibilitychange", () => {
     if (document.hidden && !refreshing) collect(false);
     else changed();

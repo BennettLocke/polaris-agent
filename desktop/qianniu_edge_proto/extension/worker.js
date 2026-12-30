@@ -71,6 +71,9 @@ async function capture(auth, pending, message, sender) {
   const tabs = await targets();
   if (tabs.length !== 1) return finish(auth, command, tabs.length ? "multiple" : "missing");
   if (tabs[0].id !== tab || tabs[0].pendingUrl) return finish(auth, command, "error");
+  // Only a fresh observation of this reload may settle an unverified empty table.
+  if (message.state === "empty" && (message.filter !== "fusion" ||
+      !Number.isSafeInteger(message.captured_at) || message.captured_at <= started)) return false;
   if (["empty","incomplete"].includes(message.state)) return finish(auth, command, message.state);
   if (!["orders","visible","zero"].includes(message.state) || message.captured_at <= started)
     return finish(auth, command, "error");
