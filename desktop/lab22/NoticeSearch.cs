@@ -252,8 +252,9 @@ sealed partial class Observer {
             }
         }
         finally{
-            // Click the empty top margin, never send Escape to WeWorkWindow.
-            if(!ClickClientSafe(new Point(134,10)))clean=false;
+            // At 96 DPI the title bar is a separate top-level HWND. Use the
+            // empty gutter between the 60 px rail and the search box (x=76).
+            if(!ClickClientSafe(new Point(70,38),mainOnly:true))clean=false;
         }
         System.Threading.Thread.Sleep(90);
         return clean&&Front()&&!PopupVisible();

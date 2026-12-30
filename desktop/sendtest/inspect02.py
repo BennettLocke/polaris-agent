@@ -206,12 +206,28 @@ def search_box(px, geo):
 
 
 def empty_search(px, query):
-    """Before paste, tolerate only an empty field or the blinking caret."""
+    """Accept blank, a blinking caret, or the exact empty-search placeholder."""
     field = Box(query.left, 26, query.right-31, 49).crop(px)
     if not field.size:
         return False
-    y, x = np.nonzero(field.min(2) < 207)
-    return not len(x) or (max(x) < 17 and np.ptp(x) <= 1 and np.ptp(y) >= 12)
+    levels = field.min(2)
+    ink = levels < 207
+    y, x = np.nonzero(ink)
+    if not len(x) or (max(x) < 17 and np.ptp(x) <= 1 and np.ptp(y) >= 12):
+        return True
+    # WXWork 5.0.16 at 96 DPI keeps a grey 搜索 hint even while focused.
+    # Check all 13 rows of its 30 px mask, without OCR of any previous query.
+    if query.left != 108 or field.shape[1] < 35 or min(x) != 4 or max(x) >= 35:
+        return False
+    caret = np.flatnonzero(ink[:, 4])
+    if not (np.array_equal(caret, np.arange(2, 22)) or
+            (len(caret) == 3 and levels[caret, 4].min() >= 157)):
+        return False
+    glyphs = ink[:, 5:35]
+    return (levels[:, 5:35].min() == 157 and glyphs.sum() == 196 and
+            np.packbits(glyphs[5:18], axis=1).tobytes() == bytes.fromhex(
+                "63c00400 6ef9fff0 6cc80400 fffbfff8 6ccb1818 6ffb3198 70c07e00 "
+                "eff80c80 663077e0 6330fe10 61e066c0 63e1c470 dc3f3c18"))
 
 
 def inspect(frame, reader, op, step, session=None, popup=None, navigation=None):

@@ -640,6 +640,35 @@ class Lab {
         for i, reason in enumerate(expected, 1)]
 
 
+def test_wework_search_placeholder_with_and_without_caret():
+    import base64
+
+    path = ROOT / "desktop/sendtest/inspect02.py"
+    tree = ast.parse(path.read_text("utf8"))
+    tree.body = [n for n in tree.body if getattr(n, "name", "") == "empty_search"]
+    scope = dict(np=np, Box=lambda l,t,r,b: NS(crop=lambda p: p[t:b,l:r]))
+    exec(compile(tree, str(path), "exec"), scope)
+    empty = scope["empty_search"]
+    query = NS(left=108, right=258)
+    px = np.full((54, 316, 3), 255, np.uint8)
+    # 96 DPI, WXWork 5.0.16.6016. Only the two placeholder glyphs, no query text.
+    mask = base64.b64decode("AAAAAAAAAAAAAAAAAAAAAAAAAY8AEAbvn/8bMgEA//v/+bMsYGb/sxmcMB+A7/gMgZjB34YzD+EYeBmwY+HEc3D88GAAAAAAAAAAAAAAAAAAAAAAAAAA")
+    glyphs = np.unpackbits(np.frombuffer(mask, np.uint8))[:690].reshape(23, 30)
+    px[26:49, 113:143][glyphs.astype(bool)] = (163, 160, 157)
+    px[34:37, 112] = (163, 160, 157)
+    for blink in (False, True):
+        if blink:
+            px[28:48, 112] = 0
+        assert empty(px, query)
+        for x, y in ((111, 30), (150, 35), (226, 47), (114, 31)):
+            dirty = px.copy()
+            dirty[y, x] = 0
+            assert not empty(dirty, query)
+        faded = px.copy()
+        faded[31, 114] = 255
+        assert not empty(faded, query)
+
+
 def test_partial_geometry_search_only_and_task_revocation():
     # Use production geometry and search steps with synthetic seams and OCR.
     # Importing watch directly installs a process-wide offline audit hook.
