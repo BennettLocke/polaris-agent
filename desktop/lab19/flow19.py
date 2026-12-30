@@ -185,14 +185,15 @@ def draft_matches(reader, px, box, text, diag=None):
 
 
 
-def red_alert(px, chat):
-    """Look for compact red failure marks, independent of bubble size or wrapping."""
-    import cv2
-    b, g, r = chat.crop(px).astype(np.int16).transpose(2, 0, 1)
-    red = ((r > 188) & (r-b > 55) & (r-g > 55)).astype(np.uint8)
-    _, _, stats, _ = cv2.connectedComponentsWithStats(red)
-    return any(area >= 6 and 2 <= width <= 32 and 2 <= height <= 32
-               for _, _, width, height, area in stats[1:])
+def red_alert(px, chat, previous=None, diag=None):
+    """Require the same disk and outgoing bubble in two guarded frames."""
+    from adaptive import outgoing_failure
+    sample = outgoing_failure(chat.crop(px))
+    if diag is not None:
+        diag.update(sample)
+    return bool(previous and previous["icon"] and sample["icon"] and
+                all(abs(a-b) <= 3 for key in ("bubble", "icon")
+                    for a, b in zip(previous[key], sample[key])))
 
 
 class ReplyRooms(Live):
@@ -286,6 +287,25 @@ class ReplyRooms(Live):
         v["reply"] = text
         return v
 
+    def observe_alert(self, px, chat, first=False):
+        owner = (self.offer[0], self.offer[1], self.offer[3])
+        prior, previous, frames = getattr(self, "alert_sample", (None, None, 0))
+        if first or prior != owner:
+            previous, frames = None, 0
+        diag = {}
+        stable = red_alert(px, chat, previous, diag)
+        frames += 1
+        self.alert_sample = (owner, diag, frames)
+        if stable:
+            decision = "red_alert"
+        elif diag["icon"] and frames < 3:
+            decision = "resample"
+        else:
+            decision = "clear"
+        if getattr(self, "finder", None):
+            self.finder.record("delivery", frames=frames, decision=decision, **diag)
+        return decision
+
     def action(self, frame, g, op):
         offer = self.offer
         if not offer or offer[0] != g:
@@ -307,10 +327,14 @@ class ReplyRooms(Live):
         text = offer[2]
         state, entry, _ = composer(px, geo, self.ocr, "",notice_draft=op=="D" and "\n" in text)
         if op == "V":
-            if red_alert(px, geo.chat):
-                return {"state": "failed", "vCode": "red_alert"}
             if state != "empty" or not entry:
                 return {"state": "busy", "vCode": "editor_not_empty"}
+            decision = self.observe_alert(px, geo.chat)
+            if decision == "red_alert":
+                return {"state": "failed", "vCode": "red_alert"}
+            if decision == "resample":
+                return dict(state="resample", group=g, ticket=offer[1],
+                            title=frame.physical(geo.title), entry=frame.physical(entry))
             self.receipts[g] = (text, time.monotonic())
             self.incoming.pop(g, None)
             self.offer = None

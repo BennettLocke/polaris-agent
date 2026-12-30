@@ -72,7 +72,7 @@ DUTY_TEXT = {
 
 
 MAX_ROOM=204
-GROUP_PATTERN=r"[\u3400-\u9fffA-Za-z0-9（）()【】· _\-&+]{2,24}"
+GROUP_PATTERN=r"[\u3400-\u9fffA-Za-z0-9（）()【】· _—－\-&+]{2,24}"
 
 def group_name(name):
     return (type(name) is str and name==name.strip() and re.fullmatch(GROUP_PATTERN,name)

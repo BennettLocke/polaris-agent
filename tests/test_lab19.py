@@ -131,10 +131,12 @@ class ReceiptBox:
 
 
 @pytest.fixture
-def uv():
+def uv(monkeypatch):
     import ast
     import numpy as np
     import unicodedata
+    import cv2
+    import sys
     from unittest.mock import Mock
 
     source = (Path(__file__).resolve().parents[1] / "desktop/lab19/flow19.py").read_text("utf8")
@@ -150,6 +152,13 @@ def uv():
     scope = dict(Live=object, time=SimpleNamespace(monotonic=clock), np=np, w=watch,
                  Box=ReceiptBox, composer=composer)
     exec(compile(tree, "flow19.py", "exec"), scope)
+    geometry = Path(__file__).resolve().parents[1] / "desktop/autoim/station/adaptive.py"
+    helpers = ast.parse(geometry.read_text("utf8"))
+    helpers.body = [n for n in helpers.body if getattr(n, "name", "") == "outgoing_failure"]
+    detection = dict(np=np, cv2=cv2)
+    exec(compile(helpers, str(geometry), "exec"), detection)
+    monkeypatch.setitem(sys.modules, "adaptive", SimpleNamespace(**detection))
+    monkeypatch.setitem(sys.modules, "flow19", SimpleNamespace(**scope))
     app = object.__new__(scope["ReplyRooms"])
     app.guard = lambda *_: geo
     app.receipts, app.incoming = {}, {}
@@ -283,10 +292,12 @@ def test_receipt_guards_and_diagnostic_codes(uv):
     uv.composer.return_value = ("draft", uv.entry, None)
     assert uv.verify()["vCode"] == "editor_not_empty"
     uv.composer.return_value = ("empty", uv.entry, None)
-    uv.px[60:65, 300:305] = (0, 0, 255)
+    uv.paint()
+    failure_icon(uv.px, 298, 80)
+    assert uv.verify()["state"] == "resample"
     assert uv.verify() == dict(state="failed", vCode="red_alert")
     assert not uv.app.receipts
-    uv.px[60:65, 300:305] = 255
+    uv.px[68:92, 286:310] = 255
     assert uv.app.action(uv.frame, 2, "V")["state"] == "expired"
     uv.clock.return_value = 125.
     assert uv.verify()["state"] == "expired"
@@ -526,3 +537,142 @@ def test_draft_readable_thresholds(uv, text, parts, ok):
     uv.app.ocr.read.side_effect = lambda image, crop, **kw: [
         SimpleNamespace(text=parts[(crop.top-4)//23], score=.99)]
     assert uv.scope["draft_matches"](uv.app.ocr, uv.px, ReceiptBox(0, 0, 350, 110), text) == ok
+
+
+def failure_icon(px, x, y, radius=9):
+    import cv2
+    cv2.circle(px, (x, y), radius, (60, 61, 245), -1)
+    thick = max(1, radius//6)
+    cv2.line(px, (x, y-radius//2), (x, y+1), (255, 255, 255), thick)
+    cv2.circle(px, (x, y+radius//2), max(1, thick//2), (255, 255, 255), -1)
+
+
+@pytest.fixture
+def delivery(uv):
+    from test_desktop_editor36 import load_unit
+    from unittest.mock import Mock
+    base = uv.scope["ReplyRooms"]
+    geo = uv.app.guard()
+    unit = load_unit("PurchaseRooms", extra_scope=dict(
+        flow21=SimpleNamespace(KnowledgeRooms=base), ReplyRooms=base,
+        adaptive=SimpleNamespace(locate=lambda px: (geo, 15)),
+        composer=uv.composer, validate=lambda task: task))
+    app = object.__new__(unit.PurchaseRooms)
+    app.__dict__.update(uv.app.__dict__)
+    app.finder, app.outbox = Mock(), Mock()
+    app.purchase = dict(room=1, id="ticket", text=app.offer[2])
+    app.verification = (("ticket", 76.), 99.)
+    app.stage = "V"
+    uv.frame.dpi = 96
+    uv.app = app
+    uv.first = lambda: app.editor_gate(uv.frame, 1, 10)
+    uv.verify = lambda: app.action(uv.frame, 1, "V")
+    return uv
+
+
+@pytest.mark.parametrize("count", [15, 20])
+def test_scrolled_clipped_list_with_history_noise_confirms(delivery, count):
+    import cv2
+    uv = delivery
+    app = uv.app
+    text = "\n".join(f"清单 {i}" for i in range(count))
+    app.purchase["text"] = text
+    app.offer = (1, "ticket", text, 76.)
+    uv.paint()
+    failure_icon(uv.px, 298, 80)
+    assert uv.first()["state"] == "clean"
+    uv.px[:] = 245
+    # Top clipped, lower edge visible. All rows and columns changed since H/10.
+    uv.px[0:297, 154:492] = (209, 242, 155)
+    for y in range(12, 290, 20):
+        uv.px[y:y+10, 169:472] = 35
+    uv.px[30:168, 20:107] = (30, 40, 231)
+    failure_icon(uv.px, 43, 215)
+    failure_icon(uv.px, 200, 98)
+    uv.px[120:123, 130:132] = (0, 0, 255)
+    cv2.circle(uv.px, (130, 72), 9, (0, 0, 255), -1)
+    cv2.putText(uv.px, "A", (112, 244), cv2.FONT_HERSHEY_SIMPLEX, .6, (0, 0, 255), 2)
+    assert not uv.scope["red_alert"](uv.px, app.guard().chat)
+    assert uv.verify()["state"] == "received"
+    assert app.finish_delivery(1, True)["state"] == "confirmed"
+    app.ocr.read.assert_not_called()
+    log = app.finder.record.call_args.kwargs
+    assert log["bubble"] == (144, 0, 482, 287)
+    assert log["band"] == (96, 0, 140, 287)
+    assert log["frames"] == 2 and log["decision"] == "clear"
+    assert "ticket" not in str(log) and "清单" not in str(log)
+
+
+@pytest.mark.parametrize("mode", ["stable", "flash", "late", "late_flash", "history", "moved"])
+@pytest.mark.parametrize("radius", [6, 9, 14])
+def test_failure_icon_needs_two_frames_at_newest_bubble(delivery, mode, radius):
+    uv = delivery
+    uv.px[40:110, 320:495] = (255, 221, 175)
+    failure_icon(uv.px, 295, 80, radius)
+    uv.px[181:292, 215:495] = (255, 221, 175)
+    if mode in ("stable", "flash", "moved"):
+        failure_icon(uv.px, 190, 225, radius)
+    assert uv.first()["state"] == "clean"
+    uv.px[181:292, 160:215] = 255
+    if mode in ("stable", "late", "late_flash", "moved"):
+        failure_icon(uv.px, 190, 265 if mode == "moved" else 225, radius)
+    if mode in ("late", "late_flash", "moved"):
+        assert uv.verify()["state"] == "resample"
+        if mode != "late":
+            uv.px[181:292, 160:215] = 255
+    if mode in ("stable", "late"):
+        assert uv.verify() == dict(state="failed", vCode="red_alert")
+        assert not uv.app.receipts
+        log = uv.app.finder.record.call_args.kwargs
+        assert log["area"] > 60 and log["core"] >= 4 and log["decision"] == "red_alert"
+        uv.app.outbox.call.return_value = dict(ok=True, isolated="ticket")
+        assert uv.app.finish_delivery(1, False, "red_alert")["state"] == "isolated"
+        assert uv.app.outbox.call.call_args.args[1]["_failure"] == "red_alert"
+    else:
+        assert uv.verify()["state"] == "received"
+
+
+@pytest.mark.parametrize("failure", [True, False])
+def test_clipped_bubble_with_avatar_and_persistent_red_noise(delivery, failure):
+    import cv2
+    uv = delivery
+    # A blue right avatar can extend below the bubble, and a left avatar
+    # can have a red badge even where the left scan margin is clipped.
+    uv.px[:280, 99:449] = (255, 221, 175)
+    uv.px[248:287, 457:496] = (255, 221, 175)
+    failure_icon(uv.px, 54, 231)
+    failure_icon(uv.px, 125, 65)
+    uv.px[84:87, 79:81] = (0, 0, 255)
+    uv.px[120:140, 70:90] = (0, 0, 255)
+    uv.px[124:136, 79:81] = 255
+    cv2.circle(uv.px, (80, 177), 9, (0, 0, 255), -1)
+    cv2.putText(uv.px, "A", (71, 206), cv2.FONT_HERSHEY_SIMPLEX, .6, (0, 0, 255), 2)
+    if failure:
+        failure_icon(uv.px, 85, 44)
+    assert uv.first()["state"] == "clean"
+    answer = uv.verify()
+    log = uv.app.finder.record.call_args.kwargs
+    assert log["bubble"] == (89, 0, 439, 270)
+    assert log["band"] == (56, 0, 85, 270)
+    if failure:
+        assert answer == dict(state="failed", vCode="red_alert")
+    else:
+        assert answer["state"] == "received"
+        assert uv.app.finish_delivery(1, True)["state"] == "confirmed"
+
+
+def test_post_send_sample_cannot_cross_ticket_or_group(delivery):
+    uv = delivery
+    uv.paint()
+    failure_icon(uv.px, 298, 80)
+    assert uv.first()["state"] == "clean"
+    assert uv.app.action(uv.frame, 2, "V")["state"] == "expired"
+    uv.app.purchase["id"] = "next"
+    assert uv.first()["state"] == "revoked"
+    assert uv.verify()["state"] == "expired"
+    uv.app.offer = (1, "next", uv.app.offer[2], 77.)
+    uv.app.verification = (("next", 77.), 100.)
+    assert uv.verify()["state"] == "resample"
+    uv.app.guard = lambda *_: None
+    assert uv.verify()["state"] == "title"
+    assert not uv.app.receipts

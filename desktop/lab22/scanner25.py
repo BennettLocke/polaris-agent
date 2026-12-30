@@ -710,14 +710,52 @@ class Finder:
         return v,False
 
 
-def query_for(name):
-    part=""
-    size=0
-    for c in name:
-        size+=8 if ord(c)<128 else 15
-        if size>101:break
-        part+=c
-    return part.strip()
+def query_for(name, attempt=0, peers=()):
+    """Use literal substrings only. Search hints never participate in name proof."""
+    separators = "-—－_ "
+    # A new directory may have only one supplier. Also learn recurring company
+    # prefixes from independent names once the directory has filled out.
+    others = set(peers) - {name}
+    def common(part):
+        if part.startswith("肆计包装"):
+            return 4
+        for n in range(min(len(part), 8), 2, -1):
+            if part[n-1] not in separators and sum(x.startswith(part[:n]) for x in others) >= 2:
+                return n
+        return 0
+
+    start = common(name)
+    if start:
+        if name[start:start+1] in ("一", "与", "和"):
+            start += 1
+        core = name[start:].lstrip(separators)
+    else:
+        parts = re.split(r"[-—－_ ]+", name, maxsplit=1)
+        core = parts[0] if len(parts) == 1 or common(parts[1]) else parts[1]
+    core = core.strip(separators)
+    if len(core) < 2:
+        core = name
+
+    def fit(text):
+        size = 0
+        for i, c in enumerate(text):
+            size += 8 if c.isascii() else 15
+            if size > 101:
+                text = text[:i]
+                break
+        return text.strip(separators)
+
+    prefix = fit(name)
+    first = core[:4] if core != name else prefix
+    tail = core.removesuffix("群")[-4:]
+    options = []
+    for term in (first, core, tail, core[1:5], core[:3], core[-3:], core[:2], core[-2:],
+                 name[-4:], name[1:6], prefix, name[:2], name[-2:], core[:1], core[-1:]):
+        term = fit(term)
+        if term and term not in options:
+            options.append(term)
+    return options[attempt % len(options)] if options else name[:1]
+
 
 def group_header(px,reader):
     if single(reader,px,Box(80,63,147,89),"群聊",.90):
@@ -737,14 +775,23 @@ def pure_name(label):
     return re.sub(r"(?:外部(?:群)?|\([0-9]+\))+$", "", text)
 
 
+def group_similarity(label, target):
+    actual, expected = pure_name(label), pure_name(target)
+    # Even a single different ordinal can pass 90% on a long title.
+    ordinal = r"([一二三四五六七八九十]+)群"
+    if not expected or re.findall(ordinal, actual) != re.findall(ordinal, expected):
+        return 0.
+    return SequenceMatcher(None, actual, expected, autojunk=False).ratio()
+
+
 def similar_group(label, target):
-    expected = pure_name(target)
-    return bool(expected) and SequenceMatcher(None, pure_name(label), expected, autojunk=False).ratio() >= .90
+    return group_similarity(label, target) >= .90
 
 
 def confirmed_result(px, reader, name, selection):
     """Count every visible candidate in the group section before allowing a click."""
     header = group_header(px, reader)
+    selection.update(section_y=header, rows=0, best=0)
     if not group_name(name) or header is None:
         return "no_section", None
     hits = []
@@ -766,7 +813,10 @@ def confirmed_result(px, reader, name, selection):
         if (line[0].box.left > 155 or max(word.box.right for word in line) >= 386
                 or any(abs(word.box.center[1]-y) > 10 for word in line)):
             return "structure", None
-        if similar_group(label, name):
+        score = group_similarity(label, name)
+        selection["rows"] += 1
+        selection["best"] = max(selection["best"], int(100*score))
+        if score >= .90:
             hits.append(Box(142, y-10, 167, y+11))
             selection["matches"] = len(hits)
             if len(hits) > 1:

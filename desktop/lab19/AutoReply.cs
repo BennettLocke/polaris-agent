@@ -510,8 +510,9 @@ sealed partial class Observer {
                 }
             }
             preview="";Update("verifying","已触发发送，正在核对输入框和失败标记");
-            for(int i=0;i<2;i++){
-                await Task.Delay(i==0?450:900);
+            // A mark first visible on V needs one more independently guarded frame.
+            for(int i=0;i<3;i++){
+                await Task.Delay(i==0?450:i==1?900:250);
                 var timer=System.Diagnostics.Stopwatch.StartNew();
                 string code="window_changed";
                 try{
@@ -537,6 +538,7 @@ sealed partial class Observer {
                                 BoundsOf(check.entry)==entry,"identity");
                         using(var latest=bound.Paint(3))Require(Same(latest,false),"window_changed");
                         if(i==0){Require(check.state=="clean","window_changed");code="observing";continue;}
+                        if(i==1&&check.state=="resample"){code="observing";continue;}
                         Require(check.state=="received","window_changed");
 #if LAB22
                         code="receipt_error";

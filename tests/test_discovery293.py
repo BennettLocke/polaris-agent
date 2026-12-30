@@ -371,3 +371,109 @@ def test_global_staff_compact_sync_and_night_takeover(sc,tmp_path):
     show(6,staff_only)
     show(6,staff_only)
     assert len(calls)==2
+
+
+@pytest.mark.parametrize("name,first", [
+    ("肆计包装一全能丝印对接群", "全能丝印"),
+    ("百鑫uv-肆计包装对接群", "百鑫uv"),
+    ("肆计包装-包茶对接群", "包茶对接"),
+    ("肆计包装-彩印对接群", "彩印对接"),
+    ("海风纸品", "海风纸品"),
+    ("长江包装材料采购群", "长江包装材料"),
+    ("远山印务—定制礼盒对接群", "定制礼盒"),
+    ("远山印务－定制礼盒对接群", "定制礼盒"),
+    ("远山印务_定制礼盒对接群", "定制礼盒"),
+    ("远山印务 定制礼盒对接群", "定制礼盒"),
+    ("肆计包装-星桥群", "星桥群"),
+    ("青松青松", "青松青松"),
+    ("ABCDEFGHIJKLMNOPQRSTUVWXYZ"[:24], "ABCDEFGHIJKL"),
+])
+def test_search_terms_are_distinct_and_fit_input(sc, name, first):
+    assert contract22.group_name(name)
+    terms = [sc.query_for(name, attempt) for attempt in range(4)]
+    assert terms[0] == first
+    assert len(set(terms)) == 4
+    for term in terms:
+        assert 2 <= len(term) <= 14 and term in name
+        assert sum(8 if c.isascii() else 15 for c in term) <= 101
+
+
+def test_search_only_prefix_and_group_numbers(sc):
+    assert sc.query_for("远山印务一全能丝印对接群", 0, ["远山印务-彩印", "远山印务_包茶"]) == "全能丝印"
+    assert sc.query_for("小群") == "小群"
+    assert sc.query_for("肆计包装-一品礼盒群") == "一品礼盒"
+    assert all("肆计包装" not in sc.query_for("肆计包装一全能丝印对接群", i)
+               for i in range(4))
+    assert sc.pure_name("肆计包装一群") == "肆计包装一群"
+    for prefix in ("肆计包装", "肆计包装定制供应商沟通"):
+        assert not sc.similar_group(prefix+"一群", prefix+"二群")
+        assert not sc.similar_group(prefix+"一群", prefix+"群")
+        assert not sc.similar_group(prefix+"一群（印刷）", prefix+"二群（印刷）")
+
+
+def test_job_rotation_only_on_terminal_miss(sc, tmp_path):
+    from test_desktop_editor36 import load_unit
+    from unittest.mock import Mock
+    name = "肆计包装一全能丝印对接群"
+    f = finder(sc, tmp_path)
+    dest = 87
+    f.q.schedule["directory"][str(dest)] = [name, "工作群", 1, False, []]
+    task = dict(id="first", room=dest, work_reminder=dict(formal=True, group=name, revision=1))
+    f.q.current = lambda: task
+    f.q.grant = Mock()
+    terms = []
+    def inspect(frame, ocr, op, step, session, panel, navigation):
+        terms.append(navigation[3])
+        return dict(state={"S":"search_box", "F":"search_focus", "Q":"no_match"}[op],
+                    section_y=76, rows=3, best=82)
+    unit = load_unit("PurchaseRooms", extra_scope=dict(inspect=inspect, single=lambda *a: False,
+                     PROBE=250, query_for=sc.query_for, json=json))
+    app = object.__new__(unit.PurchaseRooms)
+    app.outbox, app.finder, app.search_state, app.ocr = f.q, f, {}, None
+    frame = Obj(pixels=None, dpi=96, physical=lambda b:b, width=910)
+    for attempt in range(4):
+        task["id"] = "first"
+        term = sc.query_for(name, attempt)
+        assert app.task_route(task) == (dest, term)
+        assert app.navigate(frame, Obj(title=1), 3, task)[0]["query"] == term
+        terms.clear()
+        for op in "SFqqqQ":
+            app.search(frame, 0, dest, op, None)
+        assert terms == [term]*6 and f.q.grant.call_count == attempt+1
+        assert app.search(frame, 0, dest, "Q", None)["state"] == "anchor"
+        log = json.loads((tmp_path/"discovery293.json").read_text("utf8"))["recent"][-1]
+        assert log["attempt"] == attempt and log["result"] == "no_match"
+        assert (log["section_y"], log["rows"], log["best"]) == (76, 3, 82)
+        assert term not in str(log)
+        task["id"] = "other"
+        assert app.task_route(task) == (dest, "全能丝印")
+    assert app.search(frame, 1, dest, "S", None)["state"] == "search_box"
+    f.q.schedule["directory"][str(dest)][0] = "肆计包装一全能丝印对接二群"
+    assert app.search(frame, 1, dest, "F", None)["state"] == "revoked"
+
+
+def test_fixed_room_search_keeps_term_until_terminal_failure(sc, tmp_path):
+    from test_desktop_editor36 import load_unit
+    from unittest.mock import Mock
+    f = finder(sc, tmp_path)
+    task = dict(id="fixed", room=2)
+    f.q.current = lambda: task
+    f.q.grant = Mock()
+    inspection = Mock()
+    unit = load_unit("PurchaseRooms", extra_scope=dict(inspect=inspection, single=lambda *a: False,
+                     PROBE=250, query_for=sc.query_for, json=json))
+    app = object.__new__(unit.PurchaseRooms)
+    app.outbox, app.finder, app.search_state, app.ocr, app.readers = f.q, f, {}, None, {1, 2}
+    frame = Obj(pixels=None, dpi=96, physical=lambda b:b, width=910)
+    for attempt, result in [(0, "unstable"), (0, "result"), (0, "no_section"), (1, "no_match")]:
+        term = sc.query_for(contract22.TARGETS[1], attempt)
+        assert app.task_route(task) == (2, term)
+        assert app.navigate(frame, Obj(title=1), 3, task)[0]["query"] == term
+        for op, state in [("S", "search_box"), ("F", "search_focus"), ("q", "no_match"), ("Q", result)]:
+            if state == "unstable":
+                app.lookup_failure(1, 2, state)
+                continue
+            inspection.return_value = dict(state=state)
+            assert app.search(frame, 1, 2, op, None)["state"] == state
+            assert inspection.call_args.args[-1][3] == term
+    assert f.q.grant.call_count == 3

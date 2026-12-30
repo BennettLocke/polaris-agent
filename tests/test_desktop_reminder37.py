@@ -171,6 +171,9 @@ using System;
 class CheckReminderFormat {
     static void Require(bool ok, string msg){ if(!ok) throw new Exception(msg); }
     public static void Main(string[] args){
+        foreach(string separator in new[]{"-", "—", "－", "_", " "})
+            Require(PurchaseFormat.Duty("值班待跟进，远山印务"+separator+"星桥群有新消息，测试0123",4),"group separator");
+        Require(!PurchaseFormat.Duty("值班待跟进，远山印务@星桥群有新消息，测试0123",4),"group mention");
         string eve = args[0], night = args[1], morn = args[2], zero = args[3];
         for(int i=8;i<args.Length;i++) Require(PurchaseFormat.WorkReminder(args[i],1),"print "+i);
         Require(!PurchaseFormat.WorkReminder(args[8].Replace("1 笔","2 笔"),1),"print count");

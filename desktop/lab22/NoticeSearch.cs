@@ -169,9 +169,9 @@ sealed partial class Observer {
     }
     async Task SearchRoom(int dest,string query,bool bootstrap=false){
         if(dest<1||(dest>LastRoom&&dest!=250)||(bootstrap?active!=0||dest==250:active<1)||active>LastRoom||active==dest||Now<nextSearch[dest])return;
-        if(dest<=4)query=GroupName(dest);
+        if(dest<=4&&String.IsNullOrEmpty(query))query=GroupName(dest);
         else if(String.IsNullOrEmpty(query)||!System.Text.RegularExpressions.Regex.IsMatch(query,
-            @"\A[\u3400-\u9fffA-Za-z0-9（）()【】· _\-&+]{1,14}\z"))return;
+            @"\A[\u3400-\u9fffA-Za-z0-9（）()【】· _—－\-&+]{1,14}\z"))return;
         string why="";int matches=0,chosen=0;bool direct=false,reportUnstable=false;
         try{
             Update("search",dest==250?"检查群聊分类，私聊跳过":"正在定位会话");
