@@ -2,6 +2,7 @@
 
 import argparse
 import hmac
+import http.client
 import json
 import re
 import secrets
@@ -476,6 +477,71 @@ class Batch:
         return dict(result, 状态="分页已核齐", **summarize(rows, day(now)))
 
 
+FAILURES = (*ALERTS, "missing", "multiple", "stopped", "cooldown", "incomplete", "empty")
+
+
+def refresh(http, msg):
+    """One authenticated pull or completion. Never hold the batch lock across HTTPS."""
+    check(http.relay is not None and type(msg) is dict)
+    if not msg:
+        command = http.relay.post(None, refresh=True)
+        if not command:
+            return {}
+        check(type(command) is dict and set(command) == {"requested_at", "refresh_nonce"})
+        check(re.fullmatch("[0-9a-f]{32}", command["refresh_nonce"]))
+        integer(command["requested_at"], 1, 4102444799999)
+        with http.lock:
+            http.command = command
+            http.claimed_at = int(time.time() * 1000)
+        return command
+    with http.lock:
+        command = http.command
+        check(command and msg["command"] == command)
+        now = int(time.time() * 1000)
+        check(http.claimed_at <= now < http.claimed_at + 28000)
+        state = msg["state"]
+        result = {"command": command, "state": state}
+        if state in FAILURES:
+            check(set(msg) == {"command", "state"})
+            if state in ALERTS:
+                http.batch.accept({"alert": state}, now // 1000)
+                http.relay.offer(uplink.project({"alert": state}, now))
+        else:
+            check(state == "stable" and set(msg) == {"command", "state", "page"})
+            page = msg["page"]
+            check(type(page) is dict and page.get("filter") == "fusion")
+            stamp = page.pop("captured_at")
+            integer(stamp, http.claimed_at + 1, now)
+            check(page["state"] in ("orders", "visible", "zero"))
+            if page["state"] == "zero":
+                check(set(page) == {"filter", "session", "state"})
+                page["state"] = "empty"
+                snapshot = {
+                    "captured_at": stamp,
+                    "state": "complete",
+                    "count": 0,
+                    "page": 1,
+                    "rows": [],
+                }
+            else:
+                snapshot = None
+            # Only a validated post-reload document may replace a prior session.
+            batch = Batch()
+            check(batch.accept(page, now // 1000))
+            if http.batch.alert or http.batch.session == batch.session or http.batch.revision:
+                result["state"] = "conflict"
+            else:
+                result.update(claimed_at=http.claimed_at, reported_at=now)
+                result["snapshot"] = snapshot or uplink.project(page, stamp)
+                uplink.validate_wire(result["snapshot"])
+                http.batch = batch
+                # The passive relay must not keep retrying the retired document.
+                http.relay.latest = None
+        http.command = None
+    http.relay.post(result, refresh=True)
+    return {}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -530,7 +596,7 @@ class Handler(BaseHTTPRequestHandler):
         self.respond(200, html.encode(), "text/html")
 
     def do_POST(self):
-        if not self.local() or self.path != "/snapshot":
+        if not self.local() or self.path not in ("/snapshot", "/refresh"):
             return self.respond(403, reason="endpoint")
         if self.headers.get_all("Origin") != [self.server.origin]:
             return self.respond(403, reason="origin")
@@ -549,6 +615,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.respond(413, reason="size")
         try:
             msg = json.loads(self.rfile.read(size).decode())
+            if self.path == "/refresh":
+                reply = refresh(self.server, msg)
+                return self.respond(200, json.dumps(reply).encode(), reason="refresh")
             with self.server.lock:
                 now = int(time.time())
                 check(type(msg) is dict)
@@ -564,7 +633,9 @@ class Handler(BaseHTTPRequestHandler):
                 if self.server.relay and (accepted or self.server.batch.mixed):
                     self.server.relay.offer(uplink.project(msg, stamp, self.server.batch.mixed))
 
-        except (ValueError, RecursionError):
+        except (OSError, http.client.HTTPException):
+            return self.respond(503, reason="offline")
+        except (ValueError, RecursionError, KeyError, TypeError, AttributeError):
             return self.respond(400, reason="schema")
         reason = diagnostic_text(msg["diagnostic"]) if "diagnostic" in msg else "snapshot"
         self.respond(204 if accepted else 409, reason=reason if accepted else "batch_conflict")
@@ -576,6 +647,7 @@ def server(extension_id, port=0):
     http.origin = "chrome-extension://" + extension_id
     http.token = secrets.token_hex(32)
     http.batch = Batch()
+    http.command = None
     http.relay = None
     http.lock = threading.Lock()
     http.started = int(time.time())

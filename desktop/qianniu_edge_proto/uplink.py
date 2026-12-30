@@ -137,10 +137,14 @@ def sender(url, token_file):
     if not re.fullmatch("[A-Za-z0-9_-]{48}", key):
         raise ValueError("unpaired")
 
-    def post(s):
-        validate_wire(s)
+    def post(s, *, refresh=False):
+        if refresh:
+            body = {"op": "qianniuRefresh", "result": s}
+        else:
+            validate_wire(s)
+            body = {"op": "qianniuSnapshot", "snapshot": s}
         data = json.dumps(
-            {"station": "ec2b1005", "worker": "0.25.1", "op": "qianniuSnapshot", "snapshot": s},
+            {"station": "ec2b1005", "worker": "0.25.1", **body},
             ensure_ascii=False,
             separators=(",", ":"),
         ).encode()
@@ -153,8 +157,12 @@ def sender(url, token_file):
                 {"Authorization": "Bearer " + key, "Content-Type": "application/json"},
             )
             response = conn.getresponse()
-            if response.status != 200 or json.loads(response.read(512)).get("ok") is not True:
+            if response.status != 200:
                 raise OSError
+            reply = json.loads(response.read(512))
+            if reply.get("ok") is not True:
+                raise OSError
+            return reply.get("command")
         finally:
             conn.close()
 

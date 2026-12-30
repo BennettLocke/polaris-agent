@@ -188,7 +188,7 @@ def check_print_snapshot(s):
     if state in PRINT_WARNINGS:
         check(not s["page"] and not s["count"] and not s["rows"])
         return
-    check(s["page"] and s["count"])
+    check(s["page"] and (s["count"] or state == "complete"))
     for r in s["rows"]:
         check(type(r) is dict and set(r) == {"code", "sku", "qty", "printing"})
         check(type(r["code"]) is str and re.fullmatch("B[0-9]{3}", r["code"])

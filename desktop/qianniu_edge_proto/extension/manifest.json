@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "千牛待打印 · 只读清单",
-  "version": "1.1.1",
-  "permissions": ["storage"],
+  "version": "1.2.0",
+  "permissions": ["storage", "alarms", "tabs"],
   "host_permissions": ["http://127.0.0.1/*"],
   "background": {"service_worker": "worker.js"},
   "options_page": "options.html",

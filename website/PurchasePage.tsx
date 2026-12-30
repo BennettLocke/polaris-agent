@@ -163,7 +163,7 @@ async function request<T>(body?: object): Promise<T> {
     headers: { "Content-Type": "application/json", "X-Polaris-Admin": "1" },
     credentials: "same-origin",
     cache: "no-store",
-    signal: AbortSignal.timeout(12000),
+    signal: AbortSignal.timeout((body as {op?:string} | undefined)?.op==="qianniuPrintTest" ? 35000 : 12000),
   });
   const v = await r.json().catch(() => null);
   if (!r.ok || !v) throw Error(v?.error || "无法核实操作结果，请刷新通知记录。");
@@ -239,8 +239,8 @@ export function PurchaseContent({visible,tab,view,setBusy,management}:ContentPro
     if(busy||(question&&!window.confirm(question)))return false;
     wait(true);warn("");say("");gen.current++;
     try{
-      const result=await request<{completed?:number;skipped?:number}>(body);
-      say(result.completed===undefined?notice:`已完成 ${result.completed} 条，跳过 ${result.skipped} 条（状态变化或仍在发送）`);
+      const result=await request<{completed?:number;skipped?:number;nothing_to_print?:boolean}>(body);
+      say(result.nothing_to_print?"已核实待打印 0 单，无需发送":result.completed===undefined?notice:`已完成 ${result.completed} 条，跳过 ${result.skipped} 条（状态变化或仍在发送）`);
       return true
     }
     catch(e){warn((e as Error).message);return false}
@@ -796,10 +796,10 @@ function PrintPanel({data,busy,save,state}:{state:PrintState}&PanelProps) {
       <pre style={{whiteSpace:"pre-wrap",overflowWrap:"anywhere"}}>{state.preview_text}</pre>
       {!ready&&<p className="o-alert">B 工位离线或未上报千牛清单能力，暂不可试发。</p>}
       <div className="o-actions">
-        <button disabled={busy||dirty||!ready||!config.target_group||(state.warning&&!config.send_warnings)||data.paused}
+        <button disabled={busy||dirty||!ready||config.target_group!=="北极星测试群"||data.paused}
           onClick={()=>save({op:"qianniuPrintTest",revision:config.revision,confirmFormal:!data.rooms.some(r=>r.name===config.target_group)},"已加入队列，请核对发送记录",
-            "确认向「"+config.target_group+"」试发最新清单？\n"+state.preview_text)}>试发千牛清单</button>
-        <small>{dirty?"请先保存设置":!config.target_group?"尚未选择目标群":state.warning&&!config.send_warnings?"当前清单需核对，异常提醒已关闭":config.target_group}</small>
+            "确认静默刷新千牛并向北极星测试群试发刷新后的清单？最多等待 28 秒，0 单不发送。")}>试发千牛清单</button>
+        <small>{dirty?"请先保存设置":config.target_group!=="北极星测试群"?"试发仅限北极星测试群":config.target_group}</small>
       </div>
     </article>
     <article>

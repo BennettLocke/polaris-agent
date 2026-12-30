@@ -30,6 +30,7 @@ import insights35 as insights
 import reminder37 as reminder
 import bag_reminder
 import qianniu_print
+import qianniu_refresh
 import channel38 as channel38
 
 
@@ -1095,7 +1096,9 @@ def register(app, file, transaction, require):
             if op in ("dutySave","dutyTrial"):
                 with store(path) as db:
                     return jsonify(duty.configure(db,b,g.actor))
-            if op in ("qianniuPrintSave","qianniuPrintPreview","qianniuPrintTest"):
+            if op == "qianniuPrintTest":
+                return jsonify(qianniu_refresh.trial(path,b,g.actor))
+            if op in ("qianniuPrintSave","qianniuPrintPreview"):
                 with store(path) as db:
                     return jsonify(qianniu_print.admin(db,b,g.actor))
             if op in ("bagReminderSave","bagReminderPreview","bagReminderTest"):
@@ -1151,7 +1154,7 @@ def register(app, file, transaction, require):
         b = g.body
         require(
             b.get("worker") in ("0.25.0",VERSION)
-            and b.get("op") in ("editorEvent","checkTake","checkSubmit","observe35","scan25","qianniu","qianniuSnapshot","channel38","dutyNew","dutyCheck","dutyStop","poll", "take", "submit", "confirmed", "uncertain","found","missing","multiple","unresolved")
+            and b.get("op") in ("editorEvent","checkTake","checkSubmit","observe35","scan25","qianniu","qianniuSnapshot","qianniuRefresh","channel38","dutyNew","dutyCheck","dutyStop","poll", "take", "submit", "confirmed", "uncertain","found","missing","multiple","unresolved")
         )
         require(
             set(b)
@@ -1160,6 +1163,7 @@ def register(app, file, transaction, require):
                 else {"op","worker","station","room","id","tag","failure"} if b["op"]=="uncertain" and "failure" in b
                 else {"op","worker","station","room","id","tag","attempt"} if "attempt" in b and b["op"] in ("checkTake","take","missing","multiple","unresolved")
                 else {"op","worker","station","room","group","revision","config","events"} if b["op"]=="observe35"
+                else {"op","worker","station","result"} if b["op"]=="qianniuRefresh"
                 else {"op","worker","station","snapshot"} if b["op"]=="qianniuSnapshot"
                 else {"op","worker","station","eventId","result"} if b["op"]=="qianniu"
                 else {"op","worker","station","scan","events"} if b["op"]=="scan25"
@@ -1189,6 +1193,7 @@ def register(app, file, transaction, require):
                 if res.get("accepted"):
                     channel38.notify_worker()
                 return app.response_class(enc(res), mimetype="application/json")
+            if b["op"]=="qianniuRefresh":return jsonify(qianniu_refresh.exchange_at(path,b["result"]))
             with store(path) as db:
                 if b["op"]=="qianniuSnapshot":return jsonify(qianniu_print.receive(db,b["snapshot"]))
                 if b["op"]=="qianniu":return jsonify(qianniu_event(db,b))

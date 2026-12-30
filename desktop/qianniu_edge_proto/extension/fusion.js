@@ -298,7 +298,7 @@ function fusionReader() {
     return ids.get(value);
   }
   const snapshot = state => ({filter:"fusion", session, state});
-  return (doc, unstable = false) => {
+  return (doc, unstable = false, refreshing = false) => {
     const diag = {stage:"table", reason:"no_header",
       tablesCount:Math.min(999, doc.querySelectorAll("table").length),
       rowsCount:Math.min(9999, doc.querySelectorAll("tbody > tr").length)};
@@ -330,7 +330,12 @@ function fusionReader() {
           row.querySelector(".next-table-empty");
         if (placeholder && !pager?.page && !(pager?.total > 0) &&
             !pagers[0]?.querySelector(".next-pagination-item") &&
-            /^(暂无数据|暂无订单|无数据|暂无相关订单)?$/.test(label(row.cells[0]))) return report("empty", "empty_row");
+            /^(暂无数据|暂无订单|无数据|暂无相关订单)?$/.test(label(row.cells[0]))) {
+          if (refreshing && pager?.total === 0 &&
+              /^共0(?:条|笔|个订单|单|项)(?:[，,]?共0页)?$/.test(label(pagers[0].querySelector(".next-pagination-total"))))
+            return snapshot("zero");
+          return report("empty", "empty_row");
+        }
         return report("incomplete", "single_cell");
       }
       if (!pager) return report("incomplete", "no_pager");
