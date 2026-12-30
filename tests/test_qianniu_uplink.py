@@ -217,7 +217,8 @@ def test_full_chinese_page_fits_existing_request_limit(tmp_path):
     token = tmp_path / "mock.key"
     token.write_text("T" * 48)
     rows = [dict(MSG["rows"][0], order=i, sku="茶" * 80) for i in range(1, 16)]
-    wire = uplink.project(dict(MSG, rows=rows), NOW * 1000)
+    msg = dict(MSG, rows=rows, total=15)
+    wire = uplink.transport(uplink.project(msg, NOW * 1000), msg)
     with patch.object(uplink.http.client, "HTTPSConnection") as conn:
         response = conn.return_value.getresponse.return_value
         response.status = 200

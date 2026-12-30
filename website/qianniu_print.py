@@ -60,6 +60,8 @@ def millis():
 
 def receive(db, s, *, normalized=None):
     # Reject invalid wire values even when the browser or bridge was bypassed.
+    if isinstance(s, dict) and s.get("state") in ("blocked", "stopped"):
+        s = dict(s, state="error")
     s, source, total = split_print_upload(s)
     check(normalized is not None or s["state"] != "complete" or s["count"])
     check(all(r["sku"] != "规格待核" for r in s["rows"]), "请使用 unknown 标记缺失规格")

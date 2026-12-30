@@ -126,6 +126,8 @@ class PrintTests(unittest.TestCase):
             "qr",
             "slider",
             "captcha",
+            "blocked",
+            "stopped",
             "error",
             "conflict",
             "complete",

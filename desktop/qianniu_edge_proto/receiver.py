@@ -315,8 +315,12 @@ def checklist(summary):
         lines.append(summary["提示"])
     if "诊断" in summary:
         lines.append(diagnostic_text(summary["诊断"]))
+    if summary.get("结构原因"):
+        lines.append("结构原因 " + json.dumps(summary["结构原因"], sort_keys=True))
     if "当前页明细" in summary:
         lines.extend(summary["当前页明细"])
+    if summary.get("当前页明细"):
+        return "\n".join(lines)
     if "待打印包裹数" not in summary:
         return "\n".join(lines + ["需人工核对，暂不报总数。"])
     items = summary.get("包裹明细")
@@ -430,7 +434,11 @@ class Batch:
                     f"{code} {row['sku'] or '规格待核'} × {row['qty'] or '?'}（{labels[row['printing']]}）"
                 )
             total = page.get("total")
-            coverage = f"共 {total} 笔（未自动翻页）" if total else "分页总数待核对"
+            covered = page["page"] == 1 and total == len(codes)
+            suffix = "本页已读齐" if covered else "未自动翻页"
+            coverage = f"共 {total} 笔（{suffix}）" if total else "分页总数待核对"
+            if covered:
+                result["状态"] = "本页订单已读齐，仍需核对包裹"
             reasons = Counter()
             for row in page["rows"]:
                 if not row["sku"]:

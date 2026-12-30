@@ -110,6 +110,7 @@ test("title, variant, merchant metadata and price are independent of quantity", 
   }
   assert.deepEqual(item(["双罐礼盒","300×195×73","数量：4"]), {sku:"双罐礼盒 300×195×73",qty:4});
   assert.deepEqual(item(["茶叶礼盒","商家编码","internal","×","6"]), {sku:null,qty:6});
+  assert.deepEqual(item(["定制文字","不可外传","×2"]), {sku:null,qty:2});
   for (const unsafe of ["泡袋138-1234-5678","礼盒123456789012","礼盒https://example.com",
     "定制文字内容","印字内容","礼盒example.cn","促销特价礼盒"]) {
     assert.deepEqual(item([unsafe,"金色","x","1"]), {sku:"金色",qty:1});

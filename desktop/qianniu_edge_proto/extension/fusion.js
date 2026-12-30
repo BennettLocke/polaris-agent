@@ -200,7 +200,7 @@ function tokens(cell, product = false) {
   if (cell.querySelector("table")) throw Error();
   const walker = cell.ownerDocument.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
   const values = [];
-  let node;
+  let node, lastSku;
   while ((node = walker.nextNode())) {
     if (product && node.parentElement.closest(
       "script,style,button,textarea,[hidden],.remark,.buyer-note,.custom-text,.promotion,.merchant-code"
@@ -208,8 +208,12 @@ function tokens(cell, product = false) {
     let text = product ? node.nodeValue : node.nodeValue.normalize("NFKC").trim();
     if (product && node.parentElement.closest(".qty,.quantity,.item-quantity") &&
         /^[1-9]\d{0,2}件?$/.test(text.trim())) text = "数量:" + text.trim();
-    if (text.trim()) values.push(text);
-    if (values.length > 48 || text.length > 1024) throw Error();
+    if (!text.trim()) continue;
+    const sku = product && node.parentElement.closest(".sku,.product-sku,.goods-sku,.specification");
+    if (sku && sku === lastSku) values[values.length - 1] += text;
+    else values.push(text);
+    lastSku = sku;
+    if (values.length > 48 || values.at(-1).length > 1024) throw Error();
   }
   return values;
 }
@@ -245,6 +249,9 @@ function printToolItem(values) {
   }
   const qty = counts.length === 1 ? counts[0] : null;
   const safe = value => !/定制|刻字|印字|印刷内容|自定义|文案|赠言|寄语|促销|优惠|包邮|满减|领券|[a-z0-9]\.(?:com|cn|net|org)\b/i.test(value) && spec(value);
+  // A separate customization label makes the following free text untrusted too.
+  if (fields.some(v => /^(?:买家留言|备注|定制文字|刻字|印字|自定义|印刷内容|寄语)[:：]?$/.test(v.trim())))
+    return {sku:null, qty};
   const title = fields.length === 2 && safe(fields[0]);
   const variant = fields.at(-1);
   const dimension = /^\d+(?:\s*[×x*]\s*\d+){1,3}$/i.test(variant);
@@ -263,11 +270,11 @@ function printToolItems(cell) {
     !cell.contains(el.parentElement.closest(selector)));
   return (groups.length ? groups : [cell]).flatMap(group => {
     const values = tokens(group, true);
-    // Dimensions may span several text nodes inside a single SKU.
+    // The SKU wrapper disambiguates split dimensions from an adjacent count.
+    // Without a wrapper, only join parts with explicit measurement units.
     for (let i = 0; i + 2 < values.length; i++) {
       if (/\d(?:mm|cm)?$/i.test(values[i].trim()) && /^[×*x]$/i.test(values[i+1].trim()) &&
-          (/^\d+(?:mm|cm)$/i.test(values[i+2].trim()) ||
-           (/^\d+$/.test(values[i+2].trim()) && /^[×*x]/i.test(values[i+3]?.trim())))) {
+          /^\d+(?:mm|cm)$/i.test(values[i+2].trim())) {
         values.splice(i, 3, values.slice(i, i+3).join(""));
         i--;
       }

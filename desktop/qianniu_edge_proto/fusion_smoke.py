@@ -263,7 +263,7 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
                 document.querySelector('tbody tr td:nth-child(7)').innerHTML =
                   '<div class="goods-item"><span>茶叶泡袋</span><span>金色 55MM×150MM</span>' +
                   '<span>¥28.00</span><span>×2</span></div>' +
-                  '<div class="goods-item"><span>双罐礼盒</span><span>300×195×73</span>' +
+                  '<div class="goods-item"><span>双罐礼盒</span><span class="sku">300<b>×</b>195<b>×</b>73</span>' +
                   '<span class="custom-text">不可外传</span><span class="qty">3</span></div>';
                 document.querySelector('.next-pagination').innerHTML = '共 35 笔，1 / 2 页';
             }""")
