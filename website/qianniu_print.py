@@ -7,7 +7,7 @@ from datetime import datetime
 
 import purchase as p
 import reminder37 as shared
-from contract22 import ROOMS, check, check_print_snapshot, print_text, render
+from contract22 import ROOMS, check, print_text, render, split_print_upload
 
 KEY = "qianniuPrintReminder"
 DEFAULT = {
@@ -60,13 +60,23 @@ def millis():
 
 def receive(db, s, *, normalized=None):
     # Reject invalid wire values even when the browser or bridge was bypassed.
-    check_print_snapshot(s)
+    if isinstance(s, dict) and s.get("state") in ("blocked", "stopped"):
+        s = dict(s, state="error")
+    s, source, total = split_print_upload(s)
     check(normalized is not None or s["state"] != "complete" or s["count"])
     check(all(r["sku"] != "规格待核" for r in s["rows"]), "请使用 unknown 标记缺失规格")
     now = p.clock()
     raw = s["captured_at"]
     check(s["state"] != "missing" and raw >= 946684800000)
     old = p.cfg(db, "qianniuSnapshot")
+    page = p.cfg(db, "qianniuPage", {})
+    hidden = (
+        s["state"] == "hidden"
+        and source
+        and source == page.get("source")
+        and old
+        and old["state"] in ("visible", "complete")
+    )
     # Compare B timestamps before normalization so retries cannot renew a capture.
     previous = p.cfg(db, "qianniuSourceTime", old["captured_at"] if old else None)
     if old and raw <= previous:
@@ -74,12 +84,20 @@ def receive(db, s, *, normalized=None):
         replay = dict(s, captured_at=old["captured_at"], received_at=old["received_at"])
         if s["state"] == "stale":
             p.put(db, "qianniuSnapshot", replay)
+        elif hidden:
+            check(page["hidden"])
         else:
-            check(replay == old)
+            check(source == page.get("source", "") and total == page.get("total"))
+            check(replay == old and (not page.get("hidden") or old["state"] == "hidden"))
         return {"ok": True, "received_at": old["received_at"]}
     if normalized is None:
         now_ms = millis()
         check(raw <= now_ms + MAX_SKEW, CLOCK_ERROR)
+        if hidden:
+            # Advance only the replay watermark. Never extend either snapshot clock.
+            p.put(db, "qianniuSourceTime", raw)
+            p.put(db, "qianniuPage", dict(page, hidden=True))
+            return {"ok": True, "received_at": old["received_at"]}
         normalized = min(raw, now_ms)
         if old and normalized <= old["captured_at"]:
             # A slow B clock may follow a server-normalized refresh.
@@ -87,6 +105,7 @@ def receive(db, s, *, normalized=None):
     check(not old or normalized > old["captured_at"])
     s = dict(s, captured_at=normalized)
     p.put(db, "qianniuSourceTime", raw)
+    p.put(db, "qianniuPage", {"source": source, "hidden": s["state"] == "hidden", "total": total})
     p.put(db, "qianniuSnapshot", dict(s, received_at=now))
     return {"ok": True, "received_at": now}
 
@@ -101,6 +120,7 @@ def compose(db, cfg, now, test):
     stale = (
         not s
         or s["state"] == "stale"
+        or (p.cfg(db, "qianniuPage", {}).get("source") and now - captured >= 300)
         or not 0 <= now - captured < cfg["stale_minutes"] * 60
         or local(now).date() != local(captured).date()
     )
@@ -123,6 +143,17 @@ def compose(db, cfg, now, test):
     return payload, stale, data["state"] != "complete"
 
 
+def coverage(db, payload):
+    s = payload["qianniu_print"]
+    if s["state"] not in ("visible", "complete"):
+        return ""
+    total = p.cfg(db, "qianniuPage", {}).get("total")
+    if total is None:
+        return ""
+    suffix = "本页已读齐" if s["page"] == 1 and s["count"] == total else "未自动翻页"
+    return f"第 {s['page']} 页可见 {s['count']} 笔 / 共 {total} 笔（{suffix}）"
+
+
 def snapshot(db):
     cfg = settings(db)
     payload, stale, warning = compose(db, cfg, p.clock(), False)
@@ -131,6 +162,8 @@ def snapshot(db):
         "config": cfg,
         "groups": groups(db),
         "snapshot": p.cfg(db, "qianniuSnapshot"),
+        "hidden": p.cfg(db, "qianniuPage", {}).get("hidden", False),
+        "coverage": coverage(db, payload),
         "is_stale": stale,
         "warning": warning,
         "state": payload["qianniu_print"]["state"],
@@ -147,6 +180,10 @@ def enqueue(db, cfg, now, actor, test):
     job = None
     reason = ""
     try:
+        check(
+            payload["qianniu_print"]["state"] != "complete" or payload["qianniu_print"]["count"],
+            "没有待打印订单",
+        )
         check(not warning or cfg["send_warnings"], "数据需核对，请先允许发送异常或不全提醒")
         dest = resolve_destination(db, cfg)
         check(not p.cfg(db, "paused") and not p.center.session(db), "请先恢复普通队列")
@@ -251,6 +288,7 @@ def admin(db, b, actor):
         return {
             "ok": True,
             "preview_text": print_text(payload),
+            "coverage": coverage(db, payload),
             "is_stale": stale,
             "warning": warning,
         }

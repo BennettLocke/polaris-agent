@@ -240,7 +240,9 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
                     sku,
                 )
                 assert f"{expected or '规格待核'} × 2（快递单未打）" in read()
-                assert json.loads(payloads[-1])["rows"][0]["sku"] == expected
+                assert json.loads(payloads[-1])["rows"][0]["sku"] == (
+                    "示例包装 " + expected if expected else None
+                )
                 assert "internalSKU" not in payloads[-1] and "138-1234-5678" not in payloads[-1]
             sku = "坑涧肉桂-SJ00900;100个;55MM×150MM"
             decorated = (
@@ -250,11 +252,43 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
             )
             page.evaluate("html => document.body.innerHTML=html", decorated)
             visible = read()
-            assert f"B001 {sku} × 1（快递单未打）" in visible, visible
+            assert f"B001 示例包装 {sku} × 1（快递单未打）" in visible, visible
             msg = json.loads(payloads[-1])
             wire = project(msg, msg.pop("captured_at"))
             validate_wire(wire)
-            assert wire["rows"] == [{"code": "B001", "sku": sku, "qty": 1, "printing": "unprinted"}]
+            assert wire["rows"] == [
+                {"code": "B001", "sku": "示例包装 " + sku, "qty": 1, "printing": "unprinted"}
+            ]
+            page.evaluate("""() => {
+                document.querySelector('tbody tr td:nth-child(7)').innerHTML =
+                  '<div class="goods-item"><span>茶叶泡袋</span><span>金色 55MM×150MM</span>' +
+                  '<span>¥28.00</span><span>×2</span></div>' +
+                  '<div class="goods-item"><span>双罐礼盒</span><span class="sku">300<b>×</b>195<b>×</b>73</span>' +
+                  '<span class="custom-text">不可外传</span><span class="qty">3</span></div>';
+                document.querySelector('.next-pagination').innerHTML = '共 35 笔，1 / 2 页';
+            }""")
+            assert "共 35 笔（未自动翻页）" in read()
+            msg = json.loads(payloads[-1])
+            assert msg["total"] == 35 and msg["page"] == 1
+            assert "不可外传" not in payloads[-1]
+            wire = project(msg, msg.pop("captured_at"))
+            assert wire["count"] == 1 and wire["state"] == "visible"
+            assert [(r["code"], r["sku"], r["qty"]) for r in wire["rows"]] == [
+                ("B001", "茶叶泡袋 金色 55MM×150MM", 2),
+                ("B001", "双罐礼盒 300×195×73", 3),
+            ]
+            page.evaluate("""() => {
+                const row = document.querySelector("tbody tr");
+                const second = row.cloneNode(true);
+                second.cells[10].textContent = String(10 ** 9 + 8);
+                second.cells[6].firstElementChild.remove();
+                row.cells[6].lastElementChild.remove();
+                row.after(second);
+                document.querySelector('.next-pagination').innerHTML = '共 2 条，1 / 1 页';
+            }""")
+            assert "共 2 笔" in read()
+            msg = json.loads(payloads[-1])
+            assert project(msg, msg.pop("captured_at"))["state"] == "complete"
             page.evaluate(
                 "document.body.insertAdjacentHTML('beforeend','<div id=nocaptcha>滑块</div>')"
             )
@@ -262,7 +296,7 @@ with tempfile.TemporaryDirectory() as tmp, sync_playwright() as playwright:
             page.evaluate("document.body.dataset.block = 'login'")
             page.wait_for_timeout(750)
             assert [json.loads(p).get("alert") for p in payloads].count("slider") == 1
-            assert len(payloads) == 13
+            assert len(payloads) == 15
             stamps = [json.loads(raw)["captured_at"] for raw in payloads]
             assert stamps == sorted(stamps) and min(stamps) >= http.started * 1000
             for secret in ("虚构", "13812345678", "12345678901234", "987654321", "neverSend"):
