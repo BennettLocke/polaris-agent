@@ -381,11 +381,13 @@ def test_global_staff_compact_sync_and_night_takeover(sc,tmp_path):
 
 @pytest.mark.parametrize("name,first", [
     ("肆计包装一全能丝印对接群", "全能丝印"),
-    ("百鑫uv-肆计包装对接群", "百鑫"),
+    ("百鑫uv-肆计包装对接群", "百鑫uv-肆计包"),
+    ("钰联包装-肆计包装对接群", "钰联包装-肆计包"),
+    ("北极星测试群", "北极星测试群"),
     ("肆计包装-包茶对接群", "包茶"),
     ("肆计包装-彩印对接群", "彩印"),
     ("海风纸品", "海风纸品"),
-    ("A7星海uv—肆计包装对接群", "星海"),
+    ("A7星海uv—肆计包装对接群", "A7星海uv—肆计"),
     ("肆计包装·UV蓝鲸印务对接群", "蓝鲸印务"),
     ("North-UVFactory", "UVFa"),
     ("长江包装材料采购群", "长江包装材料"),
@@ -404,7 +406,7 @@ def test_search_terms_are_distinct_and_fit_input(sc, name, first):
     assert len(set(terms)) == 4
     for term in terms:
         assert 2 <= len(term) <= 14 and term in name
-        assert sum(8 if c.isascii() else 15 for c in term) <= 101
+        assert sum(8 if c.isascii() else 15 for c in term) <= 114
 
 
 def test_search_only_prefix_and_group_numbers(sc):
@@ -607,7 +609,7 @@ def test_unique_click_then_raw_title_controls_offer_and_grant(sc, tmp_path, chan
     gate, out = app.sample(frame,0)
     assert gate["state"]=="navigate" and gate["query"]=="百鑫" and out is None
     assert app.clicked(0,5)["state"]=="revoked"
-    for op in "SFQ":
+    for op in "SFq":
         hit = app.search(frame,0,5,op,None)
     assert hit["ticket"]==task["id"]
     assert not app.selected(task,5)
@@ -645,3 +647,52 @@ def test_unique_click_then_raw_title_controls_offer_and_grant(sc, tmp_path, chan
         assert app.authorize(5)["state"]=="expired"
         f.q.grant.assert_called_once_with(task,"checkTake")
     assert app.authorize(5)["state"]=="expired"
+
+
+@pytest.mark.parametrize("suffix,status", [
+    ("装对接群", "result"), ("…", "result"), ("...", "result"), ("…1群", "no_match"),
+])
+def test_wide_dropdown_offset_and_private_diagnostics(sc, monkeypatch, suffix, status):
+    monkeypatch.setattr(sc, "single", lambda *a: True)
+    px = np.zeros((405, 540, 3), np.uint8)
+    name = "钰联包装-肆计包装对接群"
+    def word(x, y, right, text, score):
+        return Obj(text=text, score=score, box=Box(x, y-8, right, y+8))
+    rows = [word(142,185,390,"无关隐私",.3), word(142,235,398,"钰联包装-肆计包"+suffix,.98),
+            word(400,235,443,"外部",.6), word(142,260,298,"灰字隐私",.75)]
+    def read(px, box):
+        return [w for w in rows if box.left <= w.box.left and w.box.right <= box.right
+                and box.top <= w.box.center[1] < box.bottom]
+    reader = Obj(read=read)
+    details = {}
+    assert sc.confirmed_result(px, reader, name, details)[0] == status
+    assert "隐私" not in str(details) and details["lines"][0]["reason"] == "empty"
+    assert details["lines"][2]["right"] == 443 and details["lines"][2]["y"] == 235
+    if suffix in ("…", "..."):
+        assert sc.confirmed_result(px, reader, name+"1群", {})[0] == "no_match"
+        assert sc.confirmed_result(px, reader, name, {}, [name+"甲"])[0] == "no_match"
+        rows.append(word(142,313,420,name,.98))
+        assert sc.confirmed_result(px, reader, name, {})[0] == "multiple"
+
+
+@pytest.mark.parametrize("merged", [True, False])
+def test_right_shortcut_is_not_a_group_number(sc, monkeypatch, merged):
+    monkeypatch.setattr(sc, "single", lambda *a: True)
+    name = "钰联包装-肆计包装对接群"
+    px = np.full((405, 540, 3), 255, np.uint8)
+    px[115:127,142:320] = 0
+    px[115:127,336:384] = 0
+    px[115:127,419:458] = 0
+
+    def read(px, box, single_line=False):
+        if not box.top <= 120 < box.bottom:
+            return []
+        word = Obj(text=name, score=.99, box=Box(142, 111, 320, 129))
+        if single_line:
+            assert box.right == 324
+            return [word]
+        if merged:
+            return [Obj(text=name+"(25)外部Ctri+1", score=.92, box=Box(142,111,458,129))]
+        return [word, Obj(text="Ctrl+1", score=.75, box=Box(419,111,458,129))]
+    assert sc.confirmed_result(px, Obj(read=read), name, {})[0] == "result"
+    assert sc.confirmed_result(px, Obj(read=read), name+"2", {})[0] == "no_match"

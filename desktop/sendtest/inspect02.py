@@ -243,7 +243,7 @@ def inspect(frame, reader, op, step, session=None, popup=None, navigation=None):
     key = (step, frame.width, frame.height, frame.dpi, bootstrap)
     if op == 'Q':
         if (not anchor or anchor[0] != key or frame.dpi != 96 or popup is None
-                or (popup.width, popup.height, popup.dpi) != (390, 405, 96)):
+                or (popup.width, popup.height, popup.dpi) not in ((390, 405, 96), (540, 405, 96))):
             return dict(state='anchor')
         geo = anchor[1]
     elif bootstrap:
@@ -317,14 +317,14 @@ def inspect(frame, reader, op, step, session=None, popup=None, navigation=None):
         selection={} if navigation is not None else None
         if navigation and len(navigation)==3:
             from scanner25 import confirmed_result
-            kind,box=confirmed_result(popup.pixels,reader,names[target-1],selection)
+            kind,box=confirmed_result(popup.pixels,reader,names[target-1],selection,names.values())
         else:
             kind, box = search_result(popup.pixels, reader, names[target-1], names,selection)
         if selection is not None:
             payload.update(selection)
         if box is None:
             return dict(state=kind, **(selection or {}))
-        right=388 if navigation else 362
+        right=popup.width-2 if navigation else 362
         return point(kind, Box(135, box.top-3, right, box.bottom+3), box.center)
     if op == 'V':
         kind, box = outgoing(px, geo, reader, marker)

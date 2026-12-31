@@ -1648,14 +1648,15 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                     or self.search_state["binding"] != self.binding(current,dest)):
                 return {"state": "revoked"}
         if op == "q":
-            # Pure observation. Never consume F or publish an intermediate miss.
-            probe = inspect(frame, self.ocr, "Q", 3, self.search_state.copy(), panel, navigation)
-            if probe["state"] == "multiple":
-                self.search_state["multiple"] = True
-            return probe
-        answer=inspect(frame,self.ocr,op,3,self.search_state,panel,navigation)
-        if op == "Q" and self.search_state.get("multiple"):
-            answer = {"state": "multiple", **{k: answer.get(k) for k in ("section_y","rows","best")}}
+            # Only a miss needs a second frame. Commit hits (including ambiguity)
+            # with the normal Q checks, without running OCR twice on the same pixels.
+            answer = inspect(frame, self.ocr, "Q", 3, self.search_state.copy(), panel, navigation)
+            if answer["state"] in ("no_match", "no_section"):
+                return answer
+            self.search_state.pop("focus", None)
+            op = "Q"
+        else:
+            answer=inspect(frame,self.ocr,op,3,self.search_state,panel,navigation)
         if g and f and f.pending_visit and not task:
             state=answer["state"]
             if (op=="S" and state=="search_box" and dest!=PROBE and dest in f.hints
@@ -1674,7 +1675,8 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                 f.finish_visit(state if state in ("structure","name_count","no_match","no_section","title") else "changed")
         if f and (op=="Q" or (not task and answer["state"] not in ("search_box","search_focus"))):
             f.record(op,room=dest,result=answer["state"],attempt=self.search_state.get("attempt",0),
-                     section_y=answer.get("section_y"),rows=answer.get("rows",0),best=answer.get("best",0))
+                     section_y=answer.get("section_y"),rows=answer.get("rows",0),best=answer.get("best",0),
+                     lines=answer.get("lines",[]) if answer["state"]!="result" else [])
         if op=="Q" and dest==PROBE:
             if answer["state"]=="result":
                 f.proved(f.probe)

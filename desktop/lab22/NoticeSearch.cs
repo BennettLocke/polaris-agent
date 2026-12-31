@@ -21,7 +21,7 @@ sealed partial class Observer {
         uint pid;
         Require(owner!=IntPtr.Zero&&GetWindowThreadProcessId(owner,out pid)!=0&&pid==bound.Pid,
             "搜索浮窗被遮挡。");
-        int bottom=Math.Min(380,bound.H-10);
+        int left=81,top=63,right=466,bottom=Math.Min(380,bound.H-10);
         if(owner!=bound.Handle){
             var pos=new Point(0,0);
             var r=new Rect();
@@ -29,9 +29,12 @@ sealed partial class Observer {
                 Math.Abs(pos.X-origin.X-76)<=18&&Math.Abs(pos.Y-origin.Y-54)<=18&&
                 r.right>=385&&r.right<=445&&r.bottom>=172&&r.bottom<=bound.H-24,
                 "未确认搜索浮窗边界。");
+            left=Math.Max(left,pos.X-origin.X);
+            top=Math.Max(top,pos.Y-origin.Y);
+            right=pos.X-origin.X+r.right;
             bottom=Math.Min(405,pos.Y-origin.Y+r.bottom-6);
         }
-        Rectangle crop=Rectangle.FromLTRB(81,63,389,bottom);
+        Rectangle crop=Rectangle.FromLTRB(left,top,right,bottom);
         Require(crop.Height>=150&&crop.Right<bound.W,"浮窗尺寸不符。");
         foreach(int y in Enumerable.Range(0,(crop.Height+7)/8))
             for(int x=crop.Left;x<crop.Right;x+=12){
@@ -53,57 +56,42 @@ sealed partial class Observer {
     async Task<Frame> SearchStep(int dest,char op,string state,bool bootstrap,IntPtr focus=default(IntPtr)){
 
         CheckObserver();CheckNow();
-        using(var panel=op=='Q'?new Bitmap(390,405):null)
+        using(var panel=op=='Q'?new Bitmap(540,405):null)
         using(var b=bound.Paint(3)){
             Require(SearchSame(b,bootstrap),"screen");
+            Frame answer=null;
             if(panel!=null){
-                // Compare the entire owned result area, including potential second matches.
-                byte[] previous=null;
-                var area=new Rectangle(81,63,308,342);
-                for(int sample=0;sample<8;sample++){
-                    await Task.Delay(sample==0?450:250);
+                // Probe once after rendering. Only a miss needs another capture.
+                for(int sample=0;sample<2;sample++){
+                    await Task.Delay(sample==0?800:250);
                     CheckNow();
                     Require(Front()&&FocusedControl()==focus,"query-focus");
                     using(var latest=bound.Paint(3)){
                         Require(SearchSame(latest,bootstrap),"changed");
                         var owner=Overlay(panel);
-                        // WeCom may create its dropdown after the first main-window frame.
-                        if(popup==bound.Handle&&owner!=bound.Handle)previous=null;
-                        else Require(popup==IntPtr.Zero||popup==owner,"owner");
+                        Require(popup==IntPtr.Zero||popup==bound.Handle||popup==owner,"owner");
                         popup=owner;
-                        var pixels=Pixels(panel,area);
-                        if(previous!=null&&pixels.SequenceEqual(previous)){
-                            if(sample>=6)break;
-                            var probe=await Call('q',active,dest,latest,false,panel);
-                            CheckNow();
-                            Require(Front()&&FocusedControl()==focus,"query-focus");
-                            if(probe.state=="result"||probe.state=="multiple")break;
-                        }
-                        previous=pixels;
+                        using(var graphics=Graphics.FromImage(b))graphics.DrawImageUnscaled(latest,0,0);
                     }
-                    Require(sample<7,"unstable");
-                }
-                using(var latest=bound.Paint(3)){
-                    Require(SearchSame(latest,bootstrap)&&Overlay(panel)==popup&&
-                        previous.SequenceEqual(Pixels(panel,area)),"unstable");
-                    using(var graphics=Graphics.FromImage(b))graphics.DrawImageUnscaled(latest,0,0);
+                    if(sample==1)break;
+                    var probe=await Call('q',active,dest,b,false,panel);
+                    CheckNow();
+                    Require(Front()&&FocusedControl()==focus,"query-focus");
+                    if(probe.state!="no_match"&&probe.state!="no_section"){answer=probe;break;}
                 }
             }
             if(panel!=null)Require(Front()&&FocusedControl()==focus,"query-focus");
-            var answer=await Call(op,active,dest,b,false,panel);
+            if(answer==null)answer=await Call(op,active,dest,b,false,panel);
             CheckNow();
             if(panel!=null)Require(Front()&&FocusedControl()==focus,"query-focus");
             Require(answer.state==state||(op=='S'&&answer.state=="sidebar"),op+"-"+answer.state);
             Require(answer.group==active&&answer.dest==dest&&BoundsOf(answer.title)==head&&
                 (bootstrap?answer.entry==null:BoundsOf(answer.entry)==entry),"identity");
             var box=BoundsOf(answer.guard);
-            using(var fresh=op=='Q'?new Bitmap(390,405):null)
+            using(var fresh=op=='Q'?new Bitmap(540,405):null)
             using(var now=bound.Paint(3)){
                 Require(SearchSame(now,bootstrap),"changed");
-                if(fresh!=null){
-                    var area=new Rectangle(81,63,308,342);
-                    Require(Overlay(fresh)==popup&&Pixels(panel,area).SequenceEqual(Pixels(fresh,area)),"unstable");
-                }
+                if(fresh!=null)Require(Overlay(fresh)==popup,"owner");
                 var prev=Pixels(panel??b,box);var curr=Pixels(fresh??now,box);
                 Require(op=='F'?SameEntry(prev,curr,box.Width):prev.SequenceEqual(curr),"unstable");
             }
@@ -129,16 +117,16 @@ sealed partial class Observer {
         if(popup==IntPtr.Zero)return false;
         if(popup!=bound.Handle)return IsWindowVisible(popup);
         if(inlineSection==null||!Front())return false;
-        using(var panel=new Bitmap(390,405))
+        using(var panel=new Bitmap(540,405))
             return Overlay(panel)==popup&&inlineSection.SequenceEqual(Pixels(panel,sectionBand));
     }
     void ClickResult(Frame hit){
         var point=new Point(hit.x,hit.y);
         var zone=BoundsOf(hit.guard);
-        Require(zone.Left>=132&&zone.Right<=389&&zone.Top>=90&&zone.Bottom<405&&
+        Require(zone.Left>=132&&zone.Right<=540&&zone.Top>=90&&zone.Bottom<405&&
             zone.Contains(point)&&ClientToScreen(bound.Handle,ref point),"result");
         if(popup==bound.Handle){
-            using(var panel=new Bitmap(390,405)){
+            using(var panel=new Bitmap(540,405)){
                 Require(Overlay(panel)==popup,"owner");
                 sectionBand=zone;
                 inlineSection=Pixels(panel,sectionBand);
@@ -218,19 +206,24 @@ sealed partial class Observer {
     }
     bool ClearSearch(IntPtr focus){
         if(focus==bound.Handle){
-            // Only called after clicking (134,38). Check the focused white
-            // search band before any global input, including during cleanup.
+            // The Qt edit shares the main HWND. Dispatch only to the verified
+            // search band. Global SendInput would also change GetLastInputInfo.
             CheckNow();
             if(!SearchFocus(focus)||!SearchBandActive())return false;
-            uint before=Lab.Tick(),when=unchecked((uint)Environment.TickCount);
-            if(when==0||when==before)when=unchecked(before+1);
-            var pos=Cursor.Position;
-            var keys=ClearAttemptKeys(when,false);
-            if(!SearchFocus(focus)||Lab.Tick()!=before)return false;
-            uint sent=SendInput((uint)keys.Length,keys,Marshal.SizeOf(typeof(Stroke)));
+            IntPtr ignored;
+            // Move to the end, then erase at most one search field. F independently
+            // verifies the empty field before we insert any query characters.
+            for(int i=0;i<=24;i++){
+                CheckNow();
+                int vk=i==0?35:8;
+                if(!SearchFocus(focus)||
+                   SendMessageTimeout(focus,0x100,(IntPtr)vk,(IntPtr)1,0x22,400,out ignored)==IntPtr.Zero||
+                   SendMessageTimeout(focus,0x101,(IntPtr)vk,new IntPtr(unchecked((int)0xC0000001)),0x22,400,out ignored)==IntPtr.Zero)
+                    return false;
+            }
             System.Threading.Thread.Sleep(80);
-            return guard.RecordSyntheticInput(before,when,Lab.Tick(),pos,Cursor.Position,Now,"search-clear")&&
-                sent==keys.Length&&SearchFocus(focus);
+            CheckNow();
+            return SearchFocus(focus);
         }
         IntPtr result;
         // EM_SETSEL, WM_CLEAR, WM_GETTEXTLENGTH. Never read the old text.
@@ -307,7 +300,10 @@ sealed partial class Observer {
             popup=IntPtr.Zero;
             var hit=await SearchStep(dest,'Q',"result",bootstrap,focus);
             Require(dest!=250,"probe-only");
-            matches=hit.matches;Require(matches==1&&SearchFocus(focus),"no-unique-match");
+            matches=hit.matches;Require(matches==1,"no-unique-match");
+            // A long query can move the caret outside the empty-field bounds.
+            // No more typing here. Pin the focused HWND and the owned result row.
+            Require(Front()&&focus==FocusedControl(),"query-focus");
             ClickResult(hit);chosen=1;ticket=hit.ticket;
             await Task.Delay(120);
             Update("switch","核对搜索结果标题");

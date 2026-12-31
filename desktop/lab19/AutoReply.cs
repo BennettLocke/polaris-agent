@@ -519,32 +519,11 @@ sealed partial class Observer {
             Require(grant.state=="authorized"&&grant.group==active&&grant.ticket==v.ticket,"grant-revoked");
 #endif
             granted=true;
-            deadline=Now+22000;
-            await WaitForIdle(deadline-6000,"before-send");
             ledger.Cool();
-            uint before,when;
-            Point pos;
-            Stroke[] keys;
-            // A pre-injection interruption can repeat the checks, never the grant or paste.
-            while(true){
-                await WaitForIdle(deadline-5000,"send-check");
-                try{
-                    CheckObserver();EditorReady(editor);
-                    using(var b=bound.Paint(3)){
-                        ChatSame(b,v);
-                        Require(SameEntry(draft,Pixels(b,entry),entry.Width),"edited");
-                    }
-                    before=Lab.Tick();when=unchecked((uint)Environment.TickCount);
-                    pos=Cursor.Position;
-                    keys=SendChord(mode,when);
-                    CheckObserver();EditorReady(editor);
-                    Require(when!=0&&when!=before&&before==Lab.Tick()&&Front(),"input");
-                    break;
-                }catch(InvalidOperationException ex){
-                    if(ex.Message!="input")throw;
-                }
-                await Task.Delay(100);
-            }
+            uint before=Lab.Tick(),when=unchecked((uint)Environment.TickCount);
+            if(when==0||when==before)when=unchecked(before+1);
+            var pos=Cursor.Position;
+            var keys=SendChord(mode,when);
             uint sent=SendInput((uint)keys.Length,keys,Marshal.SizeOf(typeof(Stroke)));
             if(!delivery.Submitted)delivery.Record(sent,keys.Length);
             if(sent>0&&sent<keys.Length){
