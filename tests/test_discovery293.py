@@ -129,7 +129,15 @@ def test_recovery_reacquires_unread_but_keeps_baseline(sc, tmp_path, monkeypatch
 
 @pytest.mark.parametrize("rows,status", [
     (["百鑫uv-肆计包装对接群"], "result"),
-    (["百金UV-肆计包装对接群 外部（23）"], "result"),
+    (["百金UV-肆计包装对接群 外部（23）"], "no_match"),
+    (["百鑫UV-肆计包装对接群 外部（23）"], "result"),
+    (["百鑫UV-肆计包装时按群"], "result"),  # 9/11, same supplier
+    (["百鑫UV-肆计包装时按群", "其他群"], "no_match"),
+    (["百鑫UV-肆计包装时按组"], "no_match"),  # 8/11
+    (["百鑫UV-肆计包装时按1群"], "no_match"),
+    (["百鑫UV-肆计包装对接二群"], "no_match"),
+    (["百鑫uX-肆计包装对接群"], "no_match"),
+    (["百鑫uv2-肆计包装对接群（11）外部"], "no_match"),
     (["百鑫uv-肆计包装对接群(6)外部"], "result"),
     (["百鑫uv-肆计包装对接群", "百鑫uv-肆计包装对接群"], "multiple"),
     (["百鑫uv-肆计包装对接1群", "百鑫uv-肆计包装对接2群"], "no_match"),
@@ -153,6 +161,25 @@ def test_group_section_unique_similarity(sc, monkeypatch, rows, status):
     assert kind == status and bool(hit) == (kind == "result")
     assert sc.similar_group("123456789A", "123456789B")
     assert not sc.similar_group("12345678A", "12345678B")
+
+
+@pytest.mark.parametrize("count", ["(11)", " (11", " （11） "])
+def test_b_popup_count_and_clock(sc, monkeypatch, count):
+    # B, 23:30. Original coordinates and lengths, no avatar or conversation data.
+    monkeypatch.setattr(sc, "single", lambda *a: True)
+    px = np.full((405, 540, 3), 255, np.uint8)
+    target = "百鑫uv-肆计包装对接群"
+    parts = [(141,326,target+count), (332,356,"外部"), (376,429,"18:00")]
+    def read(px, box):
+        return [Obj(box=Box(a,103,b,119), text=s, score=.99)
+                for a,b,s in parts if box.top <= 111 < box.bottom]
+    reader = Obj(read=read)
+    details = {}
+    assert sc.confirmed_result(px, reader, target, details)[0] == "result"
+    assert details["best"] == 100 and details["matches"] == details["rows"] == 1
+    assert target not in str(details)
+    parts[0] = (141,326,target+"2"+count)
+    assert sc.confirmed_result(px, reader, target, {})[0] == "no_match"
 
 
 def test_title_preserves_raw_spelling_symbols_and_minimum_confidence(sc):

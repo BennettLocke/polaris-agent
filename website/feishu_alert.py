@@ -109,14 +109,21 @@ class Rejected(Exception):
     """Only allow known field names and numeric codes into persistent diagnostics."""
 
 
+class SmsQuotaExhausted(Rejected):
+    """Feishu explicitly rejected SMS acceleration without consuming a send."""
+
+
 def rejection(value, status=None):
     details = []
+    error_type = Rejected
     if status is not None:
         details.append(f"http={status}")
     if isinstance(value, dict):
         code = value.get("code")
         if type(code) is int and 0 <= code <= 999999999:
             details.append(f"code={code}")
+            if code == 230024:
+                error_type = SmsQuotaExhausted
         error = value.get("error")
         fields = error.get("field_violations") if isinstance(error, dict) else None
         if isinstance(fields, list):
@@ -126,7 +133,7 @@ def rejection(value, status=None):
                     details.append(f"field={field}")
         if isinstance(value.get("data"), dict) and value["data"].get("invalid_user_id_list"):
             details.append("invalid_user_id_list")
-    return Rejected(" ".join(details) or "invalid_response")
+    return error_type(" ".join(details) or "invalid_response")
 
 
 class Feishu:
@@ -192,7 +199,10 @@ class Feishu:
         return mid
 
     def sms(self, mid):
-        self.call("im/v1/messages/" + mid + "/urgent_sms?" + urlencode({"user_id_type": self.kind}),
+        self.urgent(mid, "urgent_sms")
+
+    def urgent(self, mid, operation):
+        self.call(f"im/v1/messages/{mid}/{operation}?" + urlencode({"user_id_type": self.kind}),
                   {"user_id_list": [self.receiver]}, method="PATCH")
 
 
@@ -297,10 +307,16 @@ def tick(db, client, now):
             mid = client.card(str(uid), level, summary, title=title)
         else:
             operation = "urgent_sms"
-            client.sms(row["first_id"] if step == 1 else row["last_id"])
+            target = row["first_id"] if step == 1 else row["last_id"]
+            try:
+                client.sms(target)
+            except SmsQuotaExhausted:
+                operation = "urgent_app"
+                client.urgent(target, operation)
+                reason = "urgent_sms code=230024 urgent_app"
     except Exception as exc:  # noqa: BLE001 - isolate each incident without logging response bodies
         # PATCH has no idempotency key. A dropped response is not a known rejection.
-        status = "unknown" if operation == "urgent_sms" and not isinstance(exc, (Rejected, HTTPError)) else "failed"
+        status = "unknown" if operation in ("urgent_sms", "urgent_app") and not isinstance(exc, (Rejected, HTTPError)) else "failed"
         detail = str(exc) if isinstance(exc, Rejected) else type(exc).__name__
         reason = f"{operation} {detail}"
         logger.error("飞书告警失败 source=%s step=%d attempt=%d %s", source, step, attempt, reason)

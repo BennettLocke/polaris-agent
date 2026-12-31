@@ -230,6 +230,12 @@ sealed partial class Observer {
         restore=ime;
         Require(ImeCommand(ime,6,0,out open)&&ImeCommand(ime,5,0,out open)&&open==IntPtr.Zero,"ime_busy");
     }
+    static void RestoreIme(IntPtr editor,IntPtr restoreIme){
+        if(restoreIme!=IntPtr.Zero&&ImmGetDefaultIMEWnd(editor)==restoreIme){
+            IntPtr ignored;
+            ImeCommand(restoreIme,6,1,out ignored);
+        }
+    }
     static bool ImeIdle(int bytes){return bytes==0||bytes==-1;} // empty or IMM_ERROR_NODATA
     void EditorReady(IntPtr editor){
         CheckNow();
@@ -428,6 +434,26 @@ sealed partial class Observer {
         }catch(Exception){return false;}
     }
 #endif
+    // Post-submit only. Re-sample pixels and focus, never input or receipt RPCs.
+    async Task<Bitmap> VerificationFrame(IntPtr editor,long deadline){
+        for(int attempt=0;;attempt++){
+            CheckObserver();
+            try{
+                // Avoid triggering a five-second human-input hold on a foreground flash.
+                Require(Front(),"window_changed");
+                EditorReady(editor);
+                var frame=bound.Paint(3);
+                try{
+                    Require(frame!=null&&title.SequenceEqual(Pixels(frame,head)),"window_changed");
+                    return frame;
+                }catch{if(frame!=null)frame.Dispose();throw;}
+            }catch(InvalidOperationException e){
+                if((e.Message!="window_changed"&&e.Message!="editor_focus_lost")||
+                    attempt>=2||Now+160>=deadline)throw;
+            }
+            await Task.Delay(160);
+        }
+    }
     async Task<bool> AutoReply(Frame v){
 #if LAB22
         int attempt=0;
@@ -563,9 +589,7 @@ sealed partial class Observer {
                 var timer=System.Diagnostics.Stopwatch.StartNew();
                 string code="window_changed";
                 try{
-                    CheckObserver();EditorReady(editor);
-                    using(var b=bound.Paint(3)){
-                        Require(b!=null&&title.SequenceEqual(Pixels(b,head)),"window_changed");
+                    using(var b=await VerificationFrame(editor,deadline)){
                         code="submit_timeout";
                         Require(Now<deadline,code);
 #if LAB22
@@ -615,10 +639,7 @@ sealed partial class Observer {
             throw new InvalidOperationException("submit_timeout");
         }catch(Exception error){failure=error;}
         finally{
-            if(restoreIme!=IntPtr.Zero&&ImmGetDefaultIMEWnd(editor)==restoreIme){
-                IntPtr ignored;
-                ImeCommand(restoreIme,6,1,out ignored);
-            }
+            RestoreIme(editor,restoreIme);
         }
         preview="";
         bool submitted=delivery.Submitted,cleared=false;

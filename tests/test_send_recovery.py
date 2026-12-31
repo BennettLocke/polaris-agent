@@ -68,7 +68,10 @@ class Observer {
     bool SelectionLive(){return Front();}
     bool ComposerFocus(IntPtr e,int field){return Front();}
     bool HotkeyHeld(){return false;}
-    bool Front(){return !(scenario=="lost"&&sends>0||scenario=="predraft"&&pastes>0);}
+    int blips;
+    bool roundTwo;
+    bool Flash(string kind){return scenario==kind&&roundTwo&&checks==1&&blips++<2;}
+    bool Front(){return !Flash("foreground")&&!(scenario=="lost"&&sends>0||scenario=="predraft"&&pastes>0);}
     bool Quiet(){return guard.Sample(Lab.Tick(),cursor,false,true,Now);}
     void CheckNow(){Require(Quiet()&&Front(),"input");}
     void Require(bool ok,string error){if(!ok)throw new InvalidOperationException(error);}
@@ -79,7 +82,11 @@ class Observer {
     bool NoticeInputReady(){return scenario!="clip";}
     Task RecoverForegroundDedicated(){return Task.FromResult(true);}
     IntPtr FocusedControl(){return new IntPtr(1);}
-    void EditorReady(IntPtr e){CheckNow();}
+    void EditorReady(IntPtr e){
+        CheckNow();
+        if(Flash("focus"))throw new InvalidOperationException("editor_focus_lost");
+    }
+    void RestoreIme(IntPtr e,IntPtr i){}
     void PauseIme(IntPtr e,ref IntPtr i){}
     IntPtr ImmGetDefaultIMEWnd(IntPtr e){return IntPtr.Zero;}
     void ImeCommand(IntPtr e,int k,int v,out IntPtr z){z=IntPtr.Zero;}
@@ -88,7 +95,10 @@ class Observer {
     bool Same(Bitmap b,bool checkChat=true){return scenario!="dirty"||sends==0;}
     bool SameEntry(byte[] a,byte[] b,int width){return a.SequenceEqual(b);}
     bool Changed(){return scenario=="chatter" || sends>0 && (scenario=="before"||scenario=="received"||(scenario=="retained"&&sends>1));}
-    byte[] Pixels(Bitmap b,int field){return new[]{(byte)(field==2&&Changed()?9:field)};}
+    byte[] Pixels(Bitmap b,int field){
+        bool wrong=field==1&&(Flash("title")||scenario=="wrong"&&roundTwo&&checks==1);
+        return new[]{(byte)(wrong||field==2&&Changed()?9:field)};
+    }
     void Audit(Frame f,string a,string cause="",bool submitted=false,bool cleared=false){
         Console.WriteLine(scenario+" "+Now+" "+a+" "+cause);
         if(a=="confirmed")confirmed++;
@@ -109,7 +119,9 @@ class Observer {
             checks++;
             if(scenario=="timeout"&&op=='V')Now+=14000;
             answer.state=op=='H'?"clean":"received";
-            if(scenario=="transient"){
+            if(" title foreground focus wrong ".Contains(" "+scenario+" ")){
+                blips=0;
+            }else if(scenario=="transient"){
                 if(checks==1)answer.state="busy";
             }else if(scenario=="flash"||scenario=="late"){
                 if(checks==2)answer.state="resample";
@@ -136,6 +148,7 @@ class Observer {
     }
     Task Delay(int ms){
         Now+=ms;
+        if(ms==900&&sends>0)roundTwo=true;
         if(scenario=="before"&&ms==260)cursor.X+=10;
         if(scenario=="moving"&&sends>0)cursor.X+=10;
         return Task.FromResult(true);
@@ -161,6 +174,8 @@ class Observer {
         Require(File.Exists(Service28.Pending)==stopped,"marker");
         Require(Now<35000,"bounded");
         if(!pre)Require(firstSend==grantAt,"delay after grant");
+        if(" title foreground focus ".Contains(" "+mode+" "))Require(checks==2,"duplicate OCR");
+        if(mode=="wrong")Require(checks==1,"wrong title");
         if(mode=="received")Require(checks==2&&Now-firstSend>=5000,"readback");
         if(mode=="late"||mode=="flash"||mode=="transient")Require(checks==3,"resample");
         if(isolate){
@@ -181,8 +196,8 @@ class Observer {
         }
     }
     static void Main(){try{
-        foreach(string mode in new[]{"before","received","flash","chatter","transient"})new Observer().Run(mode,true,false);
-        foreach(string mode in new[]{"red","retained","timeout","late","dirty","stuck","moving","layout","lost"})new Observer().Run(mode,false,true);
+        foreach(string mode in new[]{"before","received","flash","chatter","transient","title","foreground","focus"})new Observer().Run(mode,true,false);
+        foreach(string mode in new[]{"wrong","red","retained","timeout","late","dirty","stuck","moving","layout","lost"})new Observer().Run(mode,false,true);
         foreach(string mode in new[]{"offline","predraft","once","clip"})new Observer().Run(mode,false,false);
         }catch(Exception e){Console.WriteLine(e.Message);Environment.Exit(1);}
     }
@@ -325,6 +340,9 @@ class Observer {
         }
         return new[]{(byte)(open?1:0)};
     }
+    bool paused;
+    void PauseIme(IntPtr e,ref IntPtr i){paused=true;i=e;}
+    void RestoreIme(IntPtr e,IntPtr i){Require(e==i,"IME owner");paused=false;}
     string field="stale-English-UV",mode,selectedTicket;
     void Require(bool ok,string error){if(!ok)throw new InvalidOperationException(error);}
     void Update(string phase,string message,string why=""){}
@@ -380,7 +398,7 @@ class Observer {
                 if(op==0x100&&w.ToInt32()==8&&field.Length>0)field=field.Substring(0,field.Length-1);
                 result=IntPtr.Zero;return new IntPtr(1);
             }
-            Require(op==0x102,"unexpected text");
+            Require(op==0x102&&paused,"unexpected text");
             result=IntPtr.Zero;field+=(char)w.ToInt32();chars++;open=true;return new IntPtr(1);
         }
         Require(focused&&h==new IntPtr(1),"wrong edit");
@@ -392,7 +410,7 @@ class Observer {
         return new IntPtr(1);
     }
     IntPtr ReplaceSelection(IntPtr h,uint op,IntPtr w,string text,int flags,int ms,out IntPtr result){
-        Require(focused&&h==new IntPtr(1)&&field==""&&op==0xc2,"paste");
+        Require(paused&&focused&&h==new IntPtr(1)&&field==""&&op==0xc2,"paste");
         result=IntPtr.Zero;open=true;field=text;
         return mode=="paste"?IntPtr.Zero:new IntPtr(1);
     }
@@ -431,6 +449,7 @@ class Observer {
         catch(OperationCanceledException){if(mode!="cancel")throw;}
         catch(ApplicationException){if(mode!="exception")throw;}
         catch(InvalidOperationException e){if(mode!="timeout"||e.Message!="reader-timeout")throw;}
+        Require(!paused,"IME restored");
         if(mode=="overlay"){Require(clicks==0&&reports==1&&collapses==0,"blocked margin");return;}
         if(" main chat unknown covered unfocused badcaret input ".Contains(" "+mode+" ")){
             Require(clears==0&&clicks==0&&reports==1&&field=="stale-English-UV","blind clear");return;
