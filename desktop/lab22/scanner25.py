@@ -810,6 +810,25 @@ def similar_group(label, target):
     return group_similarity(label, target) >= .90
 
 
+def dropdown_title(line):
+    # The clock/shortcut moves left of x=385 on narrow rows. A clock can
+    # follow the badge in the same detector span. Never drop a bare number.
+    text = "".join(w.text.strip() for w in line)
+    text = unicodedata.normalize("NFKC", text)
+    text = re.sub(r"(?i)(?:昨天|前天|[0-9]{1,2}:[0-9]{2}|(?:ctr[li]|alt)\s*\+?\s*[0-9])$", "", text)
+    # The group and member count sometimes share one span, clipped at
+    # the closing parenthesis. Only repair that case at the external badge.
+    return re.sub(r"\(\s*[0-9]+\s*\)?\s*外部$", "", text)
+
+
+def supplier_core(text):
+    # Keep the complete supplier, including Latin letters. A one-character
+    # difference in the supplier alone can still score over 90% overall.
+    text = pure_name(text)
+    text = re.sub(r"^肆计包装[一与和]?", "", text)
+    return re.sub(r"肆计包装.*$|(?:对接|通知|沟通|工作)群$", "", text)
+
+
 def isolated_title(px, reader, cy):
     """Read the first ink run separately from member counts and right-side shortcuts."""
     y = int(cy)
@@ -838,6 +857,8 @@ def confirmed_result(px, reader, name, selection, peers=()):
         return "no_section", None
     expected = pure_name(name)
     hits = []
+    fallback = None
+    core = supplier_core(name)
     for y in range(header + 45, px.shape[0] - 22, 64):
         section = reader.read(px, Box(81, y-32, px.shape[1]-2, y+23))
         if any(word.box.left < 110 and word.text.strip() in
@@ -852,25 +873,20 @@ def confirmed_result(px, reader, name, selection, peers=()):
         top = min(w.box.center[1] for w in words)
         line = sorted((w for w in words if w.box.center[1]-top <= 10), key=lambda w:w.box.left)
         right = max(w.box.right for w in line)
-        # Shortcut labels on the far right (e.g. Ctrl+1) are not group numbers.
-        for i in range(1, len(line)):
-            if line[i].box.left >= 385 and line[i].box.left-line[i-1].box.right >= 18:
-                line = line[:i]
-                break
-        label = "".join(w.text.strip() for w in line)
+        label = dropdown_title(line)
         if "进入全局搜索" in label or label in ("联系人", "聊天记录"):
             info["reason"] = "end"
             break
-        # The detector can also merge the shortcut into the count/badge.
-        label = re.sub(r"(?i)(?<=外部)(?:ctrl|alt)\s*\+?\s*\d+$", "", label)
-        if group_similarity(label, name) < .90 and not pure_name(label).endswith("..."):
+        score = group_similarity(label, name)
+        # Never let a crop hide a conflicting group number or a truncation.
+        if 0 < score < .90:
             isolated = isolated_title(px, reader, top)
-            if isolated is not None and group_similarity(isolated.text, name) >= .90:
+            if isolated is not None and group_similarity(isolated.text, name) > score:
                 label = isolated.text
+                score = group_similarity(label, name)
                 info["isolated"] = True
         actual = pure_name(label)
         truncated = actual.endswith("...")
-        score = group_similarity(label, name)
         reason = "different"
         if truncated:
             prefix = actual.rstrip(".")
@@ -882,14 +898,26 @@ def confirmed_result(px, reader, name, selection, peers=()):
                 score = 1.
             else:
                 reason = "prefix"
+        elif actual != expected and (not core or supplier_core(label) != core):
+            score, reason = 0., "supplier"
         selection["rows"] += 1
         selection["best"] = max(selection["best"], int(100*score))
         info.update(y=int(top), right=int(right), truncated=truncated,
                     spans=[[int(w.box.left), int(w.box.right), len(w.text), int(100*w.score)] for w in line[:8]],
                     score=int(100*score), reason="hit" if score >= .90 else reason)
+        box = Box(142, int(top)-10, 167, int(top)+11)
+        if .81 <= score < .90:
+            fallback = (info, box)
         if score >= .90:
-            hits.append(Box(142, int(top)-10, 167, int(top)+11))
+            hits.append(box)
             selection["matches"] = len(hits)
             if len(hits) > 1:
                 return "multiple", None
+    # 9/11 characters survive two recognition errors in the shared suffix.
+    # Decide only after scanning the entire group section.
+    if fallback and selection["rows"] == 1:
+        info, box = fallback
+        info["reason"] = "unique"
+        selection["matches"] = 1
+        return "result", box
     return ("result", hits[0]) if hits else ("no_match", None)

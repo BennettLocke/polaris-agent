@@ -296,7 +296,13 @@ sealed partial class Observer {
             var focus=FocusedControl();
             Require(ClearSearch(focus),"query-focus");
             await SearchStep(dest,'F',"search_focus",bootstrap);
-            PasteSearch(focus,query);
+            IntPtr restoreIme=IntPtr.Zero;
+            try{
+                PauseIme(focus,ref restoreIme);
+                PasteSearch(focus,query);
+            }finally{
+                RestoreIme(focus,restoreIme);
+            }
             popup=IntPtr.Zero;
             var hit=await SearchStep(dest,'Q',"result",bootstrap,focus);
             Require(dest!=250,"probe-only");

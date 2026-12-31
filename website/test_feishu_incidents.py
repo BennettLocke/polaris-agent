@@ -179,6 +179,44 @@ class Failures(unittest.TestCase):
             self.assertIn(value, history[0][1])
         self.assertNotRegex(str(history) + str(log.output), "private|secret")
 
+    def test_sms_quota_falls_back_per_message_and_reaches_l3(self):
+        quota = b'{"code":230024}'
+        ok = b'{"code":0}'
+        replies = [HTTPError("url", 400, "", {}, BytesIO(quota)), BytesIO(ok),
+                   BytesIO(b'{"code":0,"data":{"message_id":"last"}}'), BytesIO(quota), BytesIO(ok)]
+        with patch.object(alerts, "urlopen", side_effect=replies) as send:
+            for now in (1000, 1900, 1900):
+                self.assertTrue(alerts.tick(self.db, self.client, now))
+            self.assertFalse(alerts.tick(self.db, self.client, 9999))
+        calls = [c.args[0] for c in send.call_args_list]
+        self.assertEqual([req.full_url.split("messages")[1].split("?")[0] for req in calls],
+                         ["/first/urgent_sms", "/first/urgent_app", "",
+                          "/last/urgent_sms", "/last/urgent_app"])
+        for sms, app in ((calls[0], calls[1]), (calls[3], calls[4])):
+            self.assertEqual((app.get_method(), app.data), ("PATCH", sms.data))
+            self.assertIn("user_id_type=open_id", app.full_url)
+        self.assertEqual(tuple(self.db.execute(
+            "SELECT step,first_id,last_id,retry FROM editor36").fetchone()), (4,"first","last",0))
+
+    def test_quota_app_timeout_is_not_retried(self):
+        with patch.object(alerts, "urlopen", side_effect=[
+            BytesIO(b'{"code":230024}'), TimeoutError()
+        ]) as send, self.assertLogs(level="ERROR"):
+            self.assertTrue(alerts.tick(self.db, self.client, 1000))
+            self.assertFalse(alerts.tick(self.db, self.client, 9999))
+        self.assertEqual(send.call_count, 2)
+        self.assertEqual(tuple(self.db.execute("SELECT status,reason FROM feishu_attempts").fetchone()),
+                         ("unknown", "urgent_app TimeoutError"))
+
+    def test_quota_app_rejections_share_the_attempt_cap(self):
+        with patch.object(alerts, "urlopen", side_effect=lambda *a, **k:
+                          BytesIO(b'{"code":230024}')) as send, self.assertLogs(level="ERROR"):
+            for now in (1000, 1060, 1240):
+                self.assertTrue(alerts.tick(self.db, self.client, now))
+            self.assertFalse(alerts.tick(self.db, self.client, 9999))
+        self.assertEqual(send.call_count, 6)
+        self.assertEqual(tuple(self.db.execute("SELECT step,retry FROM editor36").fetchone()), (1,-1))
+
     def test_invalid_receiver_capped_without_advancement(self):
         with patch.object(
             alerts,
