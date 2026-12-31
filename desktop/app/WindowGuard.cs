@@ -134,7 +134,8 @@ sealed class WindowGuard {
         }
         return result.Where(t=>t!=null).ToArray();
     }
-    internal void Tile(){HostLease.Try(TileOwned);}
+    internal const string LayoutMutex=@"Local\PolarisWeComLayout";
+    internal void Tile(){HostLease.Try(()=>HostLease.Try(LayoutMutex,TileOwned));}
     void TileOwned(){
         var notes=new List<string>();
         var targets=Arrange(Scan(true),Screen.PrimaryScreen.WorkingArea,Place,notes);
@@ -159,6 +160,9 @@ sealed class WindowGuard {
             var dest=t.Bounds;
             // Wait for the original monitor after a remote display change.
             if(!area(dest).IntersectsWith(dest))continue;
+#if LAB22
+            if(t.role=="wecom"&&WindowRestorePlan.NeedsSizeOrMove(dest,area(dest)))continue;
+#endif
             if(hits[0].box!=dest)move(hits[0],dest);
             if(t.tiled||t.role!="wecom")continue;
             foreach(var w in frame){
@@ -171,7 +175,7 @@ sealed class WindowGuard {
     internal void Tick(long now){
         if(!Active)return;
         if(paused&&Waiting(now,Input()))return;
-        HostLease.Try(()=>Restore(saved,Scan(),b=>Screen.FromRectangle(b).Bounds,saved[0].tiled?(Action<Window,Rectangle>)Reposition:Move));
+        HostLease.Try(()=>HostLease.Try(LayoutMutex,()=>Restore(saved,Scan(),b=>Screen.FromRectangle(b).WorkingArea,saved[0].tiled?(Action<Window,Rectangle>)Reposition:Move)));
     }
     static void Reposition(Window w,Rectangle dest){
         var actual=Place(w,dest);

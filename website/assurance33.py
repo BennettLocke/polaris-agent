@@ -274,7 +274,6 @@ def deliver_reports(db,now):
             db.execute("UPDATE reports33 SET job='skipped-'||code WHERE code=?",(r["code"],))
             continue
         seq=p.cfg(db,"seq",2200)+1
-        check(seq<=9999,"通知编号已用尽")
         task.update(room=4,items=[],ref=str(seq),vendor=0,priority=9,format="内部",origin="内部")
         key=p.center.append(db,task,p.secrets.token_hex(8),r["code"],0,now+1800,now)
         db.execute("UPDATE reports33 SET job=? WHERE code=?",(key,r["code"]))
@@ -342,6 +341,20 @@ def monitor(db,now):
     # The website must still be able to warn while the B desktop cannot send.
     p.center.check_connection(db)
     p.insights.expire(db,now)
+    remaining = max(0, 9999 - p.cfg(db, "seq", 2200))
+    if remaining <= 200:
+        p.center.register(db, "capacity-four", "四位通知编号余量不足",
+                          dict(title="请确认工位已升级至 0.37.19 或更高版本", remaining=remaining), alert=False)
+    db.execute("""UPDATE fault232 SET state='已恢复',updated=?,revision=revision+1
+                  WHERE code LIKE 'stall-%' AND state='待处理'
+                  AND NOT EXISTS(SELECT 1 FROM jobs WHERE id=fault232.job AND state='queued')""", (now,))
+    if not p.cfg(db, "paused", False) and p.cfg(db, "cool", 0) <= now:
+        for row in db.execute("""SELECT id,updated FROM jobs WHERE state='queued' AND updated<=?
+                  AND NOT EXISTS(SELECT 1 FROM retries33 WHERE id=jobs.id AND due>?)
+                  AND NOT EXISTS(SELECT 1 FROM editor36 WHERE job=jobs.id AND due>?)""", (now-180,now,now)):
+            p.center.register(db, "stall-"+row["id"], "任务超过三分钟未推进",
+                              dict(title="请检查本单定位与输入状态", since=row["updated"]),
+                              job=row["id"], alert=False)
     signal=diagnose(db,now)
     prior=p.cfg(db,"condition33",{})
     if prior.get("name")!=signal:
@@ -366,7 +379,7 @@ def snapshot(db):
     condition=p.cfg(db,"condition33",{})
     latest=db.execute("""SELECT j.state,j.updated FROM reports33 r JOIN jobs j ON r.job=j.id
         WHERE r.code LIKE 'daily-%' ORDER BY r.created DESC LIMIT 1""").fetchone()
-    return dict(watchdog=p.cfg(db,"watchdog",[]),today=day_label(day),reports=records,daily=p.cfg(db,"daily33",True),
+    return dict(fourDigitRemaining=max(0,9999-p.cfg(db,"seq",2200)),watchdog=p.cfg(db,"watchdog",[]),today=day_label(day),reports=records,daily=p.cfg(db,"daily33",True),
                 last=dict(latest) if latest else {},alert=condition.get("name","") if condition.get("raised") else "",
                 layoutProblem=p.explain(condition["name"]) if condition.get("name") in LAYOUT_SIGNALS.values() else None,
                 since=condition.get("since",0),retry=db.execute("""SELECT count(*) FROM retries33 t
@@ -390,12 +403,16 @@ def run_once(path,tr,now):
             bootstrap(db,now)
         started=p.cfg(db,"start33")
         monitor(db,now)
-        deliver_reports(db,now)
         last=db.execute("SELECT checked FROM audit33 WHERE day=?",(day,)).fetchone()
         yesterday=db.execute("SELECT checked FROM audit33 WHERE day=?",(day-DAY,)).fetchone()
     try:
+        with p.store(path) as db:
+            deliver_reports(db,now)
+    except Exception as ex:
+        print("reports33", type(ex).__name__, flush=True)
+    try:
         p.qianniu_print.tick(path, now)
-    except (ValueError, p.sqlite3.Error) as ex:
+    except Exception as ex:
         print("qianniu_print", type(ex).__name__, flush=True)
     try:
         p.reminder.tick(path, now)

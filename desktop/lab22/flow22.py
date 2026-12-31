@@ -54,6 +54,46 @@ def wire(learning=False):
         print(json.dumps(reply, ensure_ascii=True), flush=True)
 
 
+def start_wire(mode):
+    return subprocess.Popen(
+        [sys.executable, "-I", "-B", "-X", "utf8", str(Path(__file__).resolve()), mode],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+
+
+def supervise_wire():
+    """Fixed relay outside the OCR sandbox. Never retry a grant on a broken pipe."""
+    child = None
+    try:
+        for packet in sys.stdin.buffer:
+            try:
+                if child is None or child.poll() is not None:
+                    child = start_wire("--wire")
+                timer = threading.Timer(8, child.kill)
+                timer.start()
+                try:
+                    child.stdin.write(packet)
+                    child.stdin.flush()
+                    response = child.stdout.readline(1048577)
+                    if not response.endswith(b"\n") or not isinstance(json.loads(response), dict):
+                        raise ValueError("wire")
+                finally:
+                    timer.cancel()
+            except (OSError, ValueError):
+                if child is not None:
+                    child.kill()
+                    child.wait()
+                    child = None
+                response = b"{}\n"
+            sys.stdout.buffer.write(response)
+            sys.stdout.buffer.flush()
+    finally:
+        if child is not None:
+            child.kill()
+            child.wait()
+
+
 class HealthWatch:
     """Reader produces failures, poll thread samples progress and drains alerts."""
     def __init__(self):
@@ -110,13 +150,10 @@ class Outbox:
         self.health = HealthWatch()
         self.watch_enabled = False
         self.folder = folder
-        self.proc = subprocess.Popen(
-            [sys.executable, "-I", "-B", "-X", "utf8", str(Path(__file__).resolve()), "--wire"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            creationflags=subprocess.CREATE_NO_WINDOW,
-        )
+        self.proc = start_wire("--supervise-wire")
+        self.poll_proc = start_wire("--supervise-wire")
+        self.poll_lock = threading.Lock()
+        self.restore_parts()
         self.lock = threading.Lock()
         self.state_lock = threading.Lock()
         self.epoch = 0
@@ -139,6 +176,7 @@ class Outbox:
         from scanner25 import Reporter
         self.report=Reporter()
         threading.Thread(target=self.loop, daemon=True).start()
+        threading.Thread(target=self.flush_loop, daemon=True).start()
 
     def telemetry(self):
         try:
@@ -159,7 +197,8 @@ class Outbox:
                     groups=len(self.learner.seen) if self.learner else 0)
 
     def call(self, action, task=None):
-        with self.lock:
+        polling = action == "poll" and hasattr(self, "poll_proc")
+        with self.poll_lock if polling else self.lock:
             data = {"op": action}
             if action=="poll":
                 if getattr(self,"editor36",False):
@@ -222,14 +261,116 @@ class Outbox:
                     data.update({k:task[k] for k in ("eventId","kind","phase","since","attempt")})
                 elif action in ("checkTake","take","missing","multiple","unresolved") and task.get("_retry"):
                     data["attempt"]=task["_retry"]["attempt"]
-            self.proc.stdin.write(json.dumps(data).encode() + b"\n")
-            self.proc.stdin.flush()
-            reply = json.loads(self.proc.stdout.readline(1048577))
+            durable = action in ("missing", "multiple", "unresolved", "found", "uncertain", "editorEvent")
+            path = None
+            if durable:
+                import secrets
+                data["eventId"] = task.get("eventId") or secrets.token_hex(16)
+                path = self.folder / ("event22-" + data["id"] + "-" + data["eventId"] + ".json")
+                self.persist(path, data)
+                if data.get("kind") != "healed":
+                    self._invalidate_next()
+            reply = self.exchange(self.poll_proc if polling else self.proc, data)
+            if path and self.acknowledged(data, reply):
+                if data.get("kind") != "healed":
+                    self._invalidate_next()
+                path.unlink(missing_ok=True)
             if action=="poll":
                 self.watch_enabled = reply.get("watchdogAck") is True
                 if event and self.watch_enabled:
                     self.health.ack(event)
             return reply
+
+    @staticmethod
+    def acknowledged(data, reply):
+        return reply.get("ok") is True and (data.get("op") != "uncertain"
+                                            or reply.get("isolated") == data["id"])
+
+    @staticmethod
+    def exchange(proc, data):
+        proc.stdin.write(json.dumps(data).encode() + b"\n")
+        proc.stdin.flush()
+        line = proc.stdout.readline(1048577)
+        if not line.endswith(b"\n"):
+            raise OSError("wire-eof")
+        return json.loads(line)
+
+    @staticmethod
+    def persist(path, data):
+        tmp = path.with_suffix(".part")
+        with tmp.open("w", encoding="utf8") as stream:
+            json.dump(data, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        tmp.replace(path)
+
+    def quarantine(self, path):
+        import secrets
+        folder = self.folder / "quarantine22"
+        folder.mkdir(exist_ok=True)
+        path.rename(folder / (path.name + "." + secrets.token_hex(6) + ".bad"))
+
+    def restore_parts(self):
+        # At startup there is no active writer. Preserve both copies on collision.
+        for pattern in ("receipt22-*.part", "event22-*.part"):
+            for path in self.folder.glob(pattern):
+                try:
+                    target = path.with_suffix(".json")
+                    if target.exists():
+                        self.quarantine(path)
+                    else:
+                        path.rename(target)
+                except OSError:
+                    continue
+
+    def flush_file(self, path):
+        try:
+            data = json.loads(path.read_text("utf-8-sig"))
+            if (not isinstance(data, dict) or type(data["room"]) is not int
+                    or not 1 <= data["room"] <= 204 or not re.fullmatch("[a-f0-9]{32}", data["id"])
+                    or not re.fullmatch("[a-f0-9]{64}", data["tag"])):
+                raise ValueError("receipt")
+            event = path.name.startswith("event22-")
+            if event and (data["op"] not in ("missing","multiple","unresolved","found","uncertain","editorEvent")
+                          or not re.fullmatch("[a-f0-9]{32}", data["eventId"])):
+                raise ValueError("event")
+        except (ValueError, TypeError, KeyError, RecursionError):
+            self.quarantine(path)
+            return
+        if event:
+            with self.lock:
+                if not path.exists():
+                    return
+                answer = self.exchange(self.proc, data)
+                if answer.get("ok") is True and data.get("kind") != "healed":
+                    self._invalidate_next()
+        else:
+            answer = self.call("confirmed", data)
+        if self.acknowledged(data, answer):
+            path.unlink(missing_ok=True)
+
+    def flush_once(self):
+        for pattern in ("event22-*.json", "receipt22-*.json"):
+            for path in self.folder.glob(pattern):
+                if self.closed.is_set():
+                    return
+                try:
+                    self.flush_file(path)
+                except (OSError, ValueError, TypeError):
+                    continue
+        batch = self.report.batch()
+        if batch and not getattr(self, "ops351", False):
+            batch["scan"] = {k:v for k,v in batch["scan"].items() if k != "nav"}
+        if batch and self.call("scan25", batch).get("ok"):
+            self.report.ack(batch)
+
+    def flush_loop(self):
+        while not self.closed.is_set():
+            try:
+                self.flush_once()
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            self.closed.wait(2)
 
     def _invalidate_next(self):
         lock = getattr(self, "state_lock", None)
@@ -274,16 +415,6 @@ class Outbox:
             else:
                 seen_epoch = getattr(self, "epoch", 0)
             try:
-                for f in self.folder.glob("receipt22-*.json"):
-                    ack = json.loads(f.read_text("utf8"))
-                    answer = self.call("confirmed", ack)
-                    if answer.get("ok"):
-                        f.unlink(missing_ok=True)
-                batch=self.report.batch()
-                if batch and not getattr(self,"ops351",False):
-                    batch["scan"]={k:v for k,v in batch["scan"].items() if k!="nav"}
-                if batch and self.call("scan25",batch).get("ok"):
-                    self.report.ack(batch)
                 reply = self.call("poll")
                 enabled=getattr(self,"editor36",False)
                 self.editor36=reply.get("editor36") is True
@@ -313,6 +444,9 @@ class Outbox:
                 self.cards29=reply.get("cards29") is True
                 self.schedule=dict(reply.get("duty",{}),read=time.monotonic())
                 job = reply.get("job") if enabled and self.editor36 else None
+                if job and (not re.fullmatch("[a-f0-9]{32}",job["id"]) or
+                            any(self.folder.glob("event22-" + job["id"] + "-*.json"))):
+                    job = None
                 if job and reply.get("editorRetry"):
                     job["_retry"]=reply["editorRetry"]
                 self._set_next(seen_epoch, (time.monotonic(), from_queue(job)) if job else None)
@@ -341,7 +475,11 @@ class Outbox:
                 tmp.replace(self.folder / "purchase22.json")
             except OSError:
                 pass
-            if self.proc.poll() is not None:
+            if self.proc.poll() is not None or (hasattr(self, "poll_proc") and self.poll_proc.poll() is not None):
+                # A failed supervisor needs a fresh OCR process (the sandbox forbids Popen).
+                # Service checks the persistent delivery marker before permitting recovery.
+                if not self.closed.is_set():
+                    os._exit(72)
                 return
             self.closed.wait(self.poll_interval(reply if isinstance(reply, dict) else None))
 
@@ -375,17 +513,19 @@ class Outbox:
     def received(self, task):
         self.health.outcome(task)
         path = self.folder / ("receipt22-" + task["id"] + ".json")
-        tmp = path.with_suffix(".part")
-        tmp.write_text(json.dumps({k: task[k] for k in ("room", "id", "tag")}), encoding="utf8")
-        tmp.replace(path)
+        self.persist(path, {k: task[k] for k in ("room", "id", "tag")})
 
     def close(self):
         self.closed.set()
+        self.poll_proc.terminate()
         self.proc.terminate()
         if self.upload:self.upload.proc.terminate()
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--supervise-wire"]:
+        supervise_wire()
+        sys.exit(0)
     if sys.argv[1:] in (["--wire"],["--learn-wire"]):
         wire(sys.argv[1]=="--learn-wire")
         sys.exit(0)
@@ -1283,6 +1423,28 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         return {"state":"reported","kind":kind}
 
     def editor_gate(self,frame,g,mode):
+        if mode == 11:
+            return adaptive.layout_probe(frame)
+        if mode == 12:
+            # Never enter sample/commit or replace a selection with a fresh poll.
+            original = getattr(self, "bounce_owner", None)
+            if not original or original != (g, self.editor_candidate, self.outbox.current()):
+                return {"state": "revoked"}
+            geo = self.guard(frame, 1 if g == 4 else 4)
+            if not geo or composer(frame.pixels, geo, self.ocr, "")[0] != "empty":
+                return {"state": "waiting"}
+            if g > 4:
+                if not self.finder or not self.finder.sync() or g not in self.finder.names:
+                    return {"state": "revoked"}
+                target = self.finder.names[g]
+            else:
+                target = TARGETS[g-1]
+            if self.editor_candidate and not self.selected(self.editor_candidate, g):
+                return {"state": "revoked"}
+            hit = unread_row(frame, geo, self.ocr, target, return_editor=True)
+            if hit:
+                return dict(hit, state="bounce_return", dest=g, chat=frame.physical(geo.chat))
+            return {"state": "waiting"}
         if mode in (9, 10):
             geo, mask = adaptive.locate(frame.pixels)
             if mask != 15 or not geo or frame.dpi != 96 or not self.guard(frame, g):
@@ -1330,6 +1492,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             safe_room=1 if g==4 else 4
             hit=unread_row(frame,geo,self.ocr,TARGETS[safe_room-1],return_center=True)
             if hit:
+                self.bounce_owner = (g, task, self.outbox.current())
                 return dict(hit,state="bounce_click",dest=safe_room)
             return {"state":"no_bounce"}
         state,entry,_=composer(frame.pixels,geo,self.ocr,"")
@@ -1516,7 +1679,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         task=self.outbox.current()
         if not task or (expected and expected != self.navigation_target(task)):
             self.search_state = {}
-        # A guarded editor bounce still needs its intermediate room observation.
+        # Navigation can proceed from a sparse sidebar before a composer is visible.
         if mask!=15 or (task and (not expected or expected==self.navigation_target(task))):
             route=self.navigate(frame,geo,mask,task)
             if route:return route

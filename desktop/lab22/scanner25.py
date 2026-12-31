@@ -130,7 +130,7 @@ def clipped_hint(px,box,ocr,labels):
     hits=[g for g,n in labels.items() if n.startswith(prefix) and len(n)>len(prefix)]
     return hits[0] if len(hits)==1 else 0
 
-def unread_row(frame,geo,ocr,target,*,return_center=False):
+def unread_row(frame,geo,ocr,target,*,return_center=False,return_editor=False):
     if return_center and target not in (TARGETS[3], TARGETS[0]):return None
     # Never click a cached coordinate. Read the entire label and badge on this
     # frame, exclude selected/partial rows and require an unambiguous match.
@@ -139,11 +139,11 @@ def unread_row(frame,geo,ocr,target,*,return_center=False):
     def check(name,badge,box,top,pitch):
         if name!=target:return
         hits.append(None)
-        if (not badge and not return_center) or top<geo.listing.top or top+pitch>geo.listing.bottom:return
+        if (not badge and not (return_center or return_editor)) or top<geo.listing.top or top+pitch>geo.listing.bottom:return
         side=box.crop(px).astype(np.int16)
         if (side[:,:,0]-side[:,:,2]>80).mean()>.35:return
         if read_label(px,box,ocr,strict=True)[0]!=target:return
-        if not return_center:
+        if not (return_center or return_editor):
             mark=red(px[top+2:top+24,geo.listing.left+42:geo.listing.left+70])
             yy,xx=np.where(mark)
             if not (16<=len(xx)<=420 and 4<=np.ptp(xx)<=26 and 4<=np.ptp(yy)<=20):return

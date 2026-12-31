@@ -53,7 +53,7 @@ static class WindowRestorePlan {
     }
     public static bool NeedsSizeOrMove(Rectangle winRect,Rectangle workArea){
         if(workArea.Width<=0||workArea.Height<=0)return false;
-        if(winRect.Width<720||winRect.Height<520)return true;
+        if(winRect.Width<620||winRect.Height<480)return true;
         if(winRect.Width>workArea.Width+40||winRect.Height>workArea.Height+40)return true;
         var vis=Rectangle.Intersect(winRect,workArea);
         long area=(long)winRect.Width*winRect.Height;
@@ -159,6 +159,10 @@ sealed class ComposerBreaker {
             }
             if(!b.Observe(15,"pending")||b.attempts!=0||!b.Reserve(success*CooldownMs-1))return false;
         }
+        var global=new ComposerBreaker();
+        for(int i=0;i<3;i++)if(!global.Reserve(i*CooldownMs))return false;
+        if(!global.Open||global.Observe(3,"layout")||global.Reserve(10*CooldownMs))return false;
+        if(!global.Observe(15,"restored")||global.Open||global.attempts!=0)return false;
         var stuck=new ComposerBreaker{room=2};
         for(int i=0;i<1509;i++){
             if(stuck.Reserve(i*CooldownMs)!=(i<Limit)||stuck.Observe(3,"composer_not_visible",false,2)||stuck.Observe(15,"pending",false,1))return false;
@@ -217,6 +221,24 @@ sealed partial class Observer {
     int layoutMask=-1;
     long retryBounds;
     bool checkingRescue;
+    int missingSamples,missingRoom;
+    async Task<bool> ObserveBreaker(){
+        if(!breaker.Open)return false;
+        checkingRescue=false;
+        using(var frame=bound.Paint(3)){
+            if(frame!=null){
+                var probe=await Call('H',0,11,frame);
+                layoutMask=probe.layoutMask;
+                // Pre-upgrade room-scoped counters must not freeze the whole station.
+                if(breaker.room!=0)breaker.room=0;
+                ResetComposer(probe);
+                if(!breaker.Open)return false;
+            }
+        }
+        Update("standby","布局复位已暂停，只读观察中，恢复后自动解除","layout");
+        await Task.Delay(10000);
+        return true;
+    }
 
     void ResetComposer(Frame gate){
         string reset=Path.Combine(Lab.Control,"reset-composer");
@@ -235,7 +257,7 @@ sealed partial class Observer {
         if(!WindowRestorePlan.NeedsSizeOrMove(Rectangle.FromLTRB(r.x,r.y,r.right,r.bottom),area))return false;
         layoutMask=-1;
         Update("standby","企微外框偏移或尺寸异常，等待自动复位或一键平铺","window_bounds");
-        if(Now>=retryBounds&&Quiet()&&Front()&&!PhysicalInputPressed()){
+        if(!breaker.Open&&Now>=retryBounds&&Quiet()&&Front()&&!PhysicalInputPressed()){
             var b=WindowRestorePlan.ComputeNormalBounds(area);
             retryBounds=Now+30000;
             SetWindowPos(bound.Handle,IntPtr.Zero,b.Left,b.Top,b.Width,b.Height,0x0004|0x0040);
@@ -267,6 +289,20 @@ sealed partial class Observer {
         uint pid;
         return GetWindowThreadProcessId(fg,out pid)!=0&&pid==(uint)bound.Pid;
     }
+    static Stroke[] MissingUps(Stroke[] keys,uint count){
+        var down=new System.Collections.Generic.List<ushort>();
+        foreach(var k in keys.Take((int)count)){
+            if(k.key.flags==2)down.Remove(k.key.vk);
+            else down.Add(k.key.vk);
+        }
+        down.Reverse();
+        return down.Select(v=>new Stroke(v,true,keys[0].key.time)).ToArray();
+    }
+    static void ReleasePartial(Stroke[] keys,uint count){
+        if(count==0||count>=keys.Length)return;
+        var ups=MissingUps(keys,count);
+        foreach(var up in ups)SendInput(1,new[]{up},Marshal.SizeOf(typeof(Stroke)));
+    }
     async Task<bool> SendSyntheticChordAsync(Func<uint,Stroke[]> factory,string kind,bool allowDuringForegroundHold=false){
         Safe();
         if(!WeWindow.Unlocked()||PhysicalInputPressed()||!guard.HumanIdle(2000,Now))return false;
@@ -275,7 +311,9 @@ sealed partial class Observer {
         uint when=unchecked((uint)Environment.TickCount);
         if(when==0||when==before)when=unchecked(before+1);
         var chord=factory(when);
-        if(SendInput((uint)chord.Length,chord,Marshal.SizeOf(typeof(Stroke)))!=(uint)chord.Length)return false;
+        uint written=SendInput((uint)chord.Length,chord,Marshal.SizeOf(typeof(Stroke)));
+        ReleasePartial(chord,written);
+        if(written!=chord.Length)return false;
         await Task.Delay(35);
         uint after=Lab.Tick();
         return guard.RecordSyntheticInput(before,when,after,position,Cursor.Position,Now,kind,allowDuringForegroundHold);
@@ -483,8 +521,7 @@ sealed partial class Observer {
         return down!=IntPtr.Zero&&up!=IntPtr.Zero;
     }
     void RescueComposer(Frame gate){
-        // Reserve before input so even an executor restart cannot issue a fourth click.
-        // The next regular R sample verifies the result (pending frames require Y/N).
+        // Persist the budget before touching the window, even across executor restarts.
         if(!Quiet()||!Front()||PhysicalInputPressed()||!guard.HumanIdle(2000,Now)||
            !breaker.Reserve(DateTime.UtcNow.Ticks/TimeSpan.TicksPerMillisecond))return;
         breaker.room=gate.dest;
@@ -493,8 +530,9 @@ sealed partial class Observer {
         expected=0;
         Lab.Log("restore24",new{at=Lab.Now,action="rescue-composer",tryNo=breaker.attempts,state=gate.state,layoutMask});
         if(DismissOpenMenuSafe())return;
-        // One guarded click per interval. Open Messages first, then the first conversation.
-        ClickClientSafe(breaker.attempts==1?new Point(30,118):new Point(150,105));
+        // No guessed clicks without geometry. Refresh the existing window in place.
+        ShowWindow(bound.Handle,9);
+        bound=null;
     }
     bool bouncingEditor;
     async Task<bool> BounceToSafeRoomAndBack(Frame gate){
@@ -505,23 +543,39 @@ sealed partial class Observer {
             using(var current=bound.Paint(3)){
                 if(current==null)return false;
                 bounce=await Call('H',gate.group,8,current);
+                if(bounce.state!="bounce_click"||!EditorIdle())return false;
+                var zone=BoundsOf(bounce.guard);
+                if(!zone.Contains(bounce.x,bounce.y)||zone.Right>=BoundsOf(gate.chat).Left)return false;
+                using(var fresh=bound.Paint(3)){
+                    if(fresh==null||!Pixels(current,zone).SequenceEqual(Pixels(fresh,zone)))return false;
+                }
             }
-            if(bounce.state!="bounce_click")return false;
             var pane=BoundsOf(gate.chat);
             if(!Hit(new Point(bounce.x,bounce.y),0,pane.Left))return false;
             Lab.Log("editor_heal",new{at=Lab.Now,g=gate.group,action="bounce_away",dest=bounce.dest});
             await Task.Delay(450);
-            // Observe the safe room so active/head/chat/entry re-anchor on an empty composer.
-            expected=bounce.dest;
             for(int i=0;i<3;i++){
-                var v=await Observe();
-                if(v!=null&&active==bounce.dest)break;
+                if(!EditorIdle())return false;
+                using(var frame=bound.Paint(3)){
+                    if(frame==null)return false;
+                    var back=await Call('H',gate.group,12,frame);
+                    if(back.state=="revoked")return false;
+                    if(back.state=="bounce_return"&&back.dest==gate.group){
+                        var zone=BoundsOf(back.guard);
+                        var point=new Point(back.x,back.y);
+                        int left=BoundsOf(back.chat).Left;
+                        if(!zone.Contains(point)||zone.Right>=left||!EditorIdle())return false;
+                        using(var fresh=bound.Paint(3)){
+                            if(fresh==null||!Pixels(frame,zone).SequenceEqual(Pixels(fresh,zone)))return false;
+                        }
+                        if(!Hit(point,0,left))return false;
+                        await Task.Delay(500);
+                        return Front();
+                    }
+                }
                 await Task.Delay(250);
             }
-            if(active!=bounce.dest)return false;
-            await SearchRoom(gate.group,gate.query);
-            await Task.Delay(500);
-            return Front();
+            return false;
         }catch(OperationCanceledException){throw;}
         catch(Exception ex){
             Lab.Log("editor_heal",new{at=Lab.Now,g=gate.group,action="bounce_err",err=ex.GetType().Name});

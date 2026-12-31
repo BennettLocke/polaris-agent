@@ -685,3 +685,17 @@ def test_multiline_card_wraps_inside_real_composer(uv):
     assert uv.app.action(uv.frame, 1, "E")["state"] == "blank"
     uv.composer.return_value = ("empty", ReceiptBox(10, 350, 30, 365), None)
     assert uv.app.action(uv.frame, 1, "E")["state"] == "size"
+
+
+def test_preexisting_failure_mark_cannot_confirm_or_blame_new_send(delivery):
+    uv = delivery
+    uv.px[181:292, 215:495] = (255, 221, 175)
+    failure_icon(uv.px, 190, 225)
+    prior = {}
+    uv.scope["red_alert"](uv.px, uv.app.guard().chat, diag=prior)
+    assert prior["icon"]
+    uv.app.before_send = ((1, "ticket", 76.), prior)
+    assert uv.first()["state"] == "clean"
+    assert uv.verify()["state"] == "resample"
+    assert uv.verify() == dict(state="failed", vCode="window_changed")
+    assert not uv.app.receipts

@@ -4,6 +4,10 @@ using System.Threading;
 
 static class Watchdog {
     const string StopFile="manual-stop", History="watchdog-attempts";
+    internal static bool Disabled {get{return File.Exists(Path.Combine(Host.Root,StopFile));}}
+    internal static int Backoff(int failures){
+        return Math.Min(60,2<<Math.Min(5,Math.Max(0,failures-1)));
+    }
     internal static void Stop(){new Slots(Host.Root).Write(StopFile,"manual");}
     internal static bool Allow(bool manual,bool watch,long now){
         string marker=Path.Combine(Host.Root,StopFile);
@@ -13,7 +17,7 @@ static class Watchdog {
             File.Delete(Path.Combine(Host.Root,History));
             return true;
         }
-        if(File.Exists(marker))return false;
+        if(Disabled)return false;
         if(!watch)return true;
         Mutex ui;
         if(Mutex.TryOpenExisting(@"Local\PolarisUI28-"+Host.Suffix,out ui)){

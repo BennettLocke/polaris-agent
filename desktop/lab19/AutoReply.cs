@@ -25,6 +25,11 @@ sealed class SendLedger {
         return Path.Combine(folder,attempt>0?g+"-"+key+"-r"+attempt+".once":g+"-"+key+".once");
     }
     public bool Used(int g,string key,int attempt=0){return !Valid(g,key)||attempt<0||attempt>3||File.Exists(Name(g,key,attempt));}
+#if LAB22
+    // The server serializes reservations and applies each job's negotiated gap.
+    public bool Cooling(){return false;}
+    public void Cool(){}
+#else
     public bool Cooling(){
         return File.Exists(throttle)&&(DateTime.UtcNow-File.GetLastWriteTimeUtc(throttle)).TotalSeconds<30;
     }
@@ -33,6 +38,7 @@ sealed class SendLedger {
             f.WriteByte(1);f.Flush(true);
         }
     }
+#endif
     public bool Take(int g,string key,int attempt=0){
         if(Used(g,key,attempt)||Cooling())return false;
         using(var f=new FileStream(Name(g,key,attempt),FileMode.CreateNew,FileAccess.Write,FileShare.None)){
@@ -53,8 +59,10 @@ sealed class SendLedger {
             if(a.Take(205,k)||a.Take(1,"invalid")||!a.Take(1,k)||new SendLedger(dir).Take(1,k))return false;
             if(!a.Used(1,k))return false;
             a.Cool();
+#if !LAB22
             if(a.Take(2,k)||!a.Cooling())return false;
             File.SetLastWriteTimeUtc(a.throttle,DateTime.UtcNow.AddSeconds(-31));
+#endif
             return !a.Cooling()&&a.Take(2,k)&&!a.Take(1,k);
         }finally{
             File.Delete(a.Name(1,k));File.Delete(a.Name(2,k));File.Delete(a.throttle);Directory.Delete(dir);
@@ -278,7 +286,12 @@ sealed partial class Observer {
 #if LAB22
         if(!ComposerFocus(editor,entry,true))return false;
 #endif
-        if(before!=Lab.Tick()||SendInput(6,keys,Marshal.SizeOf(typeof(Stroke)))!=6)return false;
+        if(before!=Lab.Tick())return false;
+        uint written=SendInput(6,keys,Marshal.SizeOf(typeof(Stroke)));
+#if LAB22
+        ReleasePartial(keys,written);
+#endif
+        if(written!=6)return false;
         await Task.Delay(160);
         if(!guard.RecordSyntheticInput(before,when,Lab.Tick(),pos,Cursor.Position,Now,"draft-clear"))return false;
         EditorReady(editor);
@@ -428,7 +441,6 @@ sealed partial class Observer {
             await ReportFault(5);
             return false;
         }
-        if(ledger.Cooling())return false;
 #else
         if(v.group!=active||!CurrentSource(v)||v.preview!=2||v.withdrawn!=0||v.badgeCheck!=0||
            v.openGaps!=0||v.possible!=0||v.fresh!=0||(v.judge!=2&&v.judge!=3)||
@@ -545,8 +557,9 @@ sealed partial class Observer {
             }
             preview="";Update("verifying","已触发发送，正在核对输入框和失败标记");
             // A mark first visible on V needs one more independently guarded frame.
+            int busyFrames=0;
             for(int i=0;i<3;i++){
-                await Task.Delay(i==0?450:i==1?900:250);
+                await Task.Delay(i==0?(busyFrames==0?450:180):i==1?900:250);
                 var timer=System.Diagnostics.Stopwatch.StartNew();
                 string code="window_changed";
                 try{
@@ -564,6 +577,14 @@ sealed partial class Observer {
                         Require(Now<deadline,code);
                         code="window_changed";
                         CheckObserver();EditorReady(editor);
+#if LAB22
+                        if(i==0&&check.state=="busy"&&busyFrames<2&&Now+180<deadline){
+                            busyFrames++;
+                            code="observing";
+                            i--;
+                            continue;
+                        }
+#endif
                         if(check.state=="failed"||check.state=="busy"){
                             code=DeliveryAttempt.VerificationCode(check.state,check.vCode);
                             throw new InvalidOperationException(code);

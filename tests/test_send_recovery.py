@@ -109,7 +109,9 @@ class Observer {
             checks++;
             if(scenario=="timeout"&&op=='V')Now+=14000;
             answer.state=op=='H'?"clean":"received";
-            if(scenario=="flash"||scenario=="late"){
+            if(scenario=="transient"){
+                if(checks==1)answer.state="busy";
+            }else if(scenario=="flash"||scenario=="late"){
                 if(checks==2)answer.state="resample";
                 if(checks==3&&scenario=="late"){answer.state="failed";answer.vCode="red_alert";}
             }else if(scenario=="retained"||scenario=="stuck"){
@@ -160,7 +162,7 @@ class Observer {
         Require(Now<35000,"bounded");
         if(!pre)Require(firstSend==grantAt,"delay after grant");
         if(mode=="received")Require(checks==2&&Now-firstSend>=5000,"readback");
-        if(mode=="late"||mode=="flash")Require(checks==3,"resample");
+        if(mode=="late"||mode=="flash"||mode=="transient")Require(checks==3,"resample");
         if(isolate){
             DeliveryAttempt.Validate(Service28.Pending);
             Require(new DeliveryAttempt(Service28.Pending,new string('a',32)).Frozen(),"restart");
@@ -179,7 +181,7 @@ class Observer {
         }
     }
     static void Main(){try{
-        foreach(string mode in new[]{"before","received","flash","chatter"})new Observer().Run(mode,true,false);
+        foreach(string mode in new[]{"before","received","flash","chatter","transient"})new Observer().Run(mode,true,false);
         foreach(string mode in new[]{"red","retained","timeout","late","dirty","stuck","moving","layout","lost"})new Observer().Run(mode,false,true);
         foreach(string mode in new[]{"offline","predraft","once","clip"})new Observer().Run(mode,false,false);
         }catch(Exception e){Console.WriteLine(e.Message);Environment.Exit(1);}

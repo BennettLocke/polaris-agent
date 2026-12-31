@@ -461,7 +461,6 @@ def _enqueue(db, now, cfg, pending):
         payload["formal"] = dest["formal"]
         payload["revision"] = dest["revision"]
         seq = p.cfg(db, "seq", 2200) + 1
-        check(seq <= 9999, "通知编号已用尽")
         task = make_task(payload, dest["room"], seq)
     except (ValueError, KeyError, TypeError) as exc:
         db.execute(
@@ -639,6 +638,10 @@ def tick(path, now=None, fetcher=None):
     with p.store(path) as db:
         cfg = settings(db)
         for run_id, biz_date, slot, sched_ts, prev_attempts, summary, err in results:
+            if not db.execute("""SELECT 1 FROM work_reminder_runs WHERE id=?
+                    AND status='claimed' AND target_group=? AND attempts=?""",
+                    (run_id, cfg["target_group"], prev_attempts)).fetchone():
+                continue
             attempts = prev_attempts + 1
             if err or summary is None:
                 if attempts < MAX_ERP_ATTEMPTS:
@@ -842,11 +845,14 @@ def admin(path, b, actor, fetcher=None):
                     ).fetchone(),
                     "有工作提醒正在发送，请稍后切换目标群",
                 )
-                db.execute(
-                    """UPDATE jobs SET state='cancelled', updated=?, reason='工作提醒目标群已变更'
-                       WHERE state='queued' AND json_type(data,'$.work_reminder') IS NOT NULL AND json_type(data,'$.work_reminder.bag_silkscreen') IS NULL AND json_type(data,'$.work_reminder.qianniu_print') IS NULL""",
-                    (p.clock(),),
-                )
+                for row in db.execute("""SELECT * FROM jobs WHERE state='queued'
+                        AND json_type(data,'$.work_reminder') IS NOT NULL
+                        AND json_type(data,'$.work_reminder.bag_silkscreen') IS NULL
+                        AND json_type(data,'$.work_reminder.qianniu_print') IS NULL""").fetchall():
+                    p.transition(db, row, "cancelled", "工作提醒目标群已变更")
+                db.execute("""UPDATE work_reminder_runs SET status='cancelled', updated_at=?,
+                           next_retry_at=0, error='工作提醒目标群已变更'
+                           WHERE status IN ('pending_enqueue','erp_retrying','claimed')""", (p.clock(),))
             p.put(db, "reminder37", new_cfg)
             p.put(db, "directory25", p.discovery.catalog(db))
             p.duty.tick(db)

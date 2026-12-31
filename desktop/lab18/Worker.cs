@@ -221,7 +221,17 @@ sealed partial class Observer : StationDesktop {
             RedirectStandardInput=true,RedirectStandardOutput=true,WindowStyle=ProcessWindowStyle.Hidden};
         reader=Process.Start(info);
     }
+    static async Task<string> ReadWithDeadline(Task<string> read,Task deadline,Action discard){
+        if(await Task.WhenAny(read,deadline)==read)return await read;
+        discard();
+        ObserveDiscarded(read);
+        throw new InvalidOperationException("reader-timeout");
+    }
+    static async void ObserveDiscarded(Task<string> read){
+        try{await read;}catch(Exception){}
+    }
     async Task<Frame> Call(char op,int g,int dest,Bitmap b,bool returning=false,Bitmap panel=null){
+        if(reader==null)Launch();
         var p=reader;
         int width=b==null?0:b.Width,height=b==null?0:b.Height;
         var raw=b==null?null:Pixels(b,new Rectangle(Point.Empty,b.Size));
@@ -244,8 +254,11 @@ sealed partial class Observer : StationDesktop {
             output.Flush();
             return op=='N'?"{}":p.StandardOutput.ReadLine();
         });
-        Require(await Task.WhenAny(task,Task.Delay(35000))==task,"reader-timeout");
-        string line=await task;
+        string line=await ReadWithDeadline(task,Task.Delay(35000),()=>{
+            // A late result belongs only to p. The next Call starts a fresh reader.
+            reader=null;
+            Lab.Terminate(p);
+        });
         Require(line!=null&&line.Length<16000,"reader-eof");
         var v=json.Deserialize<Frame>(line);
         Require(v!=null&&v.state!="error","reader-"+(v==null?"empty":v.error));
@@ -314,7 +327,7 @@ sealed partial class Observer : StationDesktop {
     async Task<Frame> Observe(){
         Safe();Quiet();
 #if LAB22
-        if(CorrectForegroundBounds())return null;
+        if(await ObserveBreaker()||CorrectForegroundBounds())return null;
 #endif
         using(var frame=bound.Paint(3)){
             Require(frame!=null,"screen");
@@ -326,16 +339,15 @@ sealed partial class Observer : StationDesktop {
             var gate=await Call('R',expected,live,frame);
 #if LAB22
             layoutMask=gate.layoutMask;
-            bool failed=checkingRescue;
             checkingRescue=false;
             ResetComposer(gate);
-            if(breaker.Open){
-                preview="";
-                Update("standby","输入框连续 3 次自愈失败，已熔断保号。请切回可发言群并清除遮挡，恢复后自动解除","composer_not_visible");
-                if(gate.state=="pending")await Call('N',0,0,null);
-                if(failed)await ReportFault(2,breaker.room);
-                throw new OperationCanceledException();
+            if(gate.state=="layout"){
+                if(++missingSamples>=3)RescueComposer(gate);
+                Update("standby","未识别企微布局，正在只读复采","layout");
+                return null;
             }
+            missingSamples=0;
+            if(gate.state!="composer_not_visible")missingRoom=0;
             if(gate.state=="editor"){
                 if(bouncingEditor)return null;
                 Update("standby","检测到输入框非空，准备清理","busy",gate.group);
@@ -360,7 +372,11 @@ sealed partial class Observer : StationDesktop {
                 return null;
             }
             if(gate.state=="composer_not_visible"){
-                if(gate.rescue==1)RescueComposer(gate);
+                // Known title + sidebar isolates a missing editor to this job.
+                if(gate.rescue==1&&gate.dest>0){
+                    if(missingRoom==gate.dest){await ReportFault(2,gate.dest);missingRoom=0;}
+                    else missingRoom=gate.dest;
+                }
                 Update("standby","底部输入框缺失或被遮挡，请切回可发言群并清除遮挡","composer_not_visible");
                 preview="";
                 return null;
@@ -555,7 +571,7 @@ sealed partial class Observer : StationDesktop {
                 try{
                     Safe();
 #if UNIFIED
-                    if(selectedTicket==null&&await Task.Run(()=>ReceptionTurn())){preview="";expected=0;Safe();}
+                    if(!breaker.Open&&selectedTicket==null&&await Task.Run(()=>ReceptionTurn())){preview="";expected=0;Safe();}
 #endif
                     if(!Front()){
 #if LAB22
@@ -569,8 +585,16 @@ sealed partial class Observer : StationDesktop {
                             Quiet();
 #if LAB22
 #if UNIFIED
+                            if(breaker.Open){
+                                checkingRescue=false;
+                                Update("standby","布局熔断，等待企微前台恢复","layout");
+                                await Task.Delay(10000);continue;
+                            }
                             if(unavailable==0)unavailable=Now;
-                            if(Now-unavailable>=90000)throw new OperationCanceledException();
+                            if(Now-unavailable>=90000){
+                                Update("recoverable","企微暂时不在前台，将退避重试","background");
+                                return;
+                            }
 #endif
                             if(await RecoverForegroundDedicated())continue;
 #else
@@ -594,13 +618,18 @@ sealed partial class Observer : StationDesktop {
                     if(!String.IsNullOrEmpty(v.ticket)&&Quiet()&&guard.SendIdle(Now)){
                         // Finish the current transaction, including receipt, before a normal upgrade.
                         Safe();
-                        delivering=true;
-                        try{if(await AutoReply(v))continue;}
-                        finally{
-                            delivering=false;
-                            selectedTicket=null;
-                            bound=null;expected=active=0;
-                            if(File.Exists(Service28.Pending))throw new OperationCanceledException();
+                        using(var layout=new System.Threading.Mutex(false,WindowGuard.LayoutMutex)){
+                            try{if(!layout.WaitOne(0))continue;}
+                            catch(System.Threading.AbandonedMutexException){layout.ReleaseMutex();continue;}
+                            delivering=true;
+                            try{if(await AutoReply(v))continue;}
+                            finally{
+                                layout.ReleaseMutex();
+                                delivering=false;
+                                selectedTicket=null;
+                                bound=null;expected=active=0;
+                                if(File.Exists(Service28.Pending))throw new OperationCanceledException();
+                            }
                         }
                     }
 #else
