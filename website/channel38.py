@@ -625,7 +625,6 @@ def deliver_pending(db, now):
 
     try:
         seq = p.cfg(db, "seq", 2200) + 1
-        check(seq <= 9999, "通知编号已用尽")
         task = make_task(dest, pending["id"], pending["reply_text"], bool(pending["denied"]), seq)
     except ValueError as exc:
         db.execute(

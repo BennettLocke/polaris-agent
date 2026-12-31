@@ -195,6 +195,19 @@ def requested(db):
     return {v["group"]:v["pending"] for v in profiles(db).values() if v.get("formal") and v.get("pending")}
 
 
+def check_supplier_change(db):
+    # All supplier editors share a revision. Independent reminders have their
+    # own target/revision checks and must not block changes to supplier routes.
+    if p.cfg(db, "groupRevision") is None:
+        p.put(db, "groupRevision", p.cfg(db, "revision", 1))
+    check(not p.center.session(db) and not db.execute("""SELECT 1 FROM jobs
+        WHERE state IN ('reserved','submitted','queued')
+          AND json_type(data,'$.work_reminder') IS NULL
+          AND json_type(data,'$.channel_reply') IS NULL
+          AND json_type(data,'$.qianniu') IS NULL LIMIT 1""").fetchone(),
+          "有通知在途，请待完成后保存")
+
+
 def bind(db, b, vs, user):
     # A legacy future name is a memo. Only this explicit operation can create a real route.
     routes=profiles(db)
@@ -219,8 +232,7 @@ def bind(db, b, vs, user):
     else:
         check(old.get("formal"),"没有正式绑定")
         del routes[key]
-    check(not db.execute("SELECT 1 FROM jobs WHERE state IN ('reserved','submitted','queued')").fetchone(),
-          "有通知在途，请待完成后保存")
+    check_supplier_change(db)
     groups=p.rooms(db)
     for g in groups:
         if v in g["vendors"]:g["vendors"].remove(v)
@@ -233,13 +245,11 @@ def bind(db, b, vs, user):
     return dict(ok=True,base=base+1,pending=bool(name))
 
 
-def manage31(db,b,vs,user,transaction):
+def manage31(db,b,vs,user,upper):
     """Keep legacy routes in place until an explicit replacement. No historic replay."""
     base=p.cfg(db,"revision",1)
     check(b["base"]==base,"配置已变化，请刷新后再保存")
-    check(not p.center.session(db) and not db.execute(
-        "SELECT 1 FROM jobs WHERE state IN ('reserved','submitted','queued')").fetchone(),
-        "有通知正在处理，请完成后再保存")
+    check_supplier_change(db)
     v=b["vendor"]
     check(type(v) is int and (v==0 or v in vs),"请选择有效厂家")
     check(type(b["note"]) is str and type(b["arrival"]) is str)
@@ -270,7 +280,7 @@ def manage31(db,b,vs,user,transaction):
                 if b["enabled"]:
                     if not saved.get("formal"):
                         check(p.match(p.rooms(db),v)["name"]==g,"原群不可用，请改绑")
-                    saved.update(mode=saved.pop("resumeMode","all"),floor=watermark(transaction),since=p.clock())
+                    saved.update(mode=saved.pop("resumeMode","all"),floor=upper,since=p.clock())
                 else:
                     saved.update(mode="off",resumeMode=saved["mode"])
         if saved["inherit"]:
@@ -282,7 +292,7 @@ def manage31(db,b,vs,user,transaction):
     return dict(ok=True,pending=bool(saved.get("pending")))
 
 
-def activate(db, proofs, transaction):
+def activate(db, proofs, upper):
     if not proofs or not p.cfg(db,"device",{}).get("supplier30"):return
     routes=profiles(db)
     rows=p.discovery.catalog(db)
@@ -291,7 +301,7 @@ def activate(db, proofs, transaction):
         dest=next((x for x in rows.values() if x["name"]==rule["group"] and p.discovery.verified(x)),None)
         if not dest or dest["mode"]!="进货群":continue
         # Exclude the entire pre-confirmation ERP history, including the search interval.
-        upper=watermark(transaction)
+        check(type(upper) is int, "请重新确认厂家群")
         rule.update(mode="all" if rule.pop("enableOnProof",True) else "off",floor=upper,since=p.clock(),room=dest["room"],revision=dest["revision"])
         rule.pop("pending")
         p.put(db,"cursor22",min(upper,p.cfg(db,"cursor22",upper)))
@@ -438,12 +448,7 @@ def setting(db, b, vs, user, upper):
         )
     if b["op"] == "proof":
         return dict(text=test["text"])
-    check(
-        not db.execute(
-            "SELECT 1 FROM jobs WHERE state IN ('reserved','submitted','queued')"
-        ).fetchone(),
-        "请先处理在途和待发通知",
-    )
+    check_supplier_change(db)
     if v:
         groups = p.rooms(db)
         dest = groups[ROOMS.index(saved["group"])]
@@ -485,7 +490,6 @@ def make(db, row, vs, seq, mode, *, approved=False):
     if profile.get("formal"):
         profile["revision"]=dest["revision"]
     check(dest["name"] == profile["group"], "厂家群已改变，请重新核对")
-    check(seq <= 9999, "测试编号已用尽")
     job = part(row, profile, p.cfg(db, "default22", BASE), vs, seq)
     check(dest["room"] == job["room"])
     return dict(
@@ -498,7 +502,7 @@ def make(db, row, vs, seq, mode, *, approved=False):
     )
 
 
-def verify(db, job, transaction):
+def verify(db, job, source_rows, vendors):
     # Queued cards retain their original revision. Binding and config are
     # checked separately, and all other fields must still match exactly.
     expected={k:v for k,v in job.items() if k!="id"}
@@ -508,16 +512,16 @@ def verify(db, job, transaction):
         expected["supplier"]=dict(job["supplier"],revision=dest["revision"])
     if job.get("batch29"):
         keys=job.get("receipt_ids",[job["receipt_id"]])
-        rows={r["id"]:r for r in read(transaction,ids=keys)}
+        rows={r["id"]:r for r in source_rows}
         check(set(rows)==set(keys) and len(rows)==len(keys),"合并进货有明细已撤销")
-        current=merge(db,[rows[i] for i in keys],p.suppliers(transaction),int(job["ref"]))
+        current=merge(db,[rows[i] for i in keys],vendors,int(job["ref"]))
         check(current==expected,"合并进货明细已改变")
         return
-    rows = read(transaction, ids=[job["receipt_id"]])
+    rows = source_rows
     check(len(rows) == 1, "进货已撤销或明细不存在")
     approved=db.execute("SELECT 1 FROM resend WHERE job=? AND item=?",
                         (job["id"],job["receipt_id"])).fetchone()
-    current = make(db, rows[0], p.suppliers(transaction), int(job["ref"]), job["origin"],approved=bool(approved))
+    current = make(db, rows[0], vendors, int(job["ref"]), job["origin"],approved=bool(approved))
     check(current == expected, "入库原始数据发生变化")
 
 
@@ -699,9 +703,13 @@ def day(db, date):
 
 def scan(path, transaction):
     with p.store(path) as db:
+        initialize = p.cfg(db,"faultFloor232") is None
+    if initialize:
+        upper = watermark(transaction)
+    with p.store(path) as db:
         active = [v for v in profiles(db).values() if v["mode"] != "off"]
-        if p.cfg(db,"faultFloor232") is None:
-            p.put(db,"faultFloor232",dict(floor=watermark(transaction),since=p.clock()))
+        if initialize and p.cfg(db,"faultFloor232") is None:
+            p.put(db,"faultFloor232",dict(floor=upper,since=p.clock()))
         if not active and not p.center.config(db)["issue"]:
             return
         base = p.cfg(db, "revision", 1)
@@ -750,12 +758,13 @@ def admin(path, transaction, b, user):
     if op in ("simulate", "replay"):
         check(type(b["ids"]) is list and 1 <= len(b["ids"]) <= 10)
         rows = read(transaction, ids=b["ids"])
-    if op == "route":
+    upper = None
+    if op == "route" or (op == "supplier31" and b.get("vendor") and b.get("enabled")):
         upper = watermark(transaction)
     if op == "samples":
         rows = read(transaction)
     with p.store(path) as db:
-        if op=="supplier31":return manage31(db,b,vs,user,transaction)
+        if op=="supplier31":return manage31(db,b,vs,user,upper)
         if op=="bind30":return bind(db,b,vs,user)
         if op in ("route", "proof"):
             return setting(db, b, vs, user, upper if op == "route" else 0)

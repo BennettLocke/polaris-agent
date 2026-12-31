@@ -330,7 +330,6 @@ def _enqueue(db, now, cfg, pending):
         payload["formal"] = dest["formal"]
         payload["revision"] = dest["revision"]
         seq = p.cfg(db, "seq", 2200) + 1
-        check(seq <= 9999, "通知编号已用尽")
         task = shared.make_task(payload, dest["room"], seq)
     except (ValueError, KeyError, TypeError) as exc:
         db.execute(

@@ -35,10 +35,14 @@ sealed partial class Observer {
     static void ReleaseNoticeText(uint own){
         // Never erase a later copy. Check ownership under the same lock used
         // for cleanup. Failure to clean up must not interrupt draft validation.
-        if(own==0||!OpenClipboard(IntPtr.Zero))return;
-        try{
-            if(own==GetClipboardSequenceNumber())EmptyClipboard();
-        }finally{CloseClipboard();}
+        if(own==0)return;
+        for(int i=0;i<4;i++){
+            if(i>0)System.Threading.Thread.Sleep(20*i);
+            if(!OpenClipboard(IntPtr.Zero))continue;
+            try{
+                if(own!=GetClipboardSequenceNumber()||EmptyClipboard())return;
+            }finally{CloseClipboard();}
+        }
     }
     // WeWorkWindow owns a custom editor; WM_PASTE on that top-level window is ignored.
     static Stroke[] PasteKeys(uint time){
@@ -46,7 +50,10 @@ sealed partial class Observer {
     }
     static bool CheckPasteKeys(){
         var keys=PasteKeys(47);
-        return Marshal.SizeOf(typeof(Stroke))==(IntPtr.Size==8?40:28) &&
+        return MissingUps(keys,1).Select(k=>k.key.vk).SequenceEqual(new ushort[]{17})&&
+            MissingUps(keys,2).Select(k=>k.key.vk).SequenceEqual(new ushort[]{86,17})&&
+            MissingUps(keys,3).Select(k=>k.key.vk).SequenceEqual(new ushort[]{17})&&
+            MissingUps(keys,4).Length==0&&Marshal.SizeOf(typeof(Stroke))==(IntPtr.Size==8?40:28) &&
             keys.All(k=>k.type==1&&k.key.time==47&&k.key.scan==0) &&
             keys.Select(k=>(int)k.key.vk).SequenceEqual(new[]{17,86,86,17})&&
             keys.Select(k=>k.key.flags).SequenceEqual(new uint[]{0,0,2,2});
@@ -63,7 +70,9 @@ sealed partial class Observer {
         uint when=unchecked((uint)Environment.TickCount);
         Require(when!=0&&when!=before,"paste-time");
         var chord=PasteKeys(when);
-        Require(SendInput(4,chord,Marshal.SizeOf(typeof(Stroke)))==4,"paste-keys");
+        uint written=SendInput(4,chord,Marshal.SizeOf(typeof(Stroke)));
+        ReleasePartial(chord,written);
+        Require(written==4,"paste-keys");
         await Task.Delay(400);
         Require(Front()&&editor==FocusedControl()&&sequence==GetClipboardSequenceNumber()
             &&GetAsyncKeyState(86)>=0&&GetAsyncKeyState(17)>=0,"paste-focus");

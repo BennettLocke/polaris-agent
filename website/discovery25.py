@@ -48,7 +48,7 @@ def state(db):
     return dict(scan=p.cfg(db,"scan25",{}),groups=sorted((dict(row,staff=names) for row in catalog(db).values()),
         key=lambda x:(-x.get("first",0),x["room"])))
 
-def observe(db,b,transaction=None):
+def observe(db,b,upper=None):
     proofs={}
     rows=catalog(db)
     index={x["name"]:x for x in rows.values()}
@@ -97,7 +97,7 @@ def observe(db,b,transaction=None):
     p.put(db,"directory25",rows)
     if proofs:
         p.put(db,"directory25",catalog(db))
-        p.parallel.activate(db,proofs,transaction)
+        p.parallel.activate(db,proofs,upper)
         p.reminder.activate(db,proofs)
         p.bag_reminder.activate(db,proofs)
     p.put(db,"scan25",dict(scan,at=now,full=len(rows)>=MAX_ROOM))

@@ -144,7 +144,6 @@ def tick(db):
 
 def enqueue(db,g,r,phase):
     no=p.cfg(db,"seq",2200)+1
-    check(no<=9999)
     internal=phase=="notice"
     kind="值班提醒" if internal else "下班回复"
     field="alert" if internal else "reply"

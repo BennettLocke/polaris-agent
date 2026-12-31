@@ -83,6 +83,8 @@ def store(path):
             db.execute(
                 "CREATE TABLE IF NOT EXISTS trace(t INTEGER, id TEXT,op TEXT, actor INTEGER)"
             )
+            db.execute("""CREATE TABLE IF NOT EXISTS delivery_events(
+                event_id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, response TEXT NOT NULL)""")
             parallel.init(db)
             center.init(db)
             assurance.init(db)
@@ -184,10 +186,8 @@ def configure(db, body, user, vendors):
             not db.execute("SELECT 1 FROM jobs WHERE state IN ('reserved','submitted')").fetchone(),
             "有任务正在发送，稍后再保存",
         )
-        db.execute(
-            "UPDATE jobs SET state='cancelled',updated=?,reason='群设置已改，需重新创建' WHERE state='queued'",
-            (clock(),),
-        )
+        for job in db.execute("SELECT * FROM jobs WHERE state='queued'").fetchall():
+            transition(db, job, "cancelled", "群设置已改，需重新创建")
         routes = parallel.profiles(db)
         for k, value in routes.items():
             if value.get("formal"):
@@ -204,6 +204,7 @@ def configure(db, body, user, vendors):
         put(db, "routes22", routes)
         put(db, "rooms", clean)
         put(db, "revision", body["base"] + 1)
+        put(db, "groupRevision", body["base"] + 1)
         log(db, "groups", "config", user)
 
 
@@ -333,7 +334,6 @@ def plan(db, body, items, vendors):
     start = cfg(db, "seq", 2200)
     for n, p in enumerate(parts, 1):
         ref = start + n
-        check(ref <= 9999, "试点单号用尽，请暂停")
         p["ref"] = str(ref)
         p["text"] = render(p)
         if kind in ("取消", "更正"):
@@ -531,8 +531,15 @@ def reminder_module(task):
     return bag_reminder if task.get("work_reminder", {}).get("bag_silkscreen") is True else reminder
 
 
+def current_config(db, task):
+    revision = cfg(db, "revision", 1)
+    if any(k in task for k in ("work_reminder", "channel_reply", "qianniu")):
+        return cfg(db, "groupRevision", revision) <= task["config"] <= revision
+    return task["config"] == revision
+
+
 def check_binding(db, task):
-    check(task["config"] == cfg(db, "revision", 1), "群配置已变化")
+    check(current_config(db, task), "群配置已变化")
     if task.get("supplier"):
         dest = parallel.destination(db, task["vendor"])
         check(dest["room"] == task["room"] and dest["name"] == task["supplier"]["group"])
@@ -734,10 +741,59 @@ def receive_watchdog(db, event, now):
         put(db,"watchdog",[dict(event,at=now)]+history[:99])
 
 
-def device(db, b, lookup):
+REPORT_OPS = ("found", "missing", "multiple", "unresolved", "uncertain")
+
+
+def prepare_device(path, b, lookup):
+    """Read ERP without a queue write lock. device rechecks tag, state and binding."""
+    op = b["op"]
+    if op == "scan25":
+        proofs = {x[0]: x[4] for x in b["events"] if isinstance(x, list) and len(x) == 5}
+        if proofs:
+            with store(path) as db:
+                pending = any(r.get("pending") and proofs.get(r["group"]) == r["pending"]
+                              for r in parallel.profiles(db).values())
+            if pending:
+                return parallel.watermark(lookup.erp)
+        return None
+    if op not in ("take", "submit"):
+        return None
+    with store(path) as db:
+        row = db.execute("SELECT * FROM jobs WHERE id=?", (b["id"],)).fetchone()
+        check(row and not row["grant_at"])
+        task = json.loads(row["data"])
+        check(digest(task) == b["tag"] and task["room"] == b["room"])
+        if (row["ord"] == DEMO or task.get("trial") or
+                any(k in task for k in ("duty","work_reminder","channel_reply","qianniu","report33","event","alert"))):
+            return None
+    try:
+        if "receipt" in task:
+            ids = task.get("receipt_ids", [task["receipt_id"]])
+            return parallel.read(lookup.erp, ids=ids), suppliers(lookup.erp)
+        return lookup(row["ord"])
+    except ValueError:
+        return None
+
+
+def device(db, b, lookup, snapshot=None):
+    if b["op"] not in REPORT_OPS or "eventId" not in b:
+        return apply_device(db, b, snapshot)
+    event_id = b["eventId"]
+    check(re.fullmatch("[a-f0-9]{32}", event_id))
+    prior = db.execute("SELECT * FROM delivery_events WHERE event_id=?", (event_id,)).fetchone()
+    if prior:
+        check(prior["fingerprint"] == digest(b))
+        return json.loads(prior["response"])
+    result = apply_device(db, b, snapshot)
+    if result.get("ok"):
+        db.execute("INSERT INTO delivery_events VALUES(?,?,?)", (event_id, digest(b), enc(result)))
+    return result
+
+
+def apply_device(db, b, snapshot):
     op = b["op"]
     current = clock()
-    if op=="scan25":return discovery.observe(db,b,lookup.erp)
+    if op=="scan25":return discovery.observe(db,b,snapshot)
     if op in ("dutyNew","dutyCheck","dutyStop"):
         return duty.signal(db,b)
     if op == "poll":
@@ -765,7 +821,7 @@ def device(db, b, lookup):
         if op in ("checkTake", "take", "checkSubmit", "submit") and row["grant_at"] != 0:
             raise ValueError("已授权，禁止重复发送")
         if op in ("editorEvent", "checkTake", "checkSubmit"):
-            check(cfg(db, "device", {}).get("editor36") and task["config"] == cfg(db, "revision", 1))
+            check(cfg(db, "device", {}).get("editor36") and current_config(db, task))
         if op == "editorEvent":
             return editor_event(db, row, b, incident, current)
         if op in ("take", "checkTake", "missing", "multiple", "unresolved") and incident:
@@ -827,10 +883,15 @@ def device(db, b, lookup):
     ):
         return dict(ok=False, reason="busy")
     if op == "poll":
+        wide_refs = tuple(map(int, b.get("client_version", "0").split("."))) >= (0,37,19)
         row = db.execute("""SELECT * FROM jobs WHERE state='queued' AND grant_at=0
             AND ((? IS NULL AND COALESCE(json_extract(data,'$.trial'),0)=0) OR batch=?)
             AND NOT EXISTS(SELECT 1 FROM retries33 WHERE id=jobs.id AND due>?)
             AND NOT EXISTS(SELECT 1 FROM editor36 WHERE job=jobs.id AND (due>? OR NOT ? OR station<>?))
+            AND (json_type(data,'$.supplier') IS NULL OR ?)
+            AND (json_type(data,'$.more') IS NULL OR ?)
+            AND (json_type(data,'$.center31') IS NULL OR ?)
+            AND (length(json_extract(data,'$.ref'))<=4 OR ?)
             AND (json_type(data,'$.report33') IS NULL OR ?)
             AND (json_type(data,'$.work_reminder') IS NULL OR
                  CASE WHEN json_type(data,'$.work_reminder.qianniu_print') IS NOT NULL THEN ?
@@ -838,9 +899,19 @@ def device(db, b, lookup):
             AND (json_type(data,'$.channel_reply') IS NULL OR ?)
             AND (json_type(data,'$.qianniu') IS NULL OR ?)
             ORDER BY (json_type(data,'$.report33') IS NOT NULL OR json_type(data,'$.work_reminder') IS NOT NULL OR json_type(data,'$.channel_reply') IS NOT NULL), (created+COALESCE(json_extract(data,'$.priority'),2)*20),rowid LIMIT 1""",
-            (pilot.get("batch"),pilot.get("batch"),current,current,b.get("editor36") is True,b["station"],b.get("ops33") is True,b.get("qianniuPrintReminder") is True,b.get("reminderCycle") is True,b.get("bagSilkscreenReminder") is True,b.get("channel38") is True,b.get("qianniu") is True)).fetchone()
+            (pilot.get("batch"),pilot.get("batch"),current,current,b.get("editor36") is True,b["station"],
+             b.get("supplier30") is True, b.get("cards29") is True, b.get("ops31") is True,
+             wide_refs, b.get("ops33") is True,b.get("qianniuPrintReminder") is True,b.get("reminderCycle") is True,b.get("bagSilkscreenReminder") is True,b.get("channel38") is True,b.get("qianniu") is True)).fetchone()
         if not row:
             has_pending = bool(db.execute("SELECT 1 FROM jobs WHERE state IN ('queued','reserved','submitted')").fetchone())
+            if has_pending and db.execute("""SELECT 1 FROM jobs WHERE state='queued' AND (
+                   (json_type(data,'$.supplier') IS NOT NULL AND NOT ?) OR
+                   (json_type(data,'$.more') IS NOT NULL AND NOT ?) OR
+                   (json_type(data,'$.center31') IS NOT NULL AND NOT ?) OR
+                   (length(json_extract(data,'$.ref'))>4 AND NOT ?)) LIMIT 1""",
+                   (b.get("supplier30") is True, b.get("cards29") is True, b.get("ops31") is True,
+                    wide_refs)).fetchone():
+                return dict(ok=False, reason="upgrade", job=None, hasPending=True)
             return dict(ok=True, job=None, hasPending=has_pending)
         task = json.loads(row["data"])
     else:
@@ -860,7 +931,7 @@ def device(db, b, lookup):
     try:
         check(
             row["until"] > current
-            and cfg(db, "revision", 1) == task["config"]
+            and current_config(db, task)
         )
         check(matches_stored(task))
         if "center31" in task:
@@ -888,9 +959,11 @@ def device(db, b, lookup):
             pass
         elif op != "poll" and "receipt" in task:
             assurance.check_owner(db,task)
-            parallel.verify(db, task, lookup.erp)
+            check(snapshot is not None)
+            parallel.verify(db, task, *snapshot)
         elif op != "poll" and row["ord"] != DEMO:
-            src, vs = lookup(row["ord"])
+            check(snapshot is not None)
+            src, vs = snapshot
             check(digest(src) == task["stamp"] and task["vendor"] in vs)
     except ValueError:
         transition(db, row, "review", "原单、有效期或群配置有变化")
@@ -927,7 +1000,7 @@ def device(db, b, lookup):
     elif op == "submit":
         transition(db, row, "submitted")
         db.execute("UPDATE jobs SET grant_at=? WHERE id=?", (current, row["id"]))
-        put(db, "cool", current + 30)
+        put(db, "cool", current + int(task.get("gap", 30)))
     else:
         raise ValueError("无效请求")
     return dict(ok=True)
@@ -1163,7 +1236,7 @@ def register(app, file, transaction, require):
             and b.get("op") in ("editorEvent","checkTake","checkSubmit","observe35","scan25","qianniu","qianniuSnapshot","qianniuRefresh","channel38","dutyNew","dutyCheck","dutyStop","poll", "take", "submit", "confirmed", "uncertain","found","missing","multiple","unresolved")
         )
         require(
-            set(b)
+            set(b) - ({"eventId"} if b["op"] in REPORT_OPS else set())
             == (
                 {"op","worker","station","room","id","tag","kind","phase","since","attempt","eventId"} if b["op"]=="editorEvent"
                 else {"op","worker","station","room","id","tag","failure"} if b["op"]=="uncertain" and "failure" in b
@@ -1200,6 +1273,7 @@ def register(app, file, transaction, require):
                     channel38.notify_worker()
                 return app.response_class(enc(res), mimetype="application/json")
             if b["op"]=="qianniuRefresh":return jsonify(qianniu_refresh.exchange_at(path,b["result"]))
+            snapshot_data = prepare_device(path, b, lookup)
             with store(path) as db:
                 if b["op"]=="qianniuSnapshot":return jsonify(qianniu_print.receive(db,b["snapshot"]))
                 if b["op"]=="qianniu":return jsonify(qianniu_event(db,b))
@@ -1208,7 +1282,7 @@ def register(app, file, transaction, require):
                     build = request.headers.get("X-Polaris-Client", "")
                     if re.fullmatch(r"[0-9]{1,5}(?:\.[0-9]{1,5}){2}", build):
                         b["client_version"] = build
-                result=device(db,b,lookup)
+                result=device(db,b,lookup,snapshot_data)
                 if b["op"]=="poll":
                     result.update(layoutDiagnostics=True,qianniu=True,editor36=True,reminderCycle=True,bagSilkscreenReminder=True,qianniuPrintReminder=True,channel38=True,duty=duty.state(db,True,request.headers.get("X-Global-Staff")=="1"),cards29=True,supplier30=True,ops31=True,ops33=True,ops351=True,ops352=True,ops353=True)
                     result["watchdogAck"]=True

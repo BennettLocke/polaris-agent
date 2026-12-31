@@ -296,7 +296,14 @@ class ReplyRooms(Live):
         stable = red_alert(px, chat, previous, diag)
         frames += 1
         self.alert_sample = (owner, diag, frames)
-        if stable:
+        before_owner, before = getattr(self, "before_send", (None, {}))
+        unchanged = (before_owner == owner and diag.get("icon") and
+                     all(diag[k] == before.get(k) for k in ("icon", "bubble")))
+        if unchanged:
+            # A pre-existing failure mark is not evidence against the new message.
+            # If no newer bubble appears, keep the result unconfirmed.
+            decision = "resample" if frames < 3 else "unchanged"
+        elif stable:
             decision = "red_alert"
         elif diag["icon"] and frames < 3:
             decision = "resample"
@@ -330,6 +337,8 @@ class ReplyRooms(Live):
             if state != "empty" or not entry:
                 return {"state": "busy", "vCode": "editor_not_empty"}
             decision = self.observe_alert(px, geo.chat)
+            if decision == "unchanged":
+                return {"state": "failed", "vCode": "window_changed"}
             if decision == "red_alert":
                 return {"state": "failed", "vCode": "red_alert"}
             if decision == "resample":
@@ -362,6 +371,9 @@ class ReplyRooms(Live):
                 detail = "{}:{}:{}".format(diag.get("code", "mismatch"),
                                             diag.get("bands", 0), diag.get("shape", ""))
                 return {"state": "draft", "vCode": detail}
+            before = {}
+            red_alert(px, geo.chat, diag=before)
+            self.before_send = ((g, offer[1], offer[3]), before)
             return dict(common, state="ready", guard=common["entry"])
         return {"state": "busy"}
 

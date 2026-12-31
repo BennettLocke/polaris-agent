@@ -52,7 +52,10 @@ static class Quality {
     internal static int MockWorker(){
         var deadline=DateTime.UtcNow.AddSeconds(15);
         string mode=File.ReadAllText(At("mock"));
-        if(mode=="crash")return 5;
+        if(mode=="crash"){
+            Lab.Put("progress.json",new Progress16{pid=Lab.ProcessId,phase="recoverable",at=Lab.Now});
+            return 5;
+        }
         File.WriteAllText(Service28.Pending,"fake-reservation");
         Lab.Put("progress.json",new Progress16{pid=Lab.ProcessId,phase="verifying",at=Lab.Now});
         while(!File.Exists(Path.Combine(Lab.Run,"drain"))){
@@ -75,13 +78,13 @@ static class Quality {
         Assert(Watchdog.Allow(false,true,1000)&&!Watchdog.Allow(false,true,1001));
         Assert(Watchdog.Allow(false,true,1060)&&Watchdog.Allow(false,true,1120));
         Assert(!Watchdog.Allow(false,true,1180)&&Watchdog.Allow(false,true,2800));
-        foreach(string phase in new[]{"pending","guarded","recovery-unconfirmed","drained","watch"}){
+        foreach(string phase in new[]{"pending","guarded","recovery-unconfirmed","drained","verifying"}){
             File.WriteAllText(At("worker.enabled"),"enabled");
             File.WriteAllText(Path.Combine(Lab.Run,"armed"),"stale");
             Lab.Put("progress.json",new Progress16{phase=phase,at=Lab.Now});
-            if(phase=="pending")File.WriteAllText(Service28.Pending,"2311");
+            if(phase=="pending"||phase=="verifying")File.WriteAllText(Service28.Pending,"2311");
             using(var s=new Service28()){
-                s.CheckProtection(phase=="watch");
+                s.CheckProtection(true);
                 Assert(s.Protected&&!s.Resume&&!s.Running);
                 Deny(()=>s.Start(true));
                 s.ProtectedHealth();
@@ -92,6 +95,16 @@ static class Quality {
                 if(phase=="pending")Assert(h.pending==1&&File.ReadAllText(Service28.Pending)=="2311");
             }
             File.Delete(Service28.Pending);File.Delete(At("delivery.review"));
+        }
+        Lab.Put("progress.json",new Progress16{phase="recoverable",at=Lab.Now});
+        using(var s=new Service28()){
+            s.CheckProtection(true);
+            Assert(!s.Resume&&!s.Protected);
+            File.WriteAllText(At("worker.enabled"),"enabled");
+            s.CheckProtection(true);
+            Assert(s.Resume&&!s.Protected);
+            Watchdog.Stop();Assert(!s.Resume);
+            File.Delete(At("manual-stop"));File.Delete(At("worker.enabled"));
         }
         File.Delete(Path.Combine(Lab.Run,"progress.json"));
     }
@@ -118,10 +131,17 @@ static class Quality {
                 File.WriteAllText(At("mock"),"crash");
                 s.Start(false);
                 var deadline=DateTime.UtcNow.AddSeconds(12);
-                while(s.Running&&DateTime.UtcNow<deadline){System.Threading.Thread.Sleep(100);s.Pulse();}
-                Assert(!s.Running&&!s.Resume);
+                while(s.Running&&s.Status!="等待恢复"&&DateTime.UtcNow<deadline){
+                    System.Threading.Thread.Sleep(100);s.Pulse();
+                }
+                Assert(s.Running&&s.Resume&&s.Status=="等待恢复");
+                Assert(Watchdog.Backoff(1)==2&&Watchdog.Backoff(2)==4&&Watchdog.Backoff(10)==60);
                 File.WriteAllText(At("mock"),"normal");
-                s.Start(false);s.Stop(true);Assert(!s.Resume&&!s.Running);
+                while(s.Running&&!File.Exists(Service28.Pending)&&DateTime.UtcNow<deadline){
+                    System.Threading.Thread.Sleep(100);s.Pulse();
+                }
+                Assert(s.Running&&File.Exists(Service28.Pending));
+                s.Stop(true);Assert(!s.Resume&&!s.Running);
             }
             File.WriteAllText(At("service-report"),count+" service checks passed");return 0;
         }catch(Exception e){File.WriteAllText(At("service-report"),e.ToString());return 8;}
@@ -244,8 +264,8 @@ static class Quality {
             Deny(()=>slots.PathFor("../fake",baseline));
             Assert(!new Service28().Available);
             Assert(!Service28.StaleRecovery(99,false,0)&&Service28.StaleRecovery(100,false,1));
-            Assert(!Service28.StaleRecovery(100,true,0)&&!Service28.StaleRecovery(200,false,2));
-            Assert(Service28.Retry(2,false)&&!Service28.Retry(3,false)&&!Service28.Retry(1,true));
+            Assert(!Service28.StaleRecovery(100,true,0)&&Service28.StaleRecovery(200,false,2));
+            Assert(Service28.Retry(2,false)&&Service28.Retry(3,false)&&!Service28.Retry(1,true));
             Assert(Feed.Download(slots,null).sha==p.sha);
             Assert(Gitee.Installed&&Gitee.Download(slots).sha==p.sha);
             Assert(Feed.WithFallback(()=>{throw new System.Net.WebException("offline",System.Net.WebExceptionStatus.Timeout);},

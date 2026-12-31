@@ -56,7 +56,11 @@ def upload(origin, folder, channel, commit):
         tree=git(t,"write-tree").decode()
         sha=git(t,"-c","user.name=Polaris Publisher","-c","user.email=build@polaris.local",
                 "commit-tree",tree,*parents,"-m",f"{channel} {package['version']} from {commit}").decode()
-        git(t,"push",origin,sha+":"+REF)
+        if Path(origin).is_dir():
+            # check.py builds its feed in a disposable local bare repository.
+            git(origin,"fetch","--quiet","--no-tags",t,sha+":"+REF)
+        else:
+            git(t,"push",origin,sha+":"+REF)
         if git(t,"ls-remote",origin,REF).split()[0].decode()!=sha:
             raise RuntimeError("Remote branch changed during publication")
 

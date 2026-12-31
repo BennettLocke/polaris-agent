@@ -133,8 +133,10 @@ def test_only_purchase_worker_pastes_a_validated_multiline_block():
     # nor erase an unrelated copy made between paste and cleanup.
     assert "Clipboard.GetDataObject" not in paste and "GetFormats(" not in paste
     assert "ReleaseNoticeText(own);" in paste
-    assert "if(own==0||!OpenClipboard(IntPtr.Zero))return;" in paste
-    assert "if(own==GetClipboardSequenceNumber())EmptyClipboard();" in paste
+    assert "if(own==0)return;" in paste and "for(int i=0;i<4;i++)" in paste
+    assert "if(!OpenClipboard(IntPtr.Zero))continue;" in paste
+    assert "if(own!=GetClipboardSequenceNumber()||EmptyClipboard())return;" in paste
+    assert "ReleasePartial(chord,written);" in paste
     assert "finally{CloseClipboard();}" in paste
     assert paste.count("Clipboard.SetText(")==1
     assert "editor==FocusedControl()&&Clipboard.GetText()==block" in paste

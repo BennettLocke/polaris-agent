@@ -49,14 +49,14 @@ def snapshot(db):
 
 def sample(vendor, rule, vendors, number):
     import parallel22 as m
-    check(1 <= number <= 9998, "试点编号不足")
+    check(1 <= number, "试点编号不足")
     data = dict(m.example(), vendor=vendor)
     job=m.part(data,dict(rule,inherit=True),dict(m.BASE),vendors,number)
     return dict(job, origin="联调", priority=1, trial=True)
 
 
 def event_job(job, kind, style, number, at):
-    check(kind in EVENTS and number <= 9999 and (job["room"] in (1,2,3) or "supplier" in job) and job["kind"]=="进货")
+    check(kind in EVENTS and (job["room"] in (1,2,3) or "supplier" in job) and job["kind"]=="进货")
     r=job["receipt"]
     from contract22 import notification
     # Use the same pack conversion as the supplier template even for legacy templates.
@@ -352,7 +352,7 @@ def register(db,key,reason,d,job=None,alert=True):
         return
     p.log(db,key,"fault-"+reason)
     n=p.cfg(db,"seq",2200)+1
-    if alert and config(db)["issue"] and n<=9999:
+    if alert and config(db)["issue"]:
         msg=card(reason,d,False,n)
         token=append(db,msg,p.secrets.token_hex(8),"异常"+str(n),0,now+1800,now)
         db.execute("UPDATE fault232 SET alert=? WHERE code=?",(token,key))
@@ -441,7 +441,7 @@ def plan_manual(db,b,vs):
     n=p.cfg(db,"seq",2200)+1
     count,gap=b["count"],b["gap"]
     check(type(count) is int and 1<=count<=5 and type(gap) is int and 30<=gap<=180,"次数 1 至 5，间隔 30 至 180 秒")
-    check(kind in ("search","custom","internal","fault") and n+count<=10000)
+    check(kind in ("search","custom","internal","fault"))
     room=b["room"]
     check(type(room) is int and 1<=room<=4)
     planned=[]
@@ -517,6 +517,16 @@ def handle(path,tr,b,actor):
     if op in ("manualPreview","manualStart"):
         vs=p.suppliers(tr) if b["mode"]=="custom" else {}
         with p.store(path) as db:return run_manual(db,b,vs,actor)
+    item_snapshot = None
+    if op in ("casePreview", "caseRetry"):
+        with p.store(path) as db:
+            info = db.execute("SELECT detail FROM fault232 WHERE code=? AND revision=?",
+                              (b["id"], b["revision"])).fetchone()
+            if info and b["id"].startswith(("item-", "task-")):
+                item_snapshot = json.loads(info["detail"]).get("id")
+        if item_snapshot:
+            vs = p.suppliers(tr)
+            rows = m.read(tr, ids=[item_snapshot])
     with p.store(path) as db:
         if op=="caseList":
             offset=b.get("offset",0)
@@ -566,8 +576,7 @@ def handle(path,tr,b,actor):
         check(not old or old["reason"] != "已人工发送", "已人工发送")
         check(not old or (old["grant_at"]==0 and old["state"] in ("expired","lookup_failed","unsent","cancelled")),"有提交记录或结果待核对，不允许重新触发")
         item=data["id"]
-        vs=p.suppliers(tr)
-        rows=m.read(tr,ids=[item])
+        check(item_snapshot and item_snapshot == item, "记录已更新")
         check(len(rows)==1 and rows[0]["id"]==item,"入库已撤销或明细不存在")
         row=rows[0]
         run=db.execute("SELECT * FROM parallel_run WHERE item=?",(item,)).fetchone()

@@ -101,6 +101,7 @@ sealed partial class Console28 {
         link.TargetPath=Entry29;link.Arguments="";link.WorkingDirectory=Path.GetDirectoryName(Entry29);
         link.Description="北极星";link.Save();
     }
+    sealed class IsolationAck {public bool ok;public string isolated;}
     DateTime nextProtected;
     bool reporting;
     async void ReportProtected(){
@@ -118,8 +119,22 @@ sealed partial class Console28 {
                     c.Headers["X-Global-Staff"]="1";
                     c.Headers["X-Polaris-Client"]=Build.Number;
                     c.Headers["Content-Type"]="application/json";
-                    // Discard every offer. No reader, grant, receipt or send path.
-                    c.UploadString("https://ai.513sjbz.com/api/polaris-agent/purchase","POST",body);
+                    // Discard offers. Only replay the uncertainty report for our frozen grant.
+                    const string endpoint="https://ai.513sjbz.com/api/polaris-agent/purchase";
+                    c.UploadString(endpoint,"POST",body);
+                    if(!File.Exists(Service28.Pending))return;
+                    string marker=File.ReadAllText(Service28.Pending);
+                    if(!System.Text.RegularExpressions.Regex.IsMatch(marker,@"\Ajob_id=[a-f0-9]{32}\z"))return;
+                    string job=marker.Substring(7);
+                    foreach(string path in Directory.EnumerateFiles(Lab.Run,"event22-"+job+"-*.json")){
+                        var data=Lab.Get<System.Collections.Generic.Dictionary<string,object>>(path);
+                        if(data==null||!Equals(data["op"],"uncertain")||!Equals(data["id"],job))continue;
+                        data["station"]="ec2b1005";data["worker"]="0.25.1";
+                        var ack=new System.Web.Script.Serialization.JavaScriptSerializer()
+                            .Deserialize<IsolationAck>(c.UploadString(endpoint,"POST",Lab.Json(data)));
+                        if(ack!=null&&ack.ok&&ack.isolated==job)File.Delete(path);
+                        break;
+                    }
                 }
             });
         }catch(Exception e){new Slots(Host.Root).Log("保护心跳失败 "+e.GetType().Name);}

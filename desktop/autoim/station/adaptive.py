@@ -74,6 +74,14 @@ class Navigation:
     listing: Box
 
 
+def layout_probe(frame):
+    """No OCR, task selection, history reads or input while the breaker is open."""
+    if frame.dpi != 96:
+        return dict(state="scale", layoutMask=0)
+    geometry, mask = locate_navigation(frame.pixels)
+    return dict(state="restored" if geometry and mask == 15 else "layout", layoutMask=mask)
+
+
 def locate(px):
     geo,mask=locate_navigation(px)
     return (geo if mask==15 else None),mask

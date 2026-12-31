@@ -31,6 +31,10 @@ UNITS = (
 SAMPLES = (("SJ1111", "300", "套"), ("SJ1047", "200", "套"), ("SJ2026", "100", "套"))
 
 
+def utf16_len(value):
+    return len(value.encode("utf-16-le")) // 2
+
+
 def check(ok, msg="请检查通知字段"):
     if not ok:
         raise ValueError(msg)
@@ -88,7 +92,7 @@ def duty_text(task):
         check(group_name(x["group"]) and x["group"] not in TARGETS and type(x["revision"]) is int and x["revision"]>0)
     check(set(x)==fields and type(task["room"]) is int)
     check(re.fullmatch(r"[a-f0-9]{32}",x["anchor"]) and re.fullmatch(r"[a-f0-9]{32}",x["window"]))
-    check(not task["items"] and re.fullmatch("[0-9]{4}",task["ref"]) and
+    check(not task["items"] and re.fullmatch("[0-9]{4,10}",task["ref"]) and
           not any(k in task for k in ("trial","receipt","alert","event","manual","original")))
     check(x["style"] in DUTY_TEXT)
     if task["kind"]=="值班提醒":
@@ -117,7 +121,7 @@ def report_text(task):
     x=task["report33"]
     check(type(x) is dict and set(x)=={"day","sent","waiting","failed","missing","mismatch","duplicate"})
     check(type(x["day"]) is str and re.fullmatch(r"20[0-9]{2}-[01][0-9]-[0-3][0-9]",x["day"]))
-    check(type(task["ref"]) is str and re.fullmatch("[0-9]{4}",task["ref"]))
+    check(type(task["ref"]) is str and re.fullmatch("[0-9]{4,10}",task["ref"]))
     check(all(type(n) is int and 0<=n<=99999 for k,n in x.items() if k!="day"))
     check(task["kind"] in ("进货日报","进货核对提醒") and task["items"]==[])
     check(not any(k in task for k in ("supplier","receipt","alert","event","duty","more","manual","trial")))
@@ -265,7 +269,7 @@ def work_reminder_text(task):
         keys.add("bag_silkscreen")
     check(type(x) is dict and set(x) == keys, "工作提醒结构不完整")
     check(task.get("kind") == "工作提醒" and task.get("items") == [], "工作提醒任务类型错误")
-    check(type(task.get("ref")) is str and bool(re.fullmatch(r"[0-9]{4}", task["ref"])), "工作提醒编号无效")
+    check(type(task.get("ref")) is str and bool(re.fullmatch(r"[0-9]{4,10}", task["ref"])), "工作提醒编号无效")
     check(
         not any(
             k in task
@@ -375,7 +379,7 @@ def channel_reply_text(task):
     keys = {"group", "formal", "revision", "token", "reply", "denied"}
     check(type(x) is dict and set(x) == keys, "大脑回复结构不完整")
     check(task.get("kind") == "大脑回复" and task.get("items") == [], "大脑回复任务类型错误")
-    check(type(task.get("ref")) is str and bool(re.fullmatch(r"[0-9]{4}", task["ref"])), "大脑回复编号无效")
+    check(type(task.get("ref")) is str and bool(re.fullmatch(r"[0-9]{4,10}", task["ref"])), "大脑回复编号无效")
     check(
         not any(
             k in task
@@ -418,14 +422,14 @@ def channel_reply_text(task):
             "测试群大脑回复校验失败",
         )
     reply = x["reply"]
-    check(type(reply) is str and 1 <= len(reply) <= 500, "大脑回复为空或超长")
+    check(type(reply) is str and 1 <= utf16_len(reply) <= 500, "大脑回复为空或超长")
     check("\r" not in reply and "@" not in reply and "＠" not in reply, "大脑回复含受限字符")
     check(all(c == "\n" or c.isprintable() for c in reply), "大脑回复含不可打印字符")
     rows = reply.split("\n")
     if len(rows) == 1:
-        check(1 <= len(rows[0]) <= 28 and rows[0] == rows[0].strip(), "单行大脑回复超过28字")
+        check(1 <= utf16_len(rows[0]) <= 28 and rows[0] == rows[0].strip(), "单行大脑回复超过28字")
     else:
-        check(all(1 <= len(r) <= 36 and r == r.strip() for r in rows), "大脑回复单行超过36字")
+        check(all(1 <= utf16_len(r) <= 36 and r == r.strip() for r in rows), "大脑回复单行超过36字")
     return reply
 
 
@@ -484,7 +488,7 @@ def render(task):
     if task.get("kind") in ("群定位","异常提醒"):
         room=task["room"]
         check(type(room) is int and room in (1,2,3,4) and task["items"]==[])
-        check("receipt" not in task and "event" not in task and re.fullmatch("[0-9]{4}",task["ref"]))
+        check("receipt" not in task and "event" not in task and re.fullmatch("[0-9]{4,10}",task["ref"]))
         if task["kind"]=="群定位":
             check(task.get("trial") is True and task.get("manual")=="search")
             return "仅定位"+TARGETS[room-1]
@@ -498,7 +502,7 @@ def render(task):
         check("event" in task)
         return internal(task)
     check(task["kind"] in ACTIONS and type(task["room"]) is int and (formal or 1 <= task["room"] <= 3))
-    check(type(task["ref"]) is str and re.fullmatch("[0-9]{4}", task["ref"]))
+    check(type(task["ref"]) is str and re.fullmatch("[0-9]{4,10}", task["ref"]))
     check(task["format"] in ("简短", "核对"))
     check(1 <= len(task["items"]) <= 4)
     body = "，".join(line(*item) for item in task["items"])
@@ -513,7 +517,7 @@ def render(task):
         + ("请勿备货" if task["format"] == "简短" else "仅核对勿备货")
     )
     if task.get("original"):
-        check(re.fullmatch("[0-9]{4}", task["original"]))
+        check(re.fullmatch("[0-9]{4,10}", task["original"]))
         msg = msg.replace("单", "单原" + task["original"] + "单", 1)
     check(len(msg) <= 39, "通知过长，请拆分明细")
     return msg
@@ -628,7 +632,8 @@ def notification(task):
     if "\n" in fmt:
         suffix = "" if supplier_card(task) else "（测试" + task["ref"] + "，请勿备货）"
         msg = body + suffix
-        check(max(map(len, msg.split("\n"))) <= 32, "单行超过32字，请缩短备注或转人工")
+        check(len(body.split("\n")[-1]) <= len("备注：送至") + 16, "仓库与备注合计超过16字")
+        check(len(msg) <= 100 and max(map(len, msg.split("\n"))) <= 32, "单行超过32字，请缩短备注或转人工")
         return msg
     msg = "进货测试" + task["ref"] + "单" + sku + body + "请勿备货"
     check(len(msg) <= 39, "通知超过 39 字，请缩短模板或转人工")
@@ -668,7 +673,7 @@ def internal(task):
     check(set(e) == {"type","vendor","title","color","amount","warehouse","time","source","style"})
     check(e["type"] in EVENTS and e["style"] in ("商品优先","厂家优先"))
     check(re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d",e["time"]))
-    check(re.fullmatch(r"[0-9]{4}",task["ref"]) and re.fullmatch(r"[0-9]{4}",e["source"]))
+    check(re.fullmatch(r"[0-9]{4,10}",task["ref"]) and re.fullmatch(r"[0-9]{4,10}",e["source"]))
     check(e["source"]!=task["ref"])
     check(re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,3})?(?:"+"|".join(UNITS)+")",e["amount"]))
     a = "厂家：" + field(e["vendor"], 24) + "，送至" + field(e["warehouse"])

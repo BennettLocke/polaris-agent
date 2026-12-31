@@ -190,7 +190,6 @@ def enqueue(db, cfg, now, actor, test):
         device = p.cfg(db, "device", {})
         check(device.get(KEY) and 0 <= now - device["at"] <= 22, "B 工位离线或未升级千牛提醒")
         seq = p.cfg(db, "seq", 2200) + 1
-        check(seq <= 9999, "通知编号已用尽")
         payload.update({k: dest[k] for k in ("group", "formal", "revision")})
         task = shared.make_task(payload, dest["room"], seq)
         job = secrets.token_hex(16)
