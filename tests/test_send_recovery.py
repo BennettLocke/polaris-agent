@@ -251,7 +251,7 @@ class Observer {
             Require(failure=="","unsafe");
         }catch(InvalidOperationException e){if(e.Message!=failure)throw;}
         if(mode=="blur")Require(decisions==0&&probes==1,"focus");
-        else Require(probes==1&&decisions==1&&ticks==(mode=="fast"?1:2),"sampling");
+        else Require(probes==1&&decisions==(mode=="fast"?0:1)&&ticks==(mode=="fast"?1:2),"sampling");
     }
     static void Main(){
         new Observer().Run("fast","");
@@ -294,12 +294,8 @@ class Observer {
     int Now,searchClicks,collapses,chars,acks;
     InputGuard guard=new InputGuard();
     static class Lab {
-        public static uint tick,delayed;
-        public static uint Tick(){
-            uint value=tick;
-            if(delayed!=0){tick=delayed;delayed=0;}
-            return value;
-        }
+        public static uint tick;
+        public static uint Tick(){return tick;}
         public static int Now;
         public static void Log(string name,object data){}
     }
@@ -364,12 +360,6 @@ class Observer {
     bool GetWindowRect(IntPtr h,out Rect r){
         r=new Rect{x=1385,y=mode=="chat"?400:22,right=1523,bottom=54};return true;
     }
-    uint SendInput(uint count,Stroke[] keys,int size){
-        if(!qt||!focused||count!=6||!keys.Select(k=>k.vk).SequenceEqual(new[]{17,65,-65,-17,8,-8}))
-            throw new Exception("unsafe input");
-        Lab.delayed=keys[0].stamp;
-        clears++;field="";return count;
-    }
     IntPtr SendMessageTimeout(IntPtr h,uint op,IntPtr w,IntPtr l,int flags,int ms,out IntPtr result){
         if(op==0x201||op==0x202){
             if(h==titleBar||h==new IntPtr(47))throw new Exception("unsafe click");
@@ -381,7 +371,14 @@ class Observer {
             result=IntPtr.Zero;return new IntPtr(1);
         }
         if(qt){
-            if(!focused||h!=bound.Handle||op!=0x102)throw new Exception("unexpected Qt input");
+            if(!focused||h!=bound.Handle)throw new Exception("unexpected Qt input");
+            if(op==0x100||op==0x101){
+                Require(w.ToInt32()==35||w.ToInt32()==8,"unsafe key");
+                if(op==0x100&&w.ToInt32()==35)clears++;
+                if(op==0x100&&w.ToInt32()==8&&field.Length>0)field=field.Substring(0,field.Length-1);
+                result=IntPtr.Zero;return new IntPtr(1);
+            }
+            Require(op==0x102,"unexpected text");
             result=IntPtr.Zero;field+=(char)w.ToInt32();chars++;open=true;return new IntPtr(1);
         }
         Require(focused&&h==new IntPtr(1),"wrong edit");
@@ -447,16 +444,15 @@ class Observer {
         Require(reports==(" S F Q paste click ".Contains(" "+mode+" ")?1:0),"report "+mode);
     }
     static void Main(){
-        var guard=new InputGuard();var p=Point.Empty;
-        guard.Sample(100,p,false,true,0);
-        for(uint t=100;t<200;t++){
-            if(!guard.RecordSyntheticInput(t,t+1,t,p,p,4000,"search-clear")||
-               !guard.Sample(t,p,false,true,4010)||!guard.Sample(t+1,p,false,true,4100))
-                throw new Exception("delayed clear");
+        var test=new Observer{qt=true,focused=true,mode="ok"};
+        test.Quiet();test.Now=4000;
+        for(int i=0;i<100;i++){
+            test.field="abc";
+            if(!test.ClearSearch(test.bound.Handle)||test.field!=""||!test.Quiet())
+                throw new Exception("repeated clear");
         }
-        if(!guard.RecordSyntheticInput(200,201,200,p,p,4200,"search-clear")||
-           guard.Sample(202,p,false,true,4210)||guard.reason!="input-tick")
-            throw new Exception("human input");
+        Lab.tick++;
+        if(test.Quiet()||test.guard.reason!="input-tick")throw new Exception("human input");
         foreach(bool qt in new[]{true,false}){
             foreach(string scenario in "ok residual inline inline-residual S F Q timeout cancel exception click covered".Split(' '))
                 new Observer().Run(scenario,qt);
@@ -464,7 +460,7 @@ class Observer {
         foreach(string scenario in "paste main chat unknown".Split(' '))new Observer().Run(scenario,false);
         foreach(string scenario in "unfocused badcaret overlay input".Split(' '))new Observer().Run(scenario,true);
     }
-""" + methods.replace("Environment.TickCount", "(Lab.tick+100)").replace("Task.Delay(", "Task.Delay(0*").replace("Thread.Sleep(", "Thread.Sleep(0*"), "utf8")
+""" + methods.replace("Task.Delay(", "Task.Delay(0*").replace("Thread.Sleep(", "Thread.Sleep(0*"), "utf8")
     compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     subprocess.run([compiler, "/nologo", "/warn:0", "/codepage:65001", "/r:System.Drawing.dll", driver,
                     ROOT / "desktop/lab18/Guard18.cs"],

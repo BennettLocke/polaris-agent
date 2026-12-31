@@ -810,6 +810,25 @@ def similar_group(label, target):
     return group_similarity(label, target) >= .90
 
 
+def isolated_title(px, reader, cy):
+    """Read the first ink run separately from member counts and right-side shortcuts."""
+    y = int(cy)
+    tile = px[y-10:y+11, 135:]
+    cols = np.flatnonzero((tile.min(2) < 185).any(0)) + 135
+    if not len(cols) or not 138 <= cols[0] <= 155:
+        return None
+    gaps = np.flatnonzero(np.diff(cols) > 7)
+    if not len(gaps):
+        return None
+    end = int(cols[gaps[0]])
+    if end - cols[0] < 24:
+        return None
+    words = reader.read(px, Box(int(cols[0])-4, y-13, end+5, y+14), single_line=True)
+    if len(words) == 1 and words[0].score >= .90:
+        return words[0]
+    return None
+
+
 def confirmed_result(px, reader, name, selection, peers=()):
     """Only the dropdown may use a unique truncated prefix. Title proof stays strict."""
     header = group_header(px, reader)
@@ -820,11 +839,11 @@ def confirmed_result(px, reader, name, selection, peers=()):
     expected = pure_name(name)
     hits = []
     for y in range(header + 45, px.shape[0] - 22, 64):
-        section = reader.read(px, Box(81, y-32, 168, y+23))
+        section = reader.read(px, Box(81, y-32, px.shape[1]-2, y+23))
         if any(word.box.left < 110 and word.text.strip() in
                ("联系人", "聊天记录", "文件", "公众号", "小程序", "群聊") for word in section):
             break
-        words = reader.read(px, Box(134, y-29, px.shape[1]-2, y+23))
+        words = [w for w in section if w.box.left >= 132]
         info = dict(y=y, right=0, truncated=False, score=0, reason="empty")
         lines.append(info)
         if not words:
@@ -832,10 +851,23 @@ def confirmed_result(px, reader, name, selection, peers=()):
         # The title moves up on two-line rows. Ignore the grey subtitle.
         top = min(w.box.center[1] for w in words)
         line = sorted((w for w in words if w.box.center[1]-top <= 10), key=lambda w:w.box.left)
+        right = max(w.box.right for w in line)
+        # Shortcut labels on the far right (e.g. Ctrl+1) are not group numbers.
+        for i in range(1, len(line)):
+            if line[i].box.left >= 385 and line[i].box.left-line[i-1].box.right >= 18:
+                line = line[:i]
+                break
         label = "".join(w.text.strip() for w in line)
         if "进入全局搜索" in label or label in ("联系人", "聊天记录"):
             info["reason"] = "end"
             break
+        # The detector can also merge the shortcut into the count/badge.
+        label = re.sub(r"(?i)(?<=外部)(?:ctrl|alt)\s*\+?\s*\d+$", "", label)
+        if group_similarity(label, name) < .90 and not pure_name(label).endswith("..."):
+            isolated = isolated_title(px, reader, top)
+            if isolated is not None and group_similarity(isolated.text, name) >= .90:
+                label = isolated.text
+                info["isolated"] = True
         actual = pure_name(label)
         truncated = actual.endswith("...")
         score = group_similarity(label, name)
@@ -852,7 +884,8 @@ def confirmed_result(px, reader, name, selection, peers=()):
                 reason = "prefix"
         selection["rows"] += 1
         selection["best"] = max(selection["best"], int(100*score))
-        info.update(y=int(top), right=int(max(w.box.right for w in line)), truncated=truncated,
+        info.update(y=int(top), right=int(right), truncated=truncated,
+                    spans=[[int(w.box.left), int(w.box.right), len(w.text), int(100*w.score)] for w in line[:8]],
                     score=int(100*score), reason="hit" if score >= .90 else reason)
         if score >= .90:
             hits.append(Box(142, int(top)-10, 167, int(top)+11))

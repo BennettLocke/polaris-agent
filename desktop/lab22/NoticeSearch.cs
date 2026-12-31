@@ -59,6 +59,7 @@ sealed partial class Observer {
         using(var panel=op=='Q'?new Bitmap(540,405):null)
         using(var b=bound.Paint(3)){
             Require(SearchSame(b,bootstrap),"screen");
+            Frame answer=null;
             if(panel!=null){
                 // Probe once after rendering. Only a miss needs another capture.
                 for(int sample=0;sample<2;sample++){
@@ -76,11 +77,11 @@ sealed partial class Observer {
                     var probe=await Call('q',active,dest,b,false,panel);
                     CheckNow();
                     Require(Front()&&FocusedControl()==focus,"query-focus");
-                    if(probe.state!="no_match"&&probe.state!="no_section")break;
+                    if(probe.state!="no_match"&&probe.state!="no_section"){answer=probe;break;}
                 }
             }
             if(panel!=null)Require(Front()&&FocusedControl()==focus,"query-focus");
-            var answer=await Call(op,active,dest,b,false,panel);
+            if(answer==null)answer=await Call(op,active,dest,b,false,panel);
             CheckNow();
             if(panel!=null)Require(Front()&&FocusedControl()==focus,"query-focus");
             Require(answer.state==state||(op=='S'&&answer.state=="sidebar"),op+"-"+answer.state);
@@ -205,18 +206,21 @@ sealed partial class Observer {
     }
     bool ClearSearch(IntPtr focus){
         if(focus==bound.Handle){
-            // Only called after clicking (134,38). Check the focused white
-            // search band before any global input, including during cleanup.
+            // The Qt edit shares the main HWND. Dispatch only to the verified
+            // search band. Global SendInput would also change GetLastInputInfo.
             CheckNow();
             if(!SearchFocus(focus)||!SearchBandActive())return false;
-            uint before=Lab.Tick(),when=unchecked((uint)Environment.TickCount);
-            if(when==0||when==before)when=unchecked(before+1);
-            var pos=Cursor.Position;
-            var keys=ClearAttemptKeys(when,false);
-            if(!SearchFocus(focus)||Lab.Tick()!=before)return false;
-            uint sent=SendInput((uint)keys.Length,keys,Marshal.SizeOf(typeof(Stroke)));
-            if(!guard.RecordSyntheticInput(before,when,Lab.Tick(),pos,Cursor.Position,Now,"search-clear")||
-               sent!=keys.Length)return false;
+            IntPtr ignored;
+            // Move to the end, then erase at most one search field. F independently
+            // verifies the empty field before we insert any query characters.
+            for(int i=0;i<=24;i++){
+                CheckNow();
+                int vk=i==0?35:8;
+                if(!SearchFocus(focus)||
+                   SendMessageTimeout(focus,0x100,(IntPtr)vk,(IntPtr)1,0x22,400,out ignored)==IntPtr.Zero||
+                   SendMessageTimeout(focus,0x101,(IntPtr)vk,new IntPtr(unchecked((int)0xC0000001)),0x22,400,out ignored)==IntPtr.Zero)
+                    return false;
+            }
             System.Threading.Thread.Sleep(80);
             CheckNow();
             return SearchFocus(focus);

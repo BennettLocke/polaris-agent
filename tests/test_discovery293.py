@@ -609,7 +609,7 @@ def test_unique_click_then_raw_title_controls_offer_and_grant(sc, tmp_path, chan
     gate, out = app.sample(frame,0)
     assert gate["state"]=="navigate" and gate["query"]=="百鑫" and out is None
     assert app.clicked(0,5)["state"]=="revoked"
-    for op in "SFQ":
+    for op in "SFq":
         hit = app.search(frame,0,5,op,None)
     assert hit["ticket"]==task["id"]
     assert not app.selected(task,5)
@@ -673,3 +673,26 @@ def test_wide_dropdown_offset_and_private_diagnostics(sc, monkeypatch, suffix, s
         assert sc.confirmed_result(px, reader, name, {}, [name+"甲"])[0] == "no_match"
         rows.append(word(142,313,420,name,.98))
         assert sc.confirmed_result(px, reader, name, {})[0] == "multiple"
+
+
+@pytest.mark.parametrize("merged", [True, False])
+def test_right_shortcut_is_not_a_group_number(sc, monkeypatch, merged):
+    monkeypatch.setattr(sc, "single", lambda *a: True)
+    name = "钰联包装-肆计包装对接群"
+    px = np.full((405, 540, 3), 255, np.uint8)
+    px[115:127,142:320] = 0
+    px[115:127,336:384] = 0
+    px[115:127,419:458] = 0
+
+    def read(px, box, single_line=False):
+        if not box.top <= 120 < box.bottom:
+            return []
+        word = Obj(text=name, score=.99, box=Box(142, 111, 320, 129))
+        if single_line:
+            assert box.right == 324
+            return [word]
+        if merged:
+            return [Obj(text=name+"(25)外部Ctri+1", score=.92, box=Box(142,111,458,129))]
+        return [word, Obj(text="Ctrl+1", score=.75, box=Box(419,111,458,129))]
+    assert sc.confirmed_result(px, Obj(read=read), name, {})[0] == "result"
+    assert sc.confirmed_result(px, Obj(read=read), name+"2", {})[0] == "no_match"
