@@ -740,11 +740,11 @@ def query_for(name, attempt=0, peers=()):
     if len(core) < 2:
         core = name
 
-    def fit(text):
+    def fit(text, limit=101):
         size = 0
         for i, c in enumerate(text):
             size += 8 if c.isascii() else 15
-            if size > 101:
+            if size > limit:
                 text = text[:i]
                 break
         return text.strip(separators)
@@ -763,11 +763,15 @@ def query_for(name, attempt=0, peers=()):
         if len(stem) >= 2:
             span = stem
         first = span[:4] if core != name or span != name else prefix
+    # Keep a distinctive supplier prefix across the separator when followed
+    # by a shared company name. Leave room for a fallback on narrow fields.
+    if not start and len(parts) == 2 and common(parts[1]):
+        first = fit(name[:len(name)-len(parts[1])+3], 114)
     tail = core.removesuffix("群")[-4:]
     options = []
     for term in (first, core, tail, core[1:5], core[:3], core[-3:], core[:2], core[-2:],
                  name[-4:], name[1:6], prefix, name[:2], name[-2:], core[:1], core[-1:]):
-        term = fit(term)
+        term = fit(term, 114 if term == first else 101)
         if term and term not in options:
             options.append(term)
     return options[attempt % len(options)] if options else name[:1]
@@ -806,38 +810,52 @@ def similar_group(label, target):
     return group_similarity(label, target) >= .90
 
 
-def confirmed_result(px, reader, name, selection):
-    """Count every visible candidate in the group section before allowing a click."""
+def confirmed_result(px, reader, name, selection, peers=()):
+    """Only the dropdown may use a unique truncated prefix. Title proof stays strict."""
     header = group_header(px, reader)
-    selection.update(section_y=header, rows=0, best=0)
+    lines = []
+    selection.update(section_y=header, rows=0, best=0, lines=lines)
     if not group_name(name) or header is None:
         return "no_section", None
+    expected = pure_name(name)
     hits = []
     for y in range(header + 45, px.shape[0] - 22, 64):
-        # A new category may begin between row centres, in the left icon column.
         section = reader.read(px, Box(81, y-32, 168, y+23))
         if any(word.box.left < 110 and word.text.strip() in
                ("联系人", "聊天记录", "文件", "公众号", "小程序", "群聊") for word in section):
             break
-        box = Box(134, y-21, 388, y+23)
-        line = sorted(reader.read(px, box), key=lambda word: word.box.left)
-        label = "".join(word.text.strip() for word in line)
+        words = reader.read(px, Box(134, y-29, px.shape[1]-2, y+23))
+        info = dict(y=y, right=0, truncated=False, score=0, reason="empty")
+        lines.append(info)
+        if not words:
+            continue
+        # The title moves up on two-line rows. Ignore the grey subtitle.
+        top = min(w.box.center[1] for w in words)
+        line = sorted((w for w in words if w.box.center[1]-top <= 10), key=lambda w:w.box.left)
+        label = "".join(w.text.strip() for w in line)
         if "进入全局搜索" in label or label in ("联系人", "聊天记录"):
+            info["reason"] = "end"
             break
-        if not line:
-            if (box.crop(px).min(2) < 175).any():
-                return "structure", None
-            break
-        if (line[0].box.left > 155 or max(word.box.right for word in line) >= 386
-                or any(abs(word.box.center[1]-y) > 10 for word in line)):
-            return "structure", None
-        if any(word.score < .90 for word in line):
-            return "structure", None
+        actual = pure_name(label)
+        truncated = actual.endswith("...")
         score = group_similarity(label, name)
+        reason = "different"
+        if truncated:
+            prefix = actual.rstrip(".")
+            # Reject hidden group numbers and prefixes shared by known peers.
+            unique = not any(p != name and pure_name(p).startswith(prefix) for p in peers)
+            if (len(prefix) >= 6 and expected.startswith(prefix) and unique
+                    and not re.search(r"[0-9]|[一二三四五六七八九十]+(?=群)", expected[len(prefix):])
+                    and min((w.score for w in line if pure_name(w.text)), default=0) >= .90):
+                score = 1.
+            else:
+                reason = "prefix"
         selection["rows"] += 1
         selection["best"] = max(selection["best"], int(100*score))
+        info.update(y=int(top), right=int(max(w.box.right for w in line)), truncated=truncated,
+                    score=int(100*score), reason="hit" if score >= .90 else reason)
         if score >= .90:
-            hits.append(Box(142, y-10, 167, y+11))
+            hits.append(Box(142, int(top)-10, 167, int(top)+11))
             selection["matches"] = len(hits)
             if len(hits) > 1:
                 return "multiple", None

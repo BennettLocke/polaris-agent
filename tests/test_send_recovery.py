@@ -62,7 +62,7 @@ class Observer {
     InputGuard guard=new InputGuard();
     long Now;
     int sends,confirmed,pastes,grants,checks;
-    long firstSend;
+    long firstSend,grantAt;
     bool CurrentSource(Frame f){return true;}
     string selectedTicket=new string('a',32);
     bool SelectionLive(){return Front();}
@@ -98,7 +98,7 @@ class Observer {
     Task ReportFault(int n){fault=n;return Task.FromResult(true);}
     Task<Frame> Inspect(Frame v,char op){return Task.FromResult(v);}
     Task<Frame> Call(char op,int g,int d,Bitmap b){
-        if(op=='G')grants++;
+        if(op=='G'){grants++;grantAt=Now;}
         var answer=new Frame{group=active,ticket=selectedTicket};
         if(op=='G')answer.state="authorized";
         else if(op=='X')answer.state=d==8?"confirmed":scenario=="offline"?"deferred":"isolated";
@@ -158,7 +158,7 @@ class Observer {
         Require(sends==1&&grants==1&&pastes==1&&confirmed==(success?1:0),mode);
         Require(File.Exists(Service28.Pending)==stopped,"marker");
         Require(Now<35000,"bounded");
-        if(mode=="before")Require(firstSend>=8261,"early send");
+        if(!pre)Require(firstSend==grantAt,"delay after grant");
         if(mode=="received")Require(checks==2&&Now-firstSend>=5000,"readback");
         if(mode=="late"||mode=="flash")Require(checks==3,"resample");
         if(isolate){
@@ -222,8 +222,8 @@ class Observer {
     bool Front(){return true;}
     IntPtr FocusedControl(){return new IntPtr(scenario=="blur"&&ticks>=2?2:1);}
     IntPtr Overlay(Bitmap b){
-        // The first frame, and only the first frame, has a stale second candidate.
-        if(ticks==1 || (scenario=="late"&&decisions>0))b.SetPixel(250,180,Color.Red);
+        // Change the selected row after the decision.
+        if(scenario=="late"&&decisions>0)b.SetPixel(250,180,Color.Red);
         else b.SetPixel(250,180,Color.White);
         return new IntPtr(9);
     }
@@ -235,10 +235,10 @@ class Observer {
     void CheckNow(){}
     void Require(bool ok,string reason){if(!ok)throw new InvalidOperationException(reason);}
     Task<Frame> Call(char op,int g,int dest,Bitmap b,bool returning,Bitmap panel){
-        Require(ticks>=3,"early");
+        Require(ticks>=1&&ticks<=2,"render budget");
         if(op=='q'){
             probes++;
-            return Task.FromResult(new Frame{state=probes==1?"no_match":"result"});
+            return Task.FromResult(new Frame{state=scenario=="fast"?"result":"no_match"});
         }
         Require(op=='Q',"protocol");
         decisions++;
@@ -250,10 +250,11 @@ class Observer {
             SearchStep(2,'Q',"result",false,new IntPtr(1)).GetAwaiter().GetResult();
             Require(failure=="","unsafe");
         }catch(InvalidOperationException e){if(e.Message!=failure)throw;}
-        if(mode=="blur")Require(decisions==0&&probes==0,"focus");
-        else Require(probes==2&&decisions==1,"sampling");
+        if(mode=="blur")Require(decisions==0&&probes==1,"focus");
+        else Require(probes==1&&decisions==1&&ticks==(mode=="fast"?1:2),"sampling");
     }
     static void Main(){
+        new Observer().Run("fast","");
         new Observer().Run("ok","");
         new Observer().Run("blur","query-focus");
         new Observer().Run("late","unstable");
@@ -287,14 +288,18 @@ using System.Threading.Tasks;
 class Observer {
     static class Cursor {public static Point Position=new Point(180,61);}
     struct Stroke {
-        public int vk;
-        public Stroke(int v,bool up,uint t){vk=up?-v:v;}
+        public int vk; public uint stamp;
+        public Stroke(int v,bool up,uint t){vk=up?-v:v;stamp=t;}
     }
     int Now,searchClicks,collapses,chars,acks;
     InputGuard guard=new InputGuard();
     static class Lab {
-        public static uint tick=804747593;
-        public static uint Tick(){return tick;}
+        public static uint tick,delayed;
+        public static uint Tick(){
+            uint value=tick;
+            if(delayed!=0){tick=delayed;delayed=0;}
+            return value;
+        }
         public static int Now;
         public static void Log(string name,object data){}
     }
@@ -362,6 +367,7 @@ class Observer {
     uint SendInput(uint count,Stroke[] keys,int size){
         if(!qt||!focused||count!=6||!keys.Select(k=>k.vk).SequenceEqual(new[]{17,65,-65,-17,8,-8}))
             throw new Exception("unsafe input");
+        Lab.delayed=keys[0].stamp;
         clears++;field="";return count;
     }
     IntPtr SendMessageTimeout(IntPtr h,uint op,IntPtr w,IntPtr l,int flags,int ms,out IntPtr result){
@@ -418,6 +424,7 @@ class Observer {
         Require(op=='U',"protocol");reports++;return Task.FromResult(new Frame());
     }
     void Run(string scenario,bool custom){
+        Lab.tick=unchecked((uint)Environment.TickCount-5000);
         qt=custom;
         mode=scenario;
         Quiet();Now=3210;
@@ -440,6 +447,16 @@ class Observer {
         Require(reports==(" S F Q paste click ".Contains(" "+mode+" ")?1:0),"report "+mode);
     }
     static void Main(){
+        var guard=new InputGuard();var p=Point.Empty;
+        guard.Sample(100,p,false,true,0);
+        for(uint t=100;t<200;t++){
+            if(!guard.RecordSyntheticInput(t,t+1,t,p,p,4000,"search-clear")||
+               !guard.Sample(t,p,false,true,4010)||!guard.Sample(t+1,p,false,true,4100))
+                throw new Exception("delayed clear");
+        }
+        if(!guard.RecordSyntheticInput(200,201,200,p,p,4200,"search-clear")||
+           guard.Sample(202,p,false,true,4210)||guard.reason!="input-tick")
+            throw new Exception("human input");
         foreach(bool qt in new[]{true,false}){
             foreach(string scenario in "ok residual inline inline-residual S F Q timeout cancel exception click covered".Split(' '))
                 new Observer().Run(scenario,qt);
@@ -447,7 +464,7 @@ class Observer {
         foreach(string scenario in "paste main chat unknown".Split(' '))new Observer().Run(scenario,false);
         foreach(string scenario in "unfocused badcaret overlay input".Split(' '))new Observer().Run(scenario,true);
     }
-""" + methods.replace("Task.Delay(", "Task.Delay(0*").replace("Thread.Sleep(", "Thread.Sleep(0*"), "utf8")
+""" + methods.replace("Environment.TickCount", "(Lab.tick+100)").replace("Task.Delay(", "Task.Delay(0*").replace("Thread.Sleep(", "Thread.Sleep(0*"), "utf8")
     compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     subprocess.run([compiler, "/nologo", "/warn:0", "/codepage:65001", "/r:System.Drawing.dll", driver,
                     ROOT / "desktop/lab18/Guard18.cs"],
@@ -537,3 +554,11 @@ class Observer {
     subprocess.run([compiler, "/nologo", "/warn:0", "/r:System.Drawing.dll", driver],
                    cwd=tmp_path, check=True)
     subprocess.run([tmp_path / "Composer.exe"], cwd=tmp_path, check=True, timeout=15)
+
+
+def test_direct_send_after_grant():
+    source = (ROOT / "desktop/lab19/AutoReply.cs").read_text("utf8")
+    path = source.split('"grant-revoked");', 1)[1].split("if(!delivery.Submitted)", 1)[0]
+    assert path.count("SendInput(") == path.count("SendChord(") == 1
+    assert all(token not in path for token in ("while(", "WaitForIdle", "ChatSame", "SameEntry", "await "))
+    assert 'guard.RecordSyntheticInput(before,when,Lab.Tick(),pos,Cursor.Position,Now,"send")' in source

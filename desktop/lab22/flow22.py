@@ -1655,7 +1655,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             return probe
         answer=inspect(frame,self.ocr,op,3,self.search_state,panel,navigation)
         if op == "Q" and self.search_state.get("multiple"):
-            answer = {"state": "multiple", **{k: answer.get(k) for k in ("section_y","rows","best")}}
+            answer = {"state": "multiple", **{k: answer.get(k) for k in ("section_y","rows","best","lines")}}
         if g and f and f.pending_visit and not task:
             state=answer["state"]
             if (op=="S" and state=="search_box" and dest!=PROBE and dest in f.hints
@@ -1674,7 +1674,8 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                 f.finish_visit(state if state in ("structure","name_count","no_match","no_section","title") else "changed")
         if f and (op=="Q" or (not task and answer["state"] not in ("search_box","search_focus"))):
             f.record(op,room=dest,result=answer["state"],attempt=self.search_state.get("attempt",0),
-                     section_y=answer.get("section_y"),rows=answer.get("rows",0),best=answer.get("best",0))
+                     section_y=answer.get("section_y"),rows=answer.get("rows",0),best=answer.get("best",0),
+                     lines=answer.get("lines",[]) if answer["state"]!="result" else [])
         if op=="Q" and dest==PROBE:
             if answer["state"]=="result":
                 f.proved(f.probe)

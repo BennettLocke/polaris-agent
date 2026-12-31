@@ -5,7 +5,8 @@ using System.Drawing;
 sealed class InputGuard {
     long until;
     long lastHumanAt;
-    uint tick;
+    uint tick, pendingClear;
+    long pendingUntil;
     bool first=true;
     Point cursor;
     public string reason="initial";
@@ -26,6 +27,10 @@ sealed class InputGuard {
         bool clearAllowed=(kind=="clear-1"||kind=="clear-2")&&HumanIdle(2000,now);
         if(first||(now<until&&!fgAllowed&&!clearAllowed)||tick!=before||start!=cursor||end!=start)return false;
         if(after!=before&&(after!=stamp||unchecked((int)(stamp-before))<=0))return false;
+        // GetLastInputInfo may still report the previous tick after SendInput.
+        // Accept only this exact delayed stamp, once, without masking real input.
+        pendingClear=kind=="search-clear"&&after==before&&unchecked((int)(stamp-before))>0?stamp:0;
+        pendingUntil=now+500;
         tick=after;
         syntheticInputs++;
         return true;
@@ -59,6 +64,12 @@ sealed class InputGuard {
     }
     public bool Moved(Point position){return !first&&position!=cursor;}
     public bool Sample(uint current,Point position,bool buttons,bool foreground,long now){
+        if(pendingClear!=0){
+            if(current==pendingClear&&now<=pendingUntil&&position==cursor&&!buttons&&foreground)
+                tick=current;
+            if(current==pendingClear||current!=tick||now>pendingUntil||position!=cursor||buttons||!foreground)
+                pendingClear=0;
+        }
         if(!first&&foreground&&!buttons&&position!=cursor&&
             Math.Abs(position.X-cursor.X)<=3&&Math.Abs(position.Y-cursor.Y)<=3){
             smallMoves++;

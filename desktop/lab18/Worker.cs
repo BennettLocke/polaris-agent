@@ -238,7 +238,7 @@ sealed partial class Observer : StationDesktop {
                 output.Write(width);output.Write(height);output.Write(96);output.Write(raw);
                 if(overlay!=null){
                     output.Write(Encoding.ASCII.GetBytes("WCA9"));
-                    output.Write(390);output.Write(405);output.Write(96);output.Write(overlay);
+                    output.Write(panel.Width);output.Write(panel.Height);output.Write(96);output.Write(overlay);
                 }
             }
             output.Flush();

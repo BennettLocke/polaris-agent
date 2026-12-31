@@ -113,7 +113,7 @@ def test_hotkey_submission_boundary_and_receipt_guards():
     assert "ImeCommand(restoreIme,6,1,out ignored)" in worker
     assert 'action,cause,reason,submitted,cleared' in worker
     assert worker.index("await Inspect(v,'D')") < worker.index("delivery.Arm()") < worker.index("await Call('G'")
-    assert worker.index("delivery.Arm()") < worker.index("EditorReady(editor)", worker.index("delivery.Arm()")) < worker.index("uint sent=SendInput(")
+    assert "EditorReady(editor)" not in worker[worker.index("delivery.Arm()"):worker.index("uint sent=SendInput(")]
     assert worker.index("delivery.Record(sent") < worker.index("await Call('V'") < worker.index("delivery.Confirm()")
     assert 'await ReportFault(reserved?15:6)' in worker and 'else await ReportFault(5)' in worker
     assert worker.index("await Inspect(v,'D')") < worker.index("ledger.Take(active,v.ticket,attempt)") < worker.index("await Call('G'")
