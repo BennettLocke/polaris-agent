@@ -342,7 +342,7 @@ class Observer {
         gui.flags=1;gui.active=bound.Handle;
         gui.focus=qt||mode=="main"?bound.Handle:new IntPtr(focused?1:2);
         gui.caret=gui.focus;
-        gui.rect=new Rectangle(112,mode=="badcaret"?500:28,113,48);
+        gui.rect=new Rectangle(chars==2&&field!=""&&open&&popup!=IntPtr.Zero&&mode=="ok"?290:112,mode=="badcaret"?500:28,113,48);
         return tid==2244;
     }
     uint GetWindowThreadProcessId(IntPtr h,out uint pid){pid=h==new IntPtr(47)?99u:7388u;return 2244;}

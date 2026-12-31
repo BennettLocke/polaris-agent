@@ -300,7 +300,10 @@ sealed partial class Observer {
             popup=IntPtr.Zero;
             var hit=await SearchStep(dest,'Q',"result",bootstrap,focus);
             Require(dest!=250,"probe-only");
-            matches=hit.matches;Require(matches==1&&SearchFocus(focus),"no-unique-match");
+            matches=hit.matches;Require(matches==1,"no-unique-match");
+            // A long query can move the caret outside the empty-field bounds.
+            // No more typing here. Pin the focused HWND and the owned result row.
+            Require(Front()&&focus==FocusedControl(),"query-focus");
             ClickResult(hit);chosen=1;ticket=hit.ticket;
             await Task.Delay(120);
             Update("switch","核对搜索结果标题");
