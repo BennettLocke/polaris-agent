@@ -4,7 +4,6 @@ No arbitrary names or outgoing strings are accepted. No screenshots are stored.
 import contextlib
 import io
 import json
-import re
 import sys
 from pathlib import Path
 
@@ -111,90 +110,46 @@ def outgoing(px, geo, reader, marker):
     return 'bubble', Box(box.left-43, box.top, box.right, box.bottom)
 
 
-def popup_group(px, reader, cy, names=NAMES):
-    """Split on the gap between a complete group name and its member count.
-    The final digit in a group name stays with the name even if highlighted
-    differently. Do not infer it from the search term or from row order.
-    """
-    row = px[cy-11:cy+14,135:361]
-    cols = np.flatnonzero((row.min(2)<185).any(axis=0))+135
-    if not len(cols):
-        return None
-    parts = np.split(cols, np.flatnonzero(np.diff(cols)>6)+1)
-    if len(parts) not in (2,3):
-        return None
-    start, end = int(parts[0][0]), int(parts[0][-1])
-    if not 140<=start<=145 or not 80<=end-start<=103:
-        return None
-    def isolated(part):
-        a,b = int(part[0]), int(part[-1])
-        words = reader.read(px,Box(a-4,cy-13,b+5,cy+15),single_line=True)
-        if len(words)!=1:
-            return '',0.
-        return words[0].text.strip(), words[0].score
-    name, score = isolated(parts[0])
-    if name not in names or score<.93:
-        return None
-    if not (80<=end-start<=85 if name==NAMES[0] else (94<=end-start<=103 if name=="北极星通知中心" else 87<=end-start<=95)):
-        return None
-    metadata = [isolated(part) for part in parts[1:]]
-    tags = [w.clean(txt) for txt,prob in metadata if prob>=.84]
-    if len(tags)!=len(metadata):
-        return None
-    if '外部' in tags:
-        tags.remove('外部')
-    if len(tags)!=1 or not re.fullmatch(r'\(\d{1,5}\)',tags[0]):
-        return None
-    return name
+def group_header(px,reader):
+    if single(reader,px,Box(80,63,147,89),"群聊",.90):
+        return 76
+    # A contacts section can precede groups. Never infer a category from
+    # the icon, a query, or a member count by itself.
+    hits=reader.read(px,Box(81,63,135,330))
+    for word in hits:
+        if word.text.strip()!="群聊" or word.score<.94 or not 85<=word.box.left<=98:continue
+        y=int(word.box.center[1])
+        if 76<=y<=325 and single(reader,px,Box(81,y-13,147,y+13),"群聊",.93):
+            return y
+    return None
 
 
-def search_result(px, reader, target, names=NAMES, selection=None):
-    """The B client opens a 400px popup, not a filtered version of the sidebar."""
-    # Coordinates relative to the main client, normalized to 96 dpi. The first
-    # rows use a 64px pitch. Other sections and the global search are off limits.
-    header = Box(80, 63, 147, 89)
-    if not single(reader, px, header, '群聊', .90):
-        return 'no_section', None
-    hits = []
-    def selected():
-        selection["matches"]=len(hits)
-        return ("result",hits[0]) if len(hits)==1 else ("multiple",None)
-    for row in range(5):
-        cy = 121+row*64
-        isolated = popup_group(px, reader, cy, names)
-        if isolated:
-            if isolated == target:
-                hits.append(Box(142,cy-10,219,cy+11))
-            continue
-        line = Box(135, cy-24, 361, cy+27)
-        labels = reader.read(px, line)
-        if any('进入全局搜索' in el.text and el.score >= .80 for el in labels):
-            if not row:
-                return 'no_match', None
+def search_result(px, reader, selection):
+    """Locate up to three contiguous group rows at 96 DPI. Never OCR their names."""
+    header = group_header(px, reader)
+    index = selection.get("candidate", 1)
+    selection.update(section_y=header, rows=0, candidate=index)
+    if header is None:
+        return "no_section", None
+    rows = []
+    for y in range(header+45, px.shape[0]-22, 64):
+        # A footer can sit on the title baseline and carry a small search
+        # icon. Require a group-sized avatar in both axes, even on row one.
+        avatar = px[y-16:y+16, 93:129].min(2) < 225
+        if (avatar.sum(0) >= 4).sum() < 22 or (avatar.sum(1) >= 4).sum() < 22:
             break
-        # The footer is 13px lower than a normal result, sometimes split into
-        # separate words. Check it explicitly instead of scanning underlying chats.
-        if not labels or not any('北极星' in item.text for item in labels):
-            footer = reader.read(px, Box(132, cy-10, 365, cy+32))
-            if row and any('进入全局搜索' in w.clean(el.text) and el.score >= .80 for el in footer):
-                break
-            return 'structure', None
-        group = ''.join(item.text.strip() for item in sorted(labels,key=lambda z:z.box.left))
-        suffix = re.fullmatch(r'(北极星测试群[23]?|北极星通知中心)\s*(?:外部\s*)?[(（]\s*\d{1,5}\s*[)）](?:\s*外部)?',group)
-        if not suffix or suffix.group(1) not in names or min(el.score for el in labels)<.88:
-            return 'name_count', None
-        if any(abs(item.box.center[1]-cy)>9 for item in labels):
-            return 'structure', None
-        name = suffix.group(1)
-        if name == target:
-            hits.append(Box(142,cy-10,219,cy+11))
-    else:
-        return selected() if selection is not None and hits else ('incomplete', None)
-    if selection is not None and hits:
-        return selected()
-    if len(hits)!=1:
-        return ('multiple' if hits else 'no_match'), None
-    return 'result', hits[0]
+        # Include all four characters of a left-aligned section heading.
+        # Candidate labels start beyond the gutter and never decide a hit.
+        gutter = reader.read(px, Box(81, y-32, 154, y+23))
+        if any(w.box.left < 110 and w.text.strip() in
+               ("联系人", "聊天记录", "文件", "公众号", "小程序", "群聊", "查看更多", "全局搜索")
+               for w in gutter):
+            break
+        rows.append(Box(142, y-10, 167, y+11))
+        if len(rows) == 3:
+            break
+    selection["rows"] = len(rows)
+    return ("result", rows[index-1]) if 1 <= index <= len(rows) else ("no_match", None)
 
 
 def search_box(px, geo):
@@ -314,14 +269,9 @@ def inspect(frame, reader, op, step, session=None, popup=None, navigation=None):
                 return dict(state='anchor')
             session['focus'] = (key,geo)
             return point('query_visible',query)
-        selection={} if navigation is not None else None
-        if navigation and len(navigation)==3:
-            from scanner25 import confirmed_result
-            kind,box=confirmed_result(popup.pixels,reader,names[target-1],selection,names.values())
-        else:
-            kind, box = search_result(popup.pixels, reader, names[target-1], names,selection)
-        if selection is not None:
-            payload.update(selection)
+        selection = dict(candidate=session.get("candidate", 1))
+        kind, box = search_result(popup.pixels, reader, selection)
+        payload.update(selection)
         if box is None:
             return dict(state=kind, **(selection or {}))
         right=popup.width-2 if navigation else 362

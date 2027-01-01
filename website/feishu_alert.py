@@ -93,6 +93,8 @@ KINDS = {
 
 
 def task_title(task, level):
+    if task.get("kind") == "进货日报":
+        return level + " · 进货日报异常待核对"
     if "work_reminder" in task or task.get("kind") == "工作提醒":
         return level + " · 工作提醒异常待核对"
     if "channel_reply" in task or task.get("kind") == "大脑回复":
@@ -217,7 +219,7 @@ def message(db, row, level, now):
         task = json.loads(row["data"])
         if row["kind"] in ("lookup", "delivery"):
             reason = db.execute("SELECT reason FROM jobs WHERE id=?", (key,)).fetchone()[0]
-            group = task.get("work_reminder", {}).get("group", task["room"])
+            group = (task.get("work_reminder") or task.get("center31") or {}).get("group", task["room"])
             return task_title(task, level), (
                 f"群：{group} / {task.get('ref', '')}\n故障：{reason}\n请核对原群和通知记录，切勿重复发送。")
         return level + " · 发送超时待核对", (

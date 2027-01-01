@@ -76,7 +76,7 @@ class Observer {
     void CheckNow(){Require(Quiet()&&Front(),"input");}
     void Require(bool ok,string error){if(!ok)throw new InvalidOperationException(error);}
     void Update(string a,string b,string c=""){}
-    void CheckObserver(){}
+    void CheckObserver(){if(sends>0&&scenario=="observer")throw new IOException("private");}
     bool HasOpenMenu(){return false;}
     void DismissOpenMenuSafe(){}
     bool NoticeInputReady(){return scenario!="clip";}
@@ -84,6 +84,8 @@ class Observer {
     IntPtr FocusedControl(){return new IntPtr(1);}
     void EditorReady(IntPtr e){
         CheckNow();
+        if(sends>0&&(scenario=="menu_open"||scenario=="ime_composing"||scenario=="editor_focus_lost"))
+            throw new InvalidOperationException(scenario);
         if(Flash("focus"))throw new InvalidOperationException("editor_focus_lost");
     }
     void RestoreIme(IntPtr e,IntPtr i){}
@@ -104,10 +106,11 @@ class Observer {
         if(a=="confirmed")confirmed++;
     }
     Task<bool> ClearOwnDraft(IntPtr e,byte[] d){return Task.FromResult(scenario=="retained");}
-    int fault;
+    int fault, isolationCode;
     Task ReportFault(int n){fault=n;return Task.FromResult(true);}
     Task<Frame> Inspect(Frame v,char op){return Task.FromResult(v);}
     Task<Frame> Call(char op,int g,int d,Bitmap b){
+        if(op=='X'&&d!=8)isolationCode=d;
         if(op=='G'){grants++;grantAt=Now;}
         var answer=new Frame{group=active,ticket=selectedTicket};
         if(op=='G')answer.state="authorized";
@@ -175,7 +178,13 @@ class Observer {
         Require(Now<35000,"bounded");
         if(!pre)Require(firstSend==grantAt,"delay after grant");
         if(" title foreground focus ".Contains(" "+mode+" "))Require(checks==2,"duplicate OCR");
-        if(mode=="wrong")Require(checks==1,"wrong title");
+        if(mode=="wrong")Require(checks==1&&isolationCode==18,"wrong title");
+        if(mode=="observer")Require(isolationCode==22,"observer");
+        if(mode=="editor_focus_lost")Require(isolationCode==17,"focus");
+        if(mode=="menu_open")Require(isolationCode==20,"menu");
+        if(mode=="ime_composing")Require(isolationCode==21,"ime");
+        if(mode=="dirty")Require(isolationCode==27,"editor");
+        if(mode=="lost")Require(isolationCode==13,"window");
         if(mode=="received")Require(checks==2&&Now-firstSend>=5000,"readback");
         if(mode=="late"||mode=="flash"||mode=="transient")Require(checks==3,"resample");
         if(isolate){
@@ -197,7 +206,7 @@ class Observer {
     }
     static void Main(){try{
         foreach(string mode in new[]{"before","received","flash","chatter","transient","title","foreground","focus"})new Observer().Run(mode,true,false);
-        foreach(string mode in new[]{"wrong","red","retained","timeout","late","dirty","stuck","moving","layout","lost"})new Observer().Run(mode,false,true);
+        foreach(string mode in new[]{"observer","editor_focus_lost","menu_open","ime_composing","wrong","red","retained","timeout","late","dirty","stuck","moving","layout","lost"})new Observer().Run(mode,false,true);
         foreach(string mode in new[]{"offline","predraft","once","clip"})new Observer().Run(mode,false,false);
         }catch(Exception e){Console.WriteLine(e.Message);Environment.Exit(1);}
     }
@@ -235,7 +244,7 @@ class Observer {
     IntPtr popup;
     Rectangle head,entry;
     string scenario;
-    Task Delay(int ms){ticks++;return Task.FromResult(true);}
+    Task Delay(int ms){Require(ms==(ticks==0?800:500),"render delay");ticks++;return Task.FromResult(true);}
     bool Front(){return true;}
     IntPtr FocusedControl(){return new IntPtr(scenario=="blur"&&ticks>=2?2:1);}
     IntPtr Overlay(Bitmap b){
@@ -318,7 +327,7 @@ class Observer {
     }
     class Frame {
         public Bitmap Paint(int n){return new Bitmap(800,600);}
-        public int x=134,y=38,matches=1,Dpi=96,switches,dest;
+        public int x=134,y=38,rows=3,candidate=1,Dpi=96,switches,dest;
         public string state,ticket;
         public int Pid=7388;
         public IntPtr Handle=new IntPtr(590694);
@@ -579,3 +588,69 @@ def test_direct_send_after_grant():
     assert path.count("SendInput(") == path.count("SendChord(") == 1
     assert all(token not in path for token in ("while(", "WaitForIdle", "ChatSame", "SameEntry", "await "))
     assert 'guard.RecordSyntheticInput(before,when,Lab.Tick(),pos,Cursor.Position,Now,"send")' in source
+
+def test_probe_health_and_render_budget():
+    service = (ROOT/"desktop/app/Service.cs").read_text()
+    search = (ROOT/"desktop/lab22/NoticeSearch.cs").read_text()
+    assert 'Task.Delay(sample==0?800:500)' in search and "sample<2" in search
+    assert 'if(dest==250)return;' in search and 'Require(dest!=250,"probe-only")' in search
+    assert 'phase=="defer"&&p.target!=250' in service
+    assert '++healthyReads>=2' in service and 'healthyReads=0' in service
+    assert 'if(!fault)degraded=0;' in service
+
+
+def test_failure_codes_survive_isolation_protocol():
+    import ast
+    import re
+    worker=(ROOT/"desktop/lab19/AutoReply.cs").read_text()
+    reader=(ROOT/"desktop/lab18/flow18.py").read_text()
+    server=ast.parse((ROOT/"website/purchase.py").read_text())
+    allowed=next(ast.literal_eval(n.value) for n in server.body if isinstance(n,ast.Assign)
+                 and getattr(n.targets[0],"id",None)=="DELIVERY_FAILURES")
+    codes={"title_mismatch","editor_focus_lost","editor_busy","menu_open","ime_composing",
+           "observer_error","reader_error","ticket_mismatch","alert_unchanged","input_changed",
+           "editor_changed","receipt_error"}
+    assert codes <= allowed.keys()
+    for code in codes:
+        value=re.search(r'case "'+code+r'":return (\d+);',worker)[1]
+        assert f'{value}: "{code}"' in reader
+    verify=worker[worker.index("// Post-submit only."):worker.index("    async Task<bool> AutoReply")]
+    for action in ("SendInput(", "Press(", "PasteNotice(", "ClearOwnDraft("):
+        assert action not in verify
+    assert 'string code="window_changed"' not in worker
+    ready=worker[worker.index("void EditorReady("):worker.index("async Task<bool> ClearOwnDraft(")]
+    # FocusedControl itself rejects menu flags. Classify the menu first.
+    assert ready.index("HasOpenMenu()") < ready.index("FocusedControl()")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows C# compiler")
+def test_health_resets_only_after_fresh_reads(tmp_path):
+    source = (ROOT/"desktop/app/Service.cs").read_text()
+    logic = source[source.index("        if(fresh&&p.dry!=lastReading)"):source.index("        bool slow=")]
+    driver = tmp_path/"Health.cs"
+    driver.write_text('''
+using System;
+class Health {
+    int misses,healthyReads,lastGroup,lastReading,good,lastSwitch,watched,seconds;
+    class Progress {public int dry,target,at;}
+    void Sample(string phase, string issue, int target, int reads, int expected){
+        var p=new Progress{dry=reads,target=target,at=++seconds};
+        bool fresh=true;
+''' + logic + '''
+        if(misses!=expected)throw new Exception("misses at "+seconds);
+    }
+    static void Main(){
+        var h=new Health();
+        h.Sample("listening","",4,1,0);
+        h.Sample("defer","Q-no_section",4,1,1);
+        foreach(string why in new[]{"Q-no_section","unstable","Q-not_group"})
+            h.Sample("defer",why,250,1,1);
+        h.Sample("defer","unstable",4,1,2);
+        h.Sample("listening","",4,2,2);
+        h.Sample("listening","",4,2,2);
+        h.Sample("listening","",4,3,0);
+    }
+}''', "utf8")
+    compiler = Path(os.environ["WINDIR"])/"Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+    subprocess.run([compiler, "/nologo", driver],cwd=tmp_path,check=True)
+    subprocess.run([tmp_path/"Health.exe"],cwd=tmp_path,check=True,timeout=15)

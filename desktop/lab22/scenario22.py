@@ -25,7 +25,7 @@ class MockQueue:
 
 
 def sampled(rooms, frame, group):
-    # This OCR replay has no HWND. Simulate the executor's unique click only
+    # This OCR replay has no HWND. Simulate the executor's guarded click only
     # for the requested destination, then run the real title and editor gates.
     gate, out = rooms.sample(frame, group)
     if gate["state"] == "navigate" and gate["dest"] == group:
@@ -315,20 +315,21 @@ def discovery_replay(app,base,q,sample):
         im=Image.new("RGB",(390,405),"white")
         d=ImageDraw.Draw(im)
         paint(d,91,70,label)
+        d.rectangle((94,105,126,137),fill="skyblue")
         paint(d,142,115,name)
         paint(d,229,115,"(3)")
         view=np.asarray(im)[:,:,::-1].copy()
-        got=sc.confirmed_result(view,app.ocr,name,{})[0]
+        from inspect02 import search_result
+        got=search_result(view,app.ocr,{})[0]
         assert got==answer,("group proof",label,got)
-        assert sc.confirmed_result(view,app.ocr,name+"2",{})[0]!="result"
     for full in ("山水纸品","南山一茶-肆计包装对接群","青山包装-肆计包装下单群"):
         im=Image.new("RGB",(390,405),"white")
         d=ImageDraw.Draw(im)
         paint(d,91,70,"群聊")
+        d.rectangle((94,105,126,137),fill="skyblue")
         paint(d,142,115,full+" (12)")
         view=np.asarray(im)[:,:,::-1].copy()
-        assert sc.confirmed_result(view,app.ocr,full,{})[0]=="result",("full label",len(full))
-        assert sc.confirmed_result(view,app.ocr,full[:-1],{})[0]!="result"
+        assert search_result(view,app.ocr,{})[0]=="result",("full label",len(full))
     f=test_frame()
     q.schedule.update(read=time.monotonic())
     before=sample(f,5)
@@ -510,8 +511,7 @@ def center_test(app,base,q):
     from PIL import Image,ImageDraw,ImageFont
     import numpy as np
     from contract22 import CENTER
-    from scanner25 import confirmed_result
-    from inspect02 import empty_search,search_box,Box
+    from inspect02 import search_result,empty_search,search_box,Box
     from types import SimpleNamespace
     layout=SimpleNamespace(title=Box(316,19,620,54),listing=Box(60,64,306,898))
     px=np.full((64,312,3),255,np.uint8)
@@ -541,26 +541,24 @@ def center_test(app,base,q):
     assert app.search(f,4,5,"S",None)["state"]=="scope"
     assert app.search(f,4,2,"Q",None)["state"]=="anchor"
     assert app.sample(f,3)[0]["state"]=="title"
-    # Exact match, same-name ambiguity and other target.
-    def result(names,first=False):
+    # Dropdown labels never decide which group is authorized.
+    def result(names,index=1):
         im=Image.new("RGB",(390,405),"white")
         d=ImageDraw.Draw(im)
         font=ImageFont.truetype(str(fontdir/"msyh.ttc"),14)
         def write(x,y,s):d.text((x,y),s,font=font,fill="black",anchor="lt")
         write(90,70,"群聊")
         for i,n in enumerate(names):
+            d.rectangle((94,105+i*64,126,137+i*64),fill="skyblue")
             write(142,115+i*64,n)
             write(253,115+i*64,"(3)")
         write(142,127+len(names)*64,"进入全局搜索")
-        selection={}
-        kind,box=confirmed_result(np.asarray(im)[:,:,::-1].copy(),app.ocr,CENTER,selection)
-        if first:
-            assert kind=="multiple" and selection["matches"]==2 and box is None
-        return kind
-    assert result([CENTER])=="result",result([CENTER])
-    assert result([CENTER,CENTER])=="multiple"
-    assert result([CENTER,CENTER],True)=="multiple"
-    assert result([CENTER+"不同群"])!="result"
+        selection=dict(candidate=index)
+        kind,box=search_result(np.asarray(im)[:,:,::-1].copy(),app.ocr,selection)
+        assert kind=="result" and box.center[1]==121+64*(index-1) and selection["rows"]==len(names)
+    result([CENTER])
+    result([CENTER,CENTER],2)
+    result([CENTER+"不同群"])
     probe=dict(id="b"*32,room=4,items=[],kind="群定位",ref="2208",trial=True,manual="search")
     probe["text"]=render(probe)
     events=[]

@@ -78,9 +78,8 @@ sealed partial class Batch02 : StationDesktop {
             case "draft":case "not_empty":case "empty":return "输入内容不符合预期，保留原状。";
             case "search":case "narrow":case "no_focus":case "query_busy":return "未确认搜索框为空且可用。";
             case "query":return "搜索框中没有完整匹配的群名。";
-            case "multiple":return "搜索结果有同名群。";
             case "anchor":return "搜索前的窗口与当前不一致。";
-            case "no_section":case "no_match":case "structure":case "name_count":case "incomplete":return "群聊分类内未找到唯一的完整群名。";
+            case "no_section":case "no_match":return "未定位到群聊分类或候选行。";
             case "button":return "未核实发送按钮。";
             case "existing":return "已有同编号消息，不再发送。";
             case "failed":return "发现红色提示，停止测试。";
@@ -214,7 +213,7 @@ sealed partial class Batch02 : StationDesktop {
             await Task.Delay(700);
             var focus=await Read(i,'F',"search_focus");
             Same(search,focus);
-            ShowStep("query","搜索群名，核实群聊分类与完整名称…");
+            ShowStep("query","搜索群名，打开群聊后核对标题…");
 #if LAB16
             Mark(i,"query");
 #endif

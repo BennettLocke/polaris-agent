@@ -338,7 +338,7 @@ class ReplyRooms(Live):
                 return {"state": "busy", "vCode": "editor_not_empty"}
             decision = self.observe_alert(px, geo.chat)
             if decision == "unchanged":
-                return {"state": "failed", "vCode": "window_changed"}
+                return {"state": "failed", "vCode": "alert_unchanged"}
             if decision == "red_alert":
                 return {"state": "failed", "vCode": "red_alert"}
             if decision == "resample":

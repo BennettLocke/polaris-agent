@@ -139,14 +139,38 @@ sealed class DeliveryAttempt {
         Lab.Log("delivery",new{at=Lab.Now,g=group,source,action="verify",round,
             elapsedMs,reason=code,submitted=Submitted});
     }
-    public static string VerificationCode(string state,string code){
+    public static int FailureId(string code){
         switch(code){
-            case "editor_not_empty": case "window_changed": case "submit_timeout":
-            case "red_alert":return code;
+            case "red_alert":return 11;
+            case "editor_not_empty":return 12;
+            case "window_changed":return 13;
+            case "submit_timeout":return 14;
+            case "editor_focus_lost":return 17;
+            case "title_mismatch":return 18;
+            case "editor_busy":return 19;
+            case "menu_open":return 20;
+            case "ime_composing":return 21;
+            case "observer_error":return 22;
+            case "reader_error":return 23;
+            case "ticket_mismatch":return 24;
+            case "alert_unchanged":return 25;
+            case "input_changed":return 26;
+            case "editor_changed":return 27;
+            case "receipt_error":return 28;
+            default:return 7;
         }
+    }
+    public static string VerificationCode(string state,string code){
+        // Only known tags may leave the worker. Never log exception text.
+        if(FailureId(code)!=7)return code;
+        if(code=="reader-timeout"||code=="idle-timeout")return "submit_timeout";
+        if(code=="input")return "input_changed";
         switch(state){
-            case "expired": case "title": case "size": case "revoked":return state;
-            case "received":return "ticket_mismatch";
+            case "title":return "title_mismatch";
+            case "size": case "layout":return "editor_changed";
+            case "busy":return "editor_not_empty";
+            case "revoked": case "received":return "ticket_mismatch";
+            case "expired":return "submit_timeout";
             default:return "reader_error";
         }
     }
@@ -239,9 +263,10 @@ sealed partial class Observer {
     static bool ImeIdle(int bytes){return bytes==0||bytes==-1;} // empty or IMM_ERROR_NODATA
     void EditorReady(IntPtr editor){
         CheckNow();
+        Require(!HasOpenMenu(),"menu_open");
         try{Require(editor!=IntPtr.Zero&&editor==FocusedControl(),"focus");}
         catch(InvalidOperationException){throw new InvalidOperationException("editor_focus_lost");}
-        Require(GetAsyncKeyState(13)>=0&&!HasOpenMenu(),"editor_busy");
+        Require(GetAsyncKeyState(13)>=0,"editor_busy");
         // Never commit or cancel an in-progress composition, or use Escape on WeWorkWindow.
         var context=ImmGetContext(editor);
         if(context!=IntPtr.Zero){
@@ -423,8 +448,7 @@ sealed partial class Observer {
     }
     async Task<bool> IsolateDelivery(Frame v,DeliveryAttempt delivery,string cause){
         try{
-            int reason=cause=="red_alert"?11:cause=="editor_not_empty"?12:
-                       cause=="window_changed"?13:cause=="submit_timeout"?14:7;
+            int reason=DeliveryAttempt.FailureId(cause);
             var ack=await Call('X',v.group,reason,null);
             Require(ack.state=="isolated"&&ack.ticket==v.ticket&&ack.group==v.group,"isolation");
             // The acknowledged ticket is permanently frozen before another
@@ -435,20 +459,26 @@ sealed partial class Observer {
     }
 #endif
     // Post-submit only. Re-sample pixels and focus, never input or receipt RPCs.
+    void VerificationObserver(){
+        try{CheckObserver();}
+        catch(OperationCanceledException){throw;}
+        catch(Exception){throw new InvalidOperationException("observer_error");}
+    }
     async Task<Bitmap> VerificationFrame(IntPtr editor,long deadline){
         for(int attempt=0;;attempt++){
-            CheckObserver();
+            VerificationObserver();
             try{
                 // Avoid triggering a five-second human-input hold on a foreground flash.
                 Require(Front(),"window_changed");
                 EditorReady(editor);
                 var frame=bound.Paint(3);
                 try{
-                    Require(frame!=null&&title.SequenceEqual(Pixels(frame,head)),"window_changed");
+                    Require(frame!=null,"window_changed");
+                    Require(title.SequenceEqual(Pixels(frame,head)),"title_mismatch");
                     return frame;
                 }catch{if(frame!=null)frame.Dispose();throw;}
             }catch(InvalidOperationException e){
-                if((e.Message!="window_changed"&&e.Message!="editor_focus_lost")||
+                if((e.Message!="window_changed"&&e.Message!="editor_focus_lost"&&e.Message!="title_mismatch")||
                     attempt>=2||Now+160>=deadline)throw;
             }
             await Task.Delay(160);
@@ -577,7 +607,10 @@ sealed partial class Observer {
                 Audit(v,"wait-idle","send-input",true);
                 deadline=Now+12000;
                 while(!Quiet()&&Now<deadline-2000){
-                    Require(Front()&&FocusedControl()==editor,"window_changed");
+                    Require(Front(),"window_changed");
+                    Require(!HasOpenMenu(),"menu_open");
+                    try{Require(FocusedControl()==editor,"editor_focus_lost");}
+                    catch(InvalidOperationException){throw new InvalidOperationException("editor_focus_lost");}
                     await Task.Delay(150);
                 }
             }
@@ -587,20 +620,20 @@ sealed partial class Observer {
             for(int i=0;i<3;i++){
                 await Task.Delay(i==0?(busyFrames==0?450:180):i==1?900:250);
                 var timer=System.Diagnostics.Stopwatch.StartNew();
-                string code="window_changed";
+                string code="reader_error";
                 try{
                     using(var b=await VerificationFrame(editor,deadline)){
-                        code="submit_timeout";
-                        Require(Now<deadline,code);
+                        Require(Now<deadline,"submit_timeout");
 #if LAB22
                         var check=i==0?await Call('H',active,10,b):await Call('V',active,0,b);
 #else
                         if(i==0)continue;
                         var check=await Call('V',active,0,b);
 #endif
-                        Require(Now<deadline,code);
-                        code="window_changed";
-                        CheckObserver();EditorReady(editor);
+                        Require(Now<deadline,"submit_timeout");
+                        VerificationObserver();
+                        Require(Front(),"window_changed");
+                        EditorReady(editor);
 #if LAB22
                         if(i==0&&check.state=="busy"&&busyFrames<2&&Now+180<deadline){
                             busyFrames++;
@@ -609,16 +642,17 @@ sealed partial class Observer {
                             continue;
                         }
 #endif
-                        if(check.state=="failed"||check.state=="busy"){
-                            code=DeliveryAttempt.VerificationCode(check.state,check.vCode);
-                            throw new InvalidOperationException(code);
+                        if(!(i==0?check.state=="clean":check.state=="received"||i==1&&check.state=="resample"))
+                            throw new InvalidOperationException(DeliveryAttempt.VerificationCode(check.state,check.vCode));
+                        Require(check.group==active&&check.ticket==v.ticket,"ticket_mismatch");
+                        Require(BoundsOf(check.title)==head,"title_mismatch");
+                        Require(BoundsOf(check.entry)==entry,"editor_changed");
+                        using(var latest=bound.Paint(3)){
+                            Require(latest!=null,"window_changed");
+                            Require(title.SequenceEqual(Pixels(latest,head)),"title_mismatch");
+                            Require(Same(latest,false),"editor_changed");
                         }
-                        Require(check.group==active&&check.ticket==v.ticket&&BoundsOf(check.title)==head&&
-                                BoundsOf(check.entry)==entry,"identity");
-                        using(var latest=bound.Paint(3))Require(Same(latest,false),"window_changed");
-                        if(i==0){Require(check.state=="clean","window_changed");code="observing";continue;}
-                        if(i==1&&check.state=="resample"){code="observing";continue;}
-                        Require(check.state=="received","window_changed");
+                        if(i==0||check.state=="resample"){code="observing";continue;}
 #if LAB22
                         code="receipt_error";
                         var ack=await Call('X',active,8,null);
@@ -629,7 +663,9 @@ sealed partial class Observer {
                         delivery.Confirm();
                         Update("sent","已提交，输入框已清空且未见失败标记");return true;
                     }
-                }catch(Exception){
+                }catch(Exception e){
+                    if(code!="receipt_error")
+                        code=DeliveryAttempt.VerificationCode(null,e is InvalidOperationException?e.Message:null);
                     verifyFailure=code;
                     throw;
                 }finally{

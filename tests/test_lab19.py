@@ -697,5 +697,5 @@ def test_preexisting_failure_mark_cannot_confirm_or_blame_new_send(delivery):
     uv.app.before_send = ((1, "ticket", 76.), prior)
     assert uv.first()["state"] == "clean"
     assert uv.verify()["state"] == "resample"
-    assert uv.verify() == dict(state="failed", vCode="window_changed")
+    assert uv.verify() == dict(state="failed", vCode="alert_unchanged")
     assert not uv.app.receipts

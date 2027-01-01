@@ -1,7 +1,5 @@
 """B only. List OCR is a hint. Only group search results or the members pane prove a group."""
 import collections
-import unicodedata
-from difflib import SequenceMatcher
 import hashlib
 import json
 import re
@@ -481,6 +479,10 @@ class Finder:
                           freshStamps=len(self.first_badges),page=self.page)
         self.record("")
 
+    @staticmethod
+    def fingerprint(label):
+        return hashlib.sha256(label.encode("utf8")).hexdigest()[:12] if label else ""
+
     def proved(self,name):
         self.finish_visit()
         self.failures.pop(name,None)
@@ -596,9 +598,9 @@ class Finder:
 
     def dynamic(self,frame,geo,ocr,g,expected):
         px=frame.pixels
+        if expected and expected!=g:return {"state":"title"},None
         state,entry,_=composer(px,geo,ocr,"")
         if state!="empty":return {"state":"busy","group":g},None
-        if expected and expected!=g:return {"state":"title"},None
         confirmed=member_panel(px,geo,ocr)
         if not confirmed:
             self.report.event(self.names[g],"定位",False,"未确认群成员")
@@ -777,147 +779,19 @@ def query_for(name, attempt=0, peers=()):
     return options[attempt % len(options)] if options else name[:1]
 
 
-def group_header(px,reader):
-    if single(reader,px,Box(80,63,147,89),"群聊",.90):
-        return 76
-    # A contacts section can precede groups. Never infer a category from
-    # the icon, a query, or a member count by itself.
-    hits=reader.read(px,Box(81,63,135,330))
-    for word in hits:
-        if word.text.strip()!="群聊" or word.score<.94 or not 85<=word.box.left<=98:continue
-        y=int(word.box.center[1])
-        if 76<=y<=325 and single(reader,px,Box(81,y-13,147,y+13),"群聊",.93):
-            return y
-    return None
-
-def pure_name(label):
-    text = "".join(unicodedata.normalize("NFKC", label).casefold().split())
-    text = re.sub(r"(?:外部(?:群)?|\([0-9]+\))+$", "", text)
-    return re.sub(r"[-—–_·]", "", text)
-
-
-def group_similarity(label, target):
-    actual, expected = pure_name(label), pure_name(target)
-    # Even a single different ordinal can pass 90% on a long title.
-    ordinal = r"[0-9]+|[一二三四五六七八九十]+(?=群)"
-    if ("…" in label or "..." in actual or not expected
-            or re.findall(ordinal, actual) != re.findall(ordinal, expected)):
-        return 0.
-    return SequenceMatcher(None, actual, expected, autojunk=False).ratio()
-
-
-def similar_group(label, target):
-    return group_similarity(label, target) >= .90
-
-
-def dropdown_title(line):
-    # The clock/shortcut moves left of x=385 on narrow rows. A clock can
-    # follow the badge in the same detector span. Never drop a bare number.
-    text = "".join(w.text.strip() for w in line)
-    text = unicodedata.normalize("NFKC", text)
-    text = re.sub(r"(?i)(?:昨天|前天|[0-9]{1,2}:[0-9]{2}|(?:ctr[li]|alt)\s*\+?\s*[0-9])$", "", text)
-    # The group and member count sometimes share one span, clipped at
-    # the closing parenthesis. Only repair that case at the external badge.
-    return re.sub(r"\(\s*[0-9]+\s*\)?\s*外部$", "", text)
-
-
-def supplier_core(text):
-    # Keep the complete supplier, including Latin letters. A one-character
-    # difference in the supplier alone can still score over 90% overall.
-    text = pure_name(text)
-    text = re.sub(r"^肆计包装[一与和]?", "", text)
-    return re.sub(r"肆计包装.*$|(?:对接|通知|沟通|工作)群$", "", text)
-
-
-def isolated_title(px, reader, cy):
-    """Read the first ink run separately from member counts and right-side shortcuts."""
-    y = int(cy)
-    tile = px[y-10:y+11, 135:]
-    cols = np.flatnonzero((tile.min(2) < 185).any(0)) + 135
-    if not len(cols) or not 138 <= cols[0] <= 155:
-        return None
-    gaps = np.flatnonzero(np.diff(cols) > 7)
-    if not len(gaps):
-        return None
-    end = int(cols[gaps[0]])
-    if end - cols[0] < 24:
-        return None
-    words = reader.read(px, Box(int(cols[0])-4, y-13, end+5, y+14), single_line=True)
-    if len(words) == 1 and words[0].score >= .90:
-        return words[0]
-    return None
-
-
-def confirmed_result(px, reader, name, selection, peers=()):
-    """Only the dropdown may use a unique truncated prefix. Title proof stays strict."""
-    header = group_header(px, reader)
-    lines = []
-    selection.update(section_y=header, rows=0, best=0, lines=lines)
-    if not group_name(name) or header is None:
-        return "no_section", None
-    expected = pure_name(name)
-    hits = []
-    fallback = None
-    core = supplier_core(name)
-    for y in range(header + 45, px.shape[0] - 22, 64):
-        section = reader.read(px, Box(81, y-32, px.shape[1]-2, y+23))
-        if any(word.box.left < 110 and word.text.strip() in
-               ("联系人", "聊天记录", "文件", "公众号", "小程序", "群聊") for word in section):
-            break
-        words = [w for w in section if w.box.left >= 132]
-        info = dict(y=y, right=0, truncated=False, score=0, reason="empty")
-        lines.append(info)
+def probe_group(px, reader, name, section_y, rows):
+    """Read-only discovery has no click or title check. Never infer a binding from row presence."""
+    if not group_name(name) or not section_y:
+        return False
+    for i in range(min(rows, 3)):
+        y = section_y + 45 + i*64
+        words = reader.read(px, Box(135, y-23, px.shape[1]-2, y+22))
         if not words:
             continue
-        # The title moves up on two-line rows. Ignore the grey subtitle.
         top = min(w.box.center[1] for w in words)
         line = sorted((w for w in words if w.box.center[1]-top <= 10), key=lambda w:w.box.left)
-        right = max(w.box.right for w in line)
-        label = dropdown_title(line)
-        if "进入全局搜索" in label or label in ("联系人", "聊天记录"):
-            info["reason"] = "end"
-            break
-        score = group_similarity(label, name)
-        # Never let a crop hide a conflicting group number or a truncation.
-        if 0 < score < .90:
-            isolated = isolated_title(px, reader, top)
-            if isolated is not None and group_similarity(isolated.text, name) > score:
-                label = isolated.text
-                score = group_similarity(label, name)
-                info["isolated"] = True
-        actual = pure_name(label)
-        truncated = actual.endswith("...")
-        reason = "different"
-        if truncated:
-            prefix = actual.rstrip(".")
-            # Reject hidden group numbers and prefixes shared by known peers.
-            unique = not any(p != name and pure_name(p).startswith(prefix) for p in peers)
-            if (len(prefix) >= 6 and expected.startswith(prefix) and unique
-                    and not re.search(r"[0-9]|[一二三四五六七八九十]+(?=群)", expected[len(prefix):])
-                    and min((w.score for w in line if pure_name(w.text)), default=0) >= .90):
-                score = 1.
-            else:
-                reason = "prefix"
-        elif actual != expected and (not core or supplier_core(label) != core):
-            score, reason = 0., "supplier"
-        selection["rows"] += 1
-        selection["best"] = max(selection["best"], int(100*score))
-        info.update(y=int(top), right=int(right), truncated=truncated,
-                    spans=[[int(w.box.left), int(w.box.right), len(w.text), int(100*w.score)] for w in line[:8]],
-                    score=int(100*score), reason="hit" if score >= .90 else reason)
-        box = Box(142, int(top)-10, 167, int(top)+11)
-        if .81 <= score < .90:
-            fallback = (info, box)
-        if score >= .90:
-            hits.append(box)
-            selection["matches"] = len(hits)
-            if len(hits) > 1:
-                return "multiple", None
-    # 9/11 characters survive two recognition errors in the shared suffix.
-    # Decide only after scanning the entire group section.
-    if fallback and selection["rows"] == 1:
-        info, box = fallback
-        info["reason"] = "unique"
-        selection["matches"] = 1
-        return "result", box
-    return ("result", hits[0]) if hits else ("no_match", None)
+        label = "".join(w.text.strip() for w in line)
+        if (min(w.score for w in line) >= .93 and re.fullmatch(
+                re.escape(name) + r"\s*(?:外部)?\s*[(（]\d{1,5}[)）]\s*(?:外部)?", label)):
+            return True
+    return False
