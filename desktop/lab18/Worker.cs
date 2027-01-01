@@ -131,7 +131,7 @@ sealed partial class Observer : StationDesktop {
 #if LAB19
         public string ticket,reply,vCode;
 #if LAB22
-        public int matches,sweep,rescue,ambiguous,independent;
+        public int rows,candidate,sweep,rescue,ambiguous,independent;
         public int layoutMask=-1;
         public string query,finger;
 #endif

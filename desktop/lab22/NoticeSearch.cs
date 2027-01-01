@@ -49,7 +49,7 @@ sealed partial class Observer {
         return owner;
     }
     // With no selected chat, pin the header pixels across S/F/Q. The search
-    // field, focus, owned popup and exact result still have independent guards.
+    // field, focus, owned popup and selected row still have independent guards.
     bool SearchSame(Bitmap frame,bool bootstrap){
         return bootstrap?frame!=null&&title.SequenceEqual(Pixels(frame,head)):Same(frame,false);
     }
@@ -63,7 +63,7 @@ sealed partial class Observer {
             if(panel!=null){
                 // Probe once after rendering. Only a miss needs another capture.
                 for(int sample=0;sample<2;sample++){
-                    await Task.Delay(sample==0?800:250);
+                    await Task.Delay(sample==0?800:500);
                     CheckNow();
                     Require(Front()&&FocusedControl()==focus,"query-focus");
                     using(var latest=bound.Paint(3)){
@@ -269,7 +269,7 @@ sealed partial class Observer {
     }
     async Task SearchRoom(int dest,string query,bool bootstrap=false){
         if(dest<1||(dest>LastRoom&&dest!=250)||(bootstrap?active!=0||dest==250:active<1)||active>LastRoom||active==dest)return;
-        string ticket=null,why="";int matches=0,chosen=0;bool direct=false,clean=false;
+        string ticket=null,why="";int rows=0,chosen=0;bool direct=false,clean=false;
         try{
             if(dest<=4&&String.IsNullOrEmpty(query))query=GroupName(dest);
             Require(!String.IsNullOrEmpty(query)&&System.Text.RegularExpressions.Regex.IsMatch(query,
@@ -286,7 +286,7 @@ sealed partial class Observer {
                     &&rect.Height>=26&&rect.Height<=40&&rect.Contains(point)&&point.X==150,"row");
                 CheckNow();
                 Require(Hit(point,0),"row-hidden");
-                direct=true;chosen=1;matches=1;expected=dest;totals.switches++;
+                direct=true;chosen=1;rows=1;expected=dest;totals.switches++;
                 Update("switch","已打开未读会话，正在确认群名");
                 return;
             }
@@ -306,26 +306,25 @@ sealed partial class Observer {
             popup=IntPtr.Zero;
             var hit=await SearchStep(dest,'Q',"result",bootstrap,focus);
             Require(dest!=250,"probe-only");
-            matches=hit.matches;Require(matches==1,"no-unique-match");
+            rows=hit.rows;Require(hit.candidate>=1&&hit.candidate<=rows&&rows<=3,"row");
             // A long query can move the caret outside the empty-field bounds.
             // No more typing here. Pin the focused HWND and the owned result row.
             Require(Front()&&focus==FocusedControl(),"query-focus");
-            ClickResult(hit);chosen=1;ticket=hit.ticket;
+            ClickResult(hit);chosen=hit.candidate;ticket=hit.ticket;
             await Task.Delay(120);
             Update("switch","核对搜索结果标题");
         }catch(InvalidOperationException e){
             if(e.Message=="reader-timeout"||e.Message=="reader-eof")throw;
             why=System.Text.RegularExpressions.Regex.IsMatch(e.Message,@"\A[A-Za-z0-9_-]{1,35}\z")?e.Message:"search";
-            if(why=="Q-multiple")matches=2;
-            if(dest==250&&(why=="Q-registered"||why=="Q-not_group"))return;
+            if(dest==250)return;
             Update("defer","本次定位未完成，继续处理其他任务",why);
         }finally{
             try{
-                clean=(chosen==1&&!PopupVisible())||ResetSearch();
+                clean=(chosen>0&&!PopupVisible())||ResetSearch();
             }catch(InvalidOperationException){}
-            Lab.Log("search23",new{at=Lab.Now,active,dest,why,matches,chosen,direct,clean});
+            Lab.Log("search23",new{at=Lab.Now,active,dest,why,rows,chosen,direct,clean});
         }
-        if(chosen==1&&clean&&Quiet()){
+        if(chosen>0&&clean&&Quiet()){
             if(!String.IsNullOrEmpty(ticket)){
                 IntPtr focus=IntPtr.Zero;
                 try{focus=FocusedControl();}catch(InvalidOperationException){}
@@ -338,9 +337,9 @@ sealed partial class Observer {
                     chosen=0;
                 }
             }
-            if(chosen==1){expected=dest;totals.switches++;return;}
+            if(chosen>0){expected=dest;totals.switches++;return;}
         }
-        // Python consumes an OCR rejection once, even if cleanup also failed.
+        // Python consumes a failed lookup once, even if cleanup also failed.
         await Call('U',active,dest,null);
     }
 }

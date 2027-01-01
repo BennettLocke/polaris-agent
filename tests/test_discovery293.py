@@ -127,64 +127,121 @@ def test_recovery_reacquires_unread_but_keeps_baseline(sc, tmp_path, monkeypatch
     assert not f.report.pending
 
 
-@pytest.mark.parametrize("rows,status", [
-    (["百鑫uv-肆计包装对接群"], "result"),
-    (["百金UV-肆计包装对接群 外部（23）"], "no_match"),
-    (["百鑫UV-肆计包装对接群 外部（23）"], "result"),
-    (["百鑫UV-肆计包装时按群"], "result"),  # 9/11, same supplier
-    (["百鑫UV-肆计包装时按群", "其他群"], "no_match"),
-    (["百鑫UV-肆计包装时按组"], "no_match"),  # 8/11
-    (["百鑫UV-肆计包装时按1群"], "no_match"),
-    (["百鑫UV-肆计包装对接二群"], "no_match"),
-    (["百鑫uX-肆计包装对接群"], "no_match"),
-    (["百鑫uv2-肆计包装对接群（11）外部"], "no_match"),
-    (["百鑫uv-肆计包装对接群(6)外部"], "result"),
-    (["百鑫uv-肆计包装对接群", "百鑫uv-肆计包装对接群"], "multiple"),
-    (["百鑫uv-肆计包装对接1群", "百鑫uv-肆计包装对接2群"], "no_match"),
-    (["其他群", "联系人", "百鑫uv-肆计包装对接群"], "no_match"),
-    (["聊天记录", "百鑫uv-肆计包装对接群"], "no_match"),
-])
-def test_group_section_unique_similarity(sc, monkeypatch, rows, status):
-    px = np.full((405, 390, 3), 255, np.uint8)
-    title = "百鑫uv-肆计包装对接群"
-    def read(px, box):
-        for i, label in enumerate(rows):
-            y = 121 + i*64
-            x = 90 if label in ("联系人", "聊天记录") else 142
-            if box.top <= y < box.bottom and box.left <= x < box.right:
-                return [Obj(text=label, score=.99, box=Box(x, y-10, x+100, y+10))]
-        return []
-    ocr = Obj(read=read)
-    assert sc.confirmed_result(px, ocr, title, {})[0] == "no_section"
-    monkeypatch.setattr(sc, "single", lambda *a: True)
-    kind, hit = sc.confirmed_result(px, ocr, title, {})
-    assert kind == status and bool(hit) == (kind == "result")
-    assert sc.similar_group("123456789A", "123456789B")
-    assert not sc.similar_group("12345678A", "12345678B")
+@pytest.fixture
+def dropdown():
+    import ast
+    path = Path(contract22.__file__).parents[1]/"sendtest"/"inspect02.py"
+    tree = ast.parse(path.read_text("utf8"))
+    tree.body = [node for node in tree.body if getattr(node, "name", "") in
+                 ("single", "group_header", "search_result", "inspect", "search_box", "empty_search")]
+    scope = dict(np=np, Box=Box, NAMES=contract22.TARGETS, ROUTE=(2, 3, 1, 2))
+    exec(compile(tree, str(path), "exec"), scope)
+    return Obj(**scope)
 
 
-@pytest.mark.parametrize("count", ["(11)", " (11", " （11） "])
-def test_b_popup_count_and_clock(sc, monkeypatch, count):
-    # B, 23:30. Original coordinates and lengths, no avatar or conversation data.
-    monkeypatch.setattr(sc, "single", lambda *a: True)
+@pytest.mark.parametrize("header", [76, 140])
+def test_group_rows_are_geometry_only(dropdown, header):
     px = np.full((405, 540, 3), 255, np.uint8)
-    target = "百鑫uv-肆计包装对接群"
-    parts = [(141,326,target+count), (332,356,"外部"), (376,429,"18:00")]
+    labels = []
     def read(px, box):
-        return [Obj(box=Box(a,103,b,119), text=s, score=.99)
-                for a,b,s in parts if box.top <= 111 < box.bottom]
+        return [w for w in labels if box.left <= w.box.left < box.right
+                and box.top <= w.box.center[1] < box.bottom]
     reader = Obj(read=read)
+    assert dropdown.search_result(px, reader, {}) == ("no_section", None)
+    labels.append(Obj(text="群聊", score=.99, box=Box(90, header-7, 120, header+7)))
     details = {}
-    assert sc.confirmed_result(px, reader, target, details)[0] == "result"
-    assert details["best"] == 100 and details["matches"] == details["rows"] == 1
-    assert target not in str(details)
-    parts[0] = (141,326,target+"2"+count)
-    assert sc.confirmed_result(px, reader, target, {})[0] == "no_match"
+    assert dropdown.search_result(px, reader, details) == ("no_match", None)
+    assert details["rows"] == 0
+    for i in range(4):
+        y = header + 45 + i*64
+        px[y-17:y+17, 94:126] = 80  # Only the avatar survives.
+    for index in (1, 2, 3):
+        details = dict(candidate=index)
+        kind, box = dropdown.search_result(px, reader, details)
+        assert kind == "result" and box.center[1] == header+45+(index-1)*64
+        assert details == dict(section_y=header, rows=3, candidate=index)
+    assert dropdown.search_result(px, reader, dict(candidate=4))[1] is None
+    labels.append(Obj(text="聊天记录", score=.98, box=Box(89, header+78, 144, header+94)))
+    assert dropdown.search_result(px, reader, dict(candidate=2))[1] is None
+
+
+@pytest.mark.parametrize("footer", ["text", "icon", "more", "section"])
+def test_group_rows_stop_before_footer_or_next_section(dropdown, footer):
+    px = np.full((405, 540, 3), 255, np.uint8)
+    px[105:137, 94:126] = 60
+    px[176:190, 140:262] = 70  # Global search at the former label baseline.
+    px[233:265, 94:126] = 60  # Never skip a footer to reach another avatar.
+    labels = [Obj(text="群聊", score=.99, box=Box(90, 69, 120, 83))]
+    if footer == "icon":
+        px[176:194, 102:120] = 90
+    if footer in ("more", "section"):
+        px[169:201, 94:126] = 60
+        labels.append(Obj(text="查看更多" if footer == "more" else "聊天记录",
+                          score=.99, box=Box(90, 154, 146, 168)))
+    def gutter(px, box):
+        return [w for w in labels if box.left <= w.box.left and w.box.right <= box.right
+                and box.top <= w.box.center[1] < box.bottom]
+    selection = dict(candidate=2)
+    assert dropdown.search_result(px, Obj(read=gutter), selection) == ("no_match", None)
+    assert selection["rows"] == 1
+
+
+@pytest.mark.parametrize("last", [1, 2, 3, None])
+def test_direct_click_then_strict_title(sc, tmp_path, dropdown, last):
+    from test_desktop_editor36 import load_unit
+    from unittest.mock import Mock
+    f = finder(sc, tmp_path)
+    task = dict(id="first", room=1, kind="群定位")
+    f.q.current = lambda: task
+    f.q.grant = Mock()
+    geo = Obj(title=Box(316,19,620,54), listing=Box(60,64,306,898))
+    dropdown.inspect.__globals__["adaptive"] = Obj(locate_navigation=lambda px:(geo,3))
+    frame = Obj(pixels=np.full((700,920,3),255,np.uint8), dpi=96, width=920, height=700, physical=lambda b:b)
+    panel = Obj(pixels=np.full((405,540,3),255,np.uint8), dpi=96, width=540, height=405)
+    for y in (121,185,249,313):
+        panel.pixels[y-14:y+14,95:128] = 55
+    frame.pixels[30:46,326:435] = 20
+    title = Obj(text="北极星测试群2", score=.99, box=geo.title)
+    def read(px, box, **kwargs):
+        if px is frame.pixels:
+            assert box == geo.title
+            return [title]
+        words = [Obj(text=word, score=.99, box=Box(x,y-8,x+30,y+8))
+                 for x,y,word in [(90,76,"群聊"),(140,121,"乱码"),(140,185,"北极星…")]]
+        return [w for w in words if box.left <= w.box.left < box.right and box.top <= w.box.center[1] < box.bottom]
+    unit = load_unit("PurchaseRooms", "HeaderReader", extra_scope=dict(inspect=dropdown.inspect,
+                     single=dropdown.single, PROBE=250, query_for=sc.query_for, adaptive=dropdown.inspect.__globals__["adaptive"]))
+    app = object.__new__(unit.PurchaseRooms)
+    app.outbox, app.finder, app.search_state, app.readers = f.q, f, {}, {1,2,3,4}
+    app.ocr = unit.HeaderReader(Obj(read=read))
+    for i in range(1,(last or 3)+1):
+        gate, out = app.sample(frame,0)
+        assert gate["state"]=="navigate" and out is None
+        for op in "SFq":
+            hit = app.search(frame,0,1,op,panel)
+        assert hit.get("state")=="result", hit
+        assert hit["y"]==121+(i-1)*64 and hit["ticket"]=="first"
+        assert app.clicked(0,1)["state"]=="clicked"
+        if i==last:
+            title.text="北极星测试群"
+        gate,out=app.sample(frame,1)
+        assert out is None
+        if i!=last:
+            assert gate["state"]=="title_wait"
+            f.q.grant.assert_not_called()
+            app.search_state["deadline"]=0
+            assert app.sample(frame,1)[0]["state"]=="navigation_idle"
+            app.search_state={}  # R with no live selection
+    f.q.grant.assert_called_once_with(task, "found" if last else "unresolved")
+    log=(tmp_path/"discovery293.json").read_text()
+    assert "北极星" not in log and "乱码" not in log and "first" not in log
+    events=json.loads(log)["recent"]
+    assert [e["candidate"] for e in events if e["stage"]=="title"]==list(range(1,(last or 3)+1))
 
 
 def test_title_preserves_raw_spelling_symbols_and_minimum_confidence(sc):
     from test_desktop_editor36 import load_unit
-    unit = load_unit("HeaderReader", extra_scope={"similar_group": sc.similar_group, "pure_name": sc.pure_name})
+    unit = load_unit("HeaderReader")
     spans = [Obj(text="百金uv-肆计包装对接群", score=.97, box=Box(1, 1, 150, 20)),
              Obj(text="外部（10）", score=.95, box=Box(155, 1, 211, 20))]
     reader = unit.HeaderReader(Obj(read=lambda *a, **kw: spans))
@@ -196,6 +253,8 @@ def test_title_preserves_raw_spelling_symbols_and_minimum_confidence(sc):
     assert reader.read(None, Box(0, 50, 250, 80)) is spans
     reader.names = lambda: [target, "百银uv-肆计包装对接群"]
     assert reader.read(None, reader.title)[0].text == raw.text
+    spans[0].text, spans[1].text = "甲公司 ", "生产群"
+    assert reader.read(None, reader.title)[0].text == "甲公司 生产群"
     for suffix in ("2群", "-1群", "+1群", "·1群", "（1）群"):
         spans[:] = [Obj(text="某某生产进度通知"+suffix, score=.96, box=reader.title)]
         reader.names = lambda: ["某某生产进度通知1群"]
@@ -439,19 +498,10 @@ def test_search_terms_are_distinct_and_fit_input(sc, name, first):
 def test_search_only_prefix_and_group_numbers(sc):
     assert sc.query_for("远山印务一全能丝印对接群", 0, ["远山印务-彩印", "远山印务_包茶"]) == "全能丝印"
     assert sc.query_for("百鑫uv-对接群") == "百鑫"
-    assert not sc.similar_group("某某生产进度通知1群", "某某生产进度通知2群")
     assert sc.query_for("小群") == "小群"
     assert sc.query_for("肆计包装-一品礼盒群") == "一品礼盒"
     assert all("肆计包装" not in sc.query_for("肆计包装一全能丝印对接群", i)
                for i in range(4))
-    assert sc.similar_group("百鑫ＵＶ—肆计包装对接群（15）", "百鑫uv-肆计包装对接群")
-    assert sc.similar_group("百鑫uv肆计包装对接群", "百鑫uv-肆计包装对接群")
-    assert not sc.similar_group("百鑫uv-肆计包装对接…", "百鑫uv-肆计包装对接群")
-    assert sc.pure_name("肆计包装一群") == "肆计包装一群"
-    for prefix in ("肆计包装", "肆计包装定制供应商沟通"):
-        assert not sc.similar_group(prefix+"一群", prefix+"二群")
-        assert not sc.similar_group(prefix+"一群", prefix+"群")
-        assert not sc.similar_group(prefix+"一群（印刷）", prefix+"二群（印刷）")
 
 
 def test_job_rotation_only_on_terminal_miss(sc, tmp_path):
@@ -469,7 +519,7 @@ def test_job_rotation_only_on_terminal_miss(sc, tmp_path):
         assert navigation[1:] == (dest, f.names)
         terms.append(app.search_query(dest, name, task))
         return dict(state={"S":"search_box", "F":"search_focus", "Q":"no_match"}[op],
-                    section_y=76, rows=3, best=82)
+                    section_y=76, rows=0)
     unit = load_unit("PurchaseRooms", extra_scope=dict(inspect=inspect, single=lambda *a: False,
                      PROBE=250, query_for=sc.query_for, json=json))
     app = object.__new__(unit.PurchaseRooms)
@@ -487,7 +537,7 @@ def test_job_rotation_only_on_terminal_miss(sc, tmp_path):
         assert app.search(frame, 0, dest, "Q", None)["state"] == "anchor"
         log = json.loads((tmp_path/"discovery293.json").read_text("utf8"))["recent"][-1]
         assert log["attempt"] == attempt and log["result"] == "no_match"
-        assert (log["section_y"], log["rows"], log["best"]) == (76, 3, 82)
+        assert (log["section_y"], log["rows"]) == (76, 0) and log["query_hash"]
         assert term not in str(log)
         task["id"] = "other"
         assert app.task_route(task) == (dest, "全能丝印")
@@ -560,7 +610,7 @@ def test_three_preparation_failures_release_only_this_job(sc, tmp_path, last):
         for op, ok in [("S","search_box"), ("F","search_focus"), ("Q","result")]:
             if stage == "before_S" or (stage == "paste" and op == "Q"):
                 break
-            inspect.return_value = dict(state="layout" if op == stage else ok, matches=1)
+            inspect.return_value = dict(state="layout" if op == stage else ok, rows=1,candidate=1)
             app.search(frame, 0, dest, op, None)
             if stage == op:
                 break
@@ -585,8 +635,11 @@ def test_three_preparation_failures_release_only_this_job(sc, tmp_path, last):
     assert not queue._set_next(old_epoch, (time.monotonic(), first))
     log = (tmp_path/"discovery293.json").read_text("utf8")
     event = json.loads(log)["recent"][-1]
-    assert event["failures"] == 3 and event["stage"] in ("S", "F", "title")
-    assert event["attempt"] == 0 and event["result"] in ("layout", "unstable", "title")
+    if last=="title":
+        assert event["stage"]=="title" and event["result"]=="unreadable"
+    else:
+        assert event["failures"] == 3 and event["stage"] in ("S", "F")
+        assert event["attempt"] == 0 and event["result"] in ("layout", "unstable")
     assert all(value not in str(json.loads(log)) for value in [*names, first["text"], first["id"]])
     poll(second)
     assert app.navigate(frame, geo, 3, queue.current())[0]["query"] == "全能丝印"
@@ -595,7 +648,7 @@ def test_three_preparation_failures_release_only_this_job(sc, tmp_path, last):
     title.return_value = True
     assert app.navigate(frame, geo, 15, second)[0]["state"] == "navigate"
     for op, ok in [("S","search_box"), ("F","search_focus"), ("Q","result")]:
-        inspect.return_value = dict(state=ok, matches=1)
+        inspect.return_value = dict(state=ok, rows=1,candidate=1)
         app.search(frame, 0, 6, op, None)
     assert app.clicked(0,6)["state"] == "clicked"
     assert app.navigate(frame, geo, 15, second) is None
@@ -615,12 +668,14 @@ def test_unique_click_then_raw_title_controls_offer_and_grant(sc, tmp_path, chan
     f.q.grant = Mock(return_value=True)
     geo = Obj(title=Box(300,19,580,54), chat=Box(302,60,900,460))
     frame = Obj(pixels=np.zeros((700,920,3), np.uint8), dpi=96, physical=lambda b:b)
+    frame.pixels[:54] = 255
+    frame.pixels[28:45,310:490] = 20
     title = Obj(text=name, score=.97, box=geo.title)
     def single(reader, px, box, expected):
         words = reader.read(px, box)
         return len(words)==1 and words[0].score>=.93 and words[0].text==expected
     def inspect(frame, reader, op, step, session, panel, navigation):
-        return dict(state={"S":"search_box", "F":"search_focus", "Q":"result"}[op], matches=1)
+        return dict(state={"S":"search_box", "F":"search_focus", "Q":"result"}[op], rows=1,candidate=1)
     def action(app, frame, g, op):
         assert app.guard(frame,g) is geo
         return dict(state="blank" if op=="E" else "ready")
@@ -675,51 +730,78 @@ def test_unique_click_then_raw_title_controls_offer_and_grant(sc, tmp_path, chan
         f.q.grant.assert_called_once_with(task,"checkTake")
     assert app.authorize(5)["state"]=="expired"
 
+@pytest.mark.parametrize("bad", ["suffix", "clipped", "grey", "weak"])
+def test_partial_or_grey_title_cannot_prove_target(dropdown, bad):
+    from test_desktop_editor36 import load_unit
+    unit = load_unit("HeaderReader")
+    band = Box(300,19,590,54)
+    title = Obj(text="北极星测试群", box=Box(310,28,418,47), score=.92 if bad=="weak" else .99)
+    reader = unit.HeaderReader(Obj(read=lambda *a, **kw: [title]))
+    reader.title = band
+    px = np.full((60,720,3),255,np.uint8)
+    px[30:45,312:416] = 158 if bad=="grey" else 20
+    if bad=="suffix":
+        px[30:45,420:427] = 20
+    if bad=="clipped":
+        px[30:45,585:596] = 20
+        title.box = band
+    assert not dropdown.single(reader,px,band,title.text)
 
-@pytest.mark.parametrize("suffix,status", [
-    ("装对接群", "result"), ("…", "result"), ("...", "result"), ("…1群", "no_match"),
+
+@pytest.mark.parametrize("label,status", [
+    ("无关群(12)", "not_group"), ("待验证甲群2(12)", "not_group"),
+    ("待验证甲群(12)", "registered"), ("", "not_group"),
 ])
-def test_wide_dropdown_offset_and_private_diagnostics(sc, monkeypatch, suffix, status):
-    monkeypatch.setattr(sc, "single", lambda *a: True)
-    px = np.zeros((405, 540, 3), np.uint8)
-    name = "钰联包装-肆计包装对接群"
-    def word(x, y, right, text, score):
-        return Obj(text=text, score=score, box=Box(x, y-8, right, y+8))
-    rows = [word(142,185,390,"无关隐私",.3), word(142,235,398,"钰联包装-肆计包"+suffix,.98),
-            word(400,235,443,"外部",.6), word(142,260,298,"灰字隐私",.75)]
-    def read(px, box):
-        return [w for w in rows if box.left <= w.box.left and w.box.right <= box.right
-                and box.top <= w.box.center[1] < box.bottom]
-    reader = Obj(read=read)
-    details = {}
-    assert sc.confirmed_result(px, reader, name, details)[0] == status
-    assert "隐私" not in str(details) and details["lines"][0]["reason"] == "empty"
-    assert details["lines"][2]["right"] == 443 and details["lines"][2]["y"] == 235
-    if suffix in ("…", "..."):
-        assert sc.confirmed_result(px, reader, name+"1群", {})[0] == "no_match"
-        assert sc.confirmed_result(px, reader, name, {}, [name+"甲"])[0] == "no_match"
-        rows.append(word(142,313,420,name,.98))
-        assert sc.confirmed_result(px, reader, name, {})[0] == "multiple"
+def test_unknown_probe_never_offers_click_or_task(sc, tmp_path, label, status):
+    from test_desktop_editor36 import load_unit
+    from unittest.mock import Mock
+    f = finder(sc, tmp_path)
+    f.probes["待验证甲群"] = (sc.clock, True, True)
+    assert step(sc,f)["dest"]==250
+    inspect = Mock(side_effect=[dict(state="search_box"),dict(state="search_focus"),
+                                dict(state="result",rows=1,section_y=76,candidate=1)])
+    unit = load_unit("PurchaseRooms", extra_scope=dict(inspect=inspect,PROBE=250,
+                     query_for=sc.query_for,group_name=contract22.group_name,probe_group=sc.probe_group))
+    app = object.__new__(unit.PurchaseRooms)
+    app.outbox, app.finder, app.search_state = f.q, f, {}
+    app.ocr = Obj(read=lambda *_:[Obj(text=label,score=.99,box=Box(142,112,245,130))] if label else [])
+    f.q.grant = Mock()
+    for op in "SFq":
+        got = app.search(Obj(dpi=96),4,250,op,Obj(pixels=np.zeros((405,540,3),np.uint8)))
+    assert got == {"state":status}
+    assert app.lookup_failure(4,250,"unstable")=={"state":"idle"}
+    assert app.clicked(4,250)["state"]=="revoked"
+    assert not f.pending_visit
+    f.q.grant.assert_not_called()
+    assert bool(f.report.pending)==(status=="registered")
 
 
-@pytest.mark.parametrize("merged", [True, False])
-def test_right_shortcut_is_not_a_group_number(sc, monkeypatch, merged):
-    monkeypatch.setattr(sc, "single", lambda *a: True)
-    name = "钰联包装-肆计包装对接群"
-    px = np.full((405, 540, 3), 255, np.uint8)
-    px[115:127,142:320] = 0
-    px[115:127,336:384] = 0
-    px[115:127,419:458] = 0
-
-    def read(px, box, single_line=False):
-        if not box.top <= 120 < box.bottom:
-            return []
-        word = Obj(text=name, score=.99, box=Box(142, 111, 320, 129))
-        if single_line:
-            assert box.right == 324
-            return [word]
-        if merged:
-            return [Obj(text=name+"(25)外部Ctri+1", score=.92, box=Box(142,111,458,129))]
-        return [word, Obj(text="Ctrl+1", score=.75, box=Box(419,111,458,129))]
-    assert sc.confirmed_result(px, Obj(read=read), name, {})[0] == "result"
-    assert sc.confirmed_result(px, Obj(read=read), name+"2", {})[0] == "no_match"
+def test_registered_read_only_visit_advances_without_a_ticket(sc,tmp_path):
+    from test_desktop_editor36 import load_unit
+    from unittest.mock import Mock
+    f = finder(sc,tmp_path)
+    f.q.schedule["directory"]={"5":["甲客户群","客户群",1,True,[]]}
+    f.sync()
+    f.intent=(5,"甲客户群","room",False)
+    sequence=[]
+    def inspect(frame, reader, op, step, session, panel, navigation):
+        if op=="Q":
+            sequence.append(session["candidate"])
+        return dict(state={"S":"search_box","F":"search_focus","Q":"result"}[op],rows=3)
+    geo=Obj(title=1)
+    unit=load_unit("PurchaseRooms",extra_scope=dict(inspect=inspect,PROBE=250,
+        adaptive=Obj(locate_navigation=lambda px:(geo,15)),query_for=sc.query_for,
+        single=lambda *args:False))
+    app=object.__new__(unit.PurchaseRooms)
+    app.finder,app.outbox,app.ocr,app.search_state=f,f.q,Obj(),{}
+    f.q.grant=Mock()
+    frame=Obj(pixels=None,dpi=96,physical=lambda x:x)
+    for i in range(3):
+        for op in "SFq":
+            reply=app.search(frame,4 if i==0 else 0,5,op,None)
+        assert reply["state"]=="result" and "ticket" not in reply
+        app.search_state={}
+        gate,out=app.sample(frame,5)
+        assert out is None and gate["state"]==("navigate" if i<2 else "title")
+    assert sequence==[1,2,3] and not f.pending_visit
+    f.q.grant.assert_not_called()

@@ -1452,6 +1452,45 @@ class Purchases(unittest.TestCase):
         self.assertEqual(self.get()["assurance"]["last"]["state"],"confirmed")
         self.assertEqual(len(self.get()["jobs"]),1)
 
+    def test33_daily_lookup_retries_are_independent_and_alert_once(self):
+        from unittest.mock import Mock
+        self.schedule24("2026-12-22 12:30")
+        self.setup_pilot()
+        self.poll33()
+        report=dict(day="2026-12-21",sent=2,waiting=0,failed=0,missing=0,mismatch=0,duplicate=0)
+        with p.store(self.path+".orders") as db:
+            p.assurance.queue_report(db,"daily-1","进货日报",report,p.clock())
+            p.assurance.deliver_reports(db,p.clock())
+        job=self.poll33()["job"]
+        for i, delay in enumerate((45,120)):
+            event=str(i)*32
+            for _ in range(2):
+                self.assertTrue(self.b("missing",job,eventId=event).json.get("deferred"))
+            self.assertIsNone(self.poll33()["job"])
+            self.assertEqual(self.b("take",job).status_code,409)
+            with p.store(self.path+".orders") as db:
+                self.assertFalse(db.execute("SELECT * FROM feishu_incidents WHERE job=?",(job["id"],)).fetchone())
+                row=db.execute("SELECT * FROM retries33 WHERE id=?",(job["id"],)).fetchone()
+                self.assertEqual((row["attempts"],row["due"]),(i+1,p.clock()+delay))
+            self.move24(delay)
+            self.assertEqual(self.poll33()["job"]["id"],job["id"])
+        for _ in range(2):
+            self.assertTrue(self.b("missing",job,eventId="f"*32).json["ok"])
+        with p.store(self.path+".orders") as db:
+            self.assertEqual(db.execute("SELECT state FROM jobs WHERE id=?",(job["id"],)).fetchone()[0],"lookup_failed")
+            self.assertEqual(db.execute("SELECT count(*) FROM trace WHERE op='defer-missing'").fetchone()[0],2)
+            self.assertEqual(db.execute("SELECT count(*) FROM feishu_incidents WHERE kind='lookup'").fetchone()[0],1)
+            self.assertIsNone(db.execute("SELECT alert FROM fault232 WHERE job=?",(job["id"],)).fetchone()[0])
+        import sqlite3
+        with sqlite3.connect(self.path+".orders") as db:
+            db.row_factory=sqlite3.Row
+            client=Mock()
+            client.card.return_value="ack"
+            self.assertTrue(p.alerts.tick(db,client,p.clock()))
+            self.assertFalse(p.alerts.tick(db,client,p.clock()))
+            self.assertIn("进货日报",client.card.call_args.kwargs["title"])
+            self.assertEqual(client.card.call_count,1)
+
     def test33_reports_disabled_and_invalid_counts_blocked(self):
         self.setup_pilot()
         self.poll33()

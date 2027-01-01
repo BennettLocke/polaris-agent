@@ -542,7 +542,7 @@ from flow19 import ReplyRooms
 from flow18 import serve, Registry, adaptive
 from contract22 import TARGETS
 from inspect02 import inspect,single,composer
-from scanner25 import Finder,PROBE,query_for,member_panel,unread_row,idle_center
+from scanner25 import Finder,PROBE,query_for,probe_group,member_panel,unread_row,idle_center
 from contract22 import group_name
 
 
@@ -565,10 +565,27 @@ class HeaderReader:
             return [dict(size=len(s.text),score=round(float(s.score),3),
                          room=TARGETS.index(s.text)+1 if s.text in TARGETS else 0) for s in a[:4]]
         self.status={"detected":stats(spans)}
+        self.last_title = ""
+        self.title_issue = "unreadable"
+        if px is not None:
+            # The detector may return the expected prefix while dropping a
+            # black trailing digit. Never accept a clipped or grey-only band.
+            ink = box.crop(px).max(2) < 100
+            if ink.any(1).sum() < 9 or ink[:, -2:].any():
+                self.title_issue = "clipped_or_faint"
+                return []
+            if spans:
+                right = max(w.box.right for w in spans) - box.left
+                left = min(w.box.left for w in spans) - box.left
+                if ink[:, right+2:].sum() >= 4 or ink[:, :max(0,left-2)].sum() >= 4:
+                    self.title_issue = "partial"
+                    return []
         if spans:
             from types import SimpleNamespace
             ordered = sorted(spans, key=lambda word: word.box.left)
-            label = "".join(word.text.strip() for word in ordered)
+            label = "".join(word.text for word in ordered).strip()
+            self.last_title = label
+            self.title_issue = "mismatch" if min(w.score for w in ordered)>=.93 else "low_confidence"
             # Preserve raw spelling, ordinals, punctuation and the weakest
             # confidence. Never substitute a catalogue entry for OCR evidence.
             if len(ordered) > 1:
@@ -590,6 +607,8 @@ class HeaderReader:
         extra=self.reader.read(tile,Box(0,0,tile.shape[1],tile.shape[0]))
         self.status["padded"]=stats(extra)
         if len(extra)==1 and extra[0].text==other[0].text and extra[0].score>=.97:
+            self.last_title = other[0].text
+            self.title_issue = "mismatch"
             return other
         return spans
 
@@ -1447,8 +1466,10 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             return {"state": "waiting"}
         if mode in (9, 10):
             geo, mask = adaptive.locate(frame.pixels)
-            if mask != 15 or not geo or frame.dpi != 96 or not self.guard(frame, g):
-                return {"state": "revoked"}
+            if mask != 15 or not geo or frame.dpi != 96:
+                return {"state": "layout" if mode == 10 else "revoked"}
+            if not self.guard(frame, g):
+                return {"state": "title" if mode == 10 else "revoked"}
             state, entry, _ = composer(frame.pixels, geo, self.ocr, "")
             ticket = ""
             if mode == 10:
@@ -1620,6 +1641,14 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         state.update(stage="title", deadline=time.monotonic()+6)
         return {"state": "clicked", "dest": dest}
 
+    def record_title(self, state, dest, matched):
+        if not self.finder:
+            return
+        label = getattr(self.ocr, "last_title", "")
+        self.finder.record("title", room=dest, candidate=state.get("candidate", 1),
+                           rows=state.get("rows", 0), title_hash=self.finder.fingerprint(label),
+                           result="match" if matched else getattr(self.ocr, "title_issue", "unreadable"))
+
     def navigate(self,frame,geo,mask,task):
         dest=self.navigation_target(task)
         if not dest:
@@ -1637,9 +1666,19 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         if (not state.get("offered") and state.get("stage") in ("title", "selected") and state.get("binding")
                 and state["binding"] == self.binding(task, dest)):
             if state["stage"] == "title" and time.monotonic() >= state["deadline"]:
-                self.lookup_failure(state["pending"][0], dest, "title")
+                self.record_title(state, dest, False)
+                index = state.get("candidate", 1)
+                if index < min(3, state.get("rows", 1)):
+                    # The next R drops the old focus ticket. Only carry the
+                    # ordinal across, pinned to the same job and directory.
+                    self.next_candidate = (state["binding"], index+1)
+                    self.search_state = {}
+                else:
+                    self.lookup_failure(state["pending"][0], dest, "title")
                 return dict(state="navigation_idle", layoutMask=mask), None
             if single(self.ocr,frame.pixels,geo.title,name):
+                if state["stage"] == "title":
+                    self.record_title(state, dest, True)
                 state["stage"] = "selected"
                 getattr(self, "prep_failures", {}).pop(task["id"], None)
                 if task.get("kind")=="群定位":
@@ -1656,7 +1695,10 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             self.finder.intent=None
             self.finder.pending_visit=None
         self.navigation_id=task["id"]
-        self.search_state = dict(id=task["id"], pending=(0, dest), stage="S", binding=self.binding(task,dest))
+        binding = self.binding(task, dest)
+        previous, index = getattr(self, "next_candidate", (None, 1))
+        self.search_state = dict(id=task["id"], pending=(0, dest), stage="S", binding=binding,
+                                 candidate=index if binding and binding == previous else 1)
         return dict(state="navigate",dest=dest,query=self.search_query(dest,name,task) if self.finder else "",
                     title=frame.physical(geo.title),layoutMask=mask),None
 
@@ -1679,6 +1721,26 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         task=self.outbox.current()
         if not task or (expected and expected != self.navigation_target(task)):
             self.search_state = {}
+        # Scheduled unread visits never receive send tickets. The expected
+        # room is set by the worker only after it actually clicked the row.
+        visit = getattr(self, "visit_hit", None)
+        self.visit_hit = None
+        f = self.finder
+        if visit and not task and f and f.pending_visit and expected == f.pending_visit[0]:
+            name = f.pending_visit[1]
+            if not f.sync().get("monitor") or f.names.get(expected) != name:
+                f.finish_visit("changed")
+                return dict(state="title", layoutMask=mask), None
+            matched = single(self.ocr, frame.pixels, geo.title, name)
+            self.record_title(visit, expected, matched)
+            if not matched:
+                if visit["candidate"] >= min(3, visit["rows"]):
+                    f.finish_visit("title")
+                    return dict(state="title", layoutMask=mask), None
+                self.search_state = dict(observing=True, candidate=visit["candidate"]+1,
+                                         pending=(0,expected))
+                return dict(state="navigate", dest=expected, query=query_for(name),
+                            title=frame.physical(geo.title), layoutMask=mask), None
         # Navigation can proceed from a sparse sidebar before a composer is visible.
         if mask!=15 or (task and (not expected or expected==self.navigation_target(task))):
             route=self.navigate(frame,geo,mask,task)
@@ -1734,14 +1796,13 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                 or dest != (4 if self.needs_center(current) else actual_room(current))):
             return {"state": "idle"}
         state.pop("pending")
-        state.pop("binding", None)
+        binding = state.pop("binding", None)
         state.pop("route", None)
         job = current["id"]
-        if state.get("multiple"):
-            reason = "multiple"
         if not hasattr(self, "prep_failures"):
             self.prep_failures = {}
-        if state["stage"] in ("S", "F", "title") and reason != "multiple":
+        self.next_candidate = (None, 1)
+        if state["stage"] in ("S", "F"):
             if len(self.prep_failures) >= 256 and job not in self.prep_failures:
                 self.prep_failures.pop(next(iter(self.prep_failures)))
             count = self.prep_failures[job] = self.prep_failures.get(job, 0) + 1
@@ -1749,6 +1810,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                 self.finder.record(state["stage"], room=dest, result=reason, failures=count,
                                    attempt=state.get("attempt", 0))
             if count < 3:
+                self.next_candidate = (binding, state.get("candidate", 1))
                 return {"state": "retry"}
             reason = "unresolved"
         self.prep_failures.pop(job, None)
@@ -1763,14 +1825,21 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         navigation=(g,dest)
         task=self.outbox.current()
         key=(g,dest)
-        if g==0:
+        observing = self.search_state.get("observing") and self.search_state.get("pending")==key
+        if g==0 and observing:
+            if (task or not f or not f.pending_visit or f.pending_visit[0]!=dest or frame.dpi!=96
+                    or not f.sync().get("monitor") or f.names.get(dest)!=f.pending_visit[1]):
+                return {"state":"revoked"}
+        elif g==0:
             if (not task or task["id"]!=getattr(self,"navigation_id",None)
                     or dest!=self.navigation_target(task) or frame.dpi!=96):
                 return {"state":"revoked"}
         if op=="S":
             if g==0 and self.search_state.get("binding") and self.search_state["binding"]!=self.binding(task,dest):
                 return {"state":"revoked"}
-            self.search_state = dict(id=task["id"] if task else None, pending=key, stage="S",
+            candidate = self.search_state.get("candidate", 1) if g==0 else 1
+            self.next_candidate = (None, 1)
+            self.search_state = dict(id=task["id"] if task else None, pending=key, stage="S", candidate=candidate,
                                      binding=self.binding(task,dest) if task else None)
         elif self.search_state.get("pending") == key and self.search_state.get("stage") != "title":
             self.search_state["stage"] = op.upper()
@@ -1797,7 +1866,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             if f and f.intent and f.intent[0]==dest and self.outbox.current():
                 f.intent=None
                 return {"state":"busy"}
-            if g and f and f.start_visit(dest):
+            if (g and f and f.start_visit(dest)) or (not g and observing):
                 self.search_state["observing"]=True
         if self.search_state.get("observing") and (self.outbox.current() or not f.sync().get("monitor")):
             f.pending_visit=None
@@ -1811,7 +1880,7 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                     or self.search_state["binding"] != self.binding(current,dest)):
                 return {"state": "revoked"}
         if op == "q":
-            # Only a miss needs a second frame. Commit hits (including ambiguity)
+            # Only a miss needs a second frame. Commit hits
             # with the normal Q checks, without running OCR twice on the same pixels.
             answer = inspect(frame, self.ocr, "Q", 3, self.search_state.copy(), panel, navigation)
             if answer["state"] in ("no_match", "no_section"):
@@ -1820,9 +1889,9 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             op = "Q"
         else:
             answer=inspect(frame,self.ocr,op,3,self.search_state,panel,navigation)
-        if g and f and f.pending_visit and not task:
+        if f and f.pending_visit and not task:
             state=answer["state"]
-            if (op=="S" and state=="search_box" and dest!=PROBE and dest in f.hints
+            if (g and op=="S" and state=="search_box" and dest!=PROBE and dest in f.hints
                     and frame.dpi==96 and f.sync().get("monitor") and
                     (dest in (1,2,3) or f.catalog.get(dest,[None,None])[1]=="客户群")):
                 geo,mask=adaptive.locate(frame.pixels)
@@ -1835,15 +1904,23 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                     f.record("direct",room=dest)
                     return dict(answer,**hit,dest=dest)
             if state not in ("result","search_box","search_focus"):
-                f.finish_visit(state if state in ("structure","name_count","no_match","no_section","title") else "changed")
-        if f and (op=="Q" or (not task and answer["state"] not in ("search_box","search_focus"))):
-            f.record(op,room=dest,result=answer["state"],attempt=self.search_state.get("attempt",0),
-                     section_y=answer.get("section_y"),rows=answer.get("rows",0),best=answer.get("best",0),
-                     lines=answer.get("lines",[]) if answer["state"]!="result" else [])
+                f.finish_visit(state if state in ("no_match","no_section","title") else "changed")
+        if f and op=="Q":
+            name = f.probe if dest==PROBE else f.names[dest]
+            query = self.search_query(dest, name, task)
+            f.record(op, room=dest, result=answer["state"], attempt=self.search_state.get("attempt",0),
+                     query_hash=f.fingerprint(query), section_y=answer.get("section_y"),
+                     rows=answer.get("rows",0), candidate=self.search_state.get("candidate",1))
         if op=="Q" and dest==PROBE:
-            if answer["state"]=="result":
+            self.search_state = {}
+            if (answer["state"]=="result" and f and not self.outbox.current()
+                    and probe_group(panel.pixels, self.ocr, f.probe,
+                                    answer.get("section_y"), answer.get("rows",0))
+                    and not self.outbox.current()):
                 f.proved(f.probe)
                 return {"state":"registered"}
+            if f:
+                f.finish_visit("no_match")
             return {"state":"not_group"}
         if op=="Q" and f and not task and dest in f.catalog and answer["state"]!="result":
             f.report.event(f.names[dest],"定位",False,"定位待复核")
@@ -1853,10 +1930,11 @@ class PurchaseRooms(flow21.KnowledgeRooms):
         elif op=="Q" and answer["state"]=="result":
             self.search_state.pop("route", None)
             self.search_state["stage"]="click"
-            if task and answer.get("matches") == 1:
+            self.search_state["rows"] = answer.get("rows", 1)
+            if task:
                 answer["ticket"] = task["id"]
-            elif task:
-                self.search_state.pop("binding", None)
+            elif self.search_state.get("observing"):
+                self.visit_hit = dict(candidate=self.search_state["candidate"], rows=answer["rows"])
         elif answer["state"] not in ("search_box", "search_focus"):
             self.lookup_failure(g, dest, answer["state"])
         answer["dest"]=dest

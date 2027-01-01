@@ -49,6 +49,7 @@ def sample(op, step, *, wrong=None, body=None, choices=None, alert=False,
                 label(90,70,heading,14)
                 label(142,191+64*(len(options)-1),'进入全局搜索 (Ctrl+Alt+F)',14)
                 for j, value in enumerate(options):
+                    d.rectangle((94,105+64*j,126,137+64*j),fill="skyblue")
                     label(142,116+64*j,value,14,'#2573ed')
                     label(142+int(d.textlength(value,font=ImageFont.truetype(str(face),14)))+9,116+64*j,'(3)',14)
     return t.adaptive.receive(io.BytesIO(encode(t.np.asarray(im)[:,:,::-1].copy(),96)))
@@ -113,17 +114,6 @@ class Tests(unittest.TestCase):
         different = dict(focus=((3,1080,860,96),t.adaptive.locate(start.pixels)[0]))
         self.assertEqual(t.inspect(main,self.reader,'Q',4,different,panel)['state'],'anchor')
 
-    def test_popup_name_and_count_are_independent(self):
-        for name in t.NAMES:
-            _, panel = split_search(5,results=[name])
-            self.assertEqual(t.popup_group(panel.pixels,self.reader,121), name)
-        for other in ('北极星测试群12','北极星测试群1','北极星测试群…'):
-            _, panel = split_search(5,results=[other])
-            self.assertIsNone(t.popup_group(panel.pixels,self.reader,121))
-        _, panel = split_search(5,results=[t.NAMES[2]])
-        panel.pixels[108:138,241:361] = 255
-        self.assertIsNone(t.popup_group(panel.pixels,self.reader,121))
-
     def test_caret_is_not_an_extra_digit(self):
         main, panel = split_search(4)
         main.pixels[28:48,205] = 0
@@ -133,15 +123,15 @@ class Tests(unittest.TestCase):
 
     def test_query_is_only_a_hint(self):
         self.check('Q',3,'result',query=t.NAMES[0])
-        self.check('Q',3,'no_match',query=t.NAMES[1],results=[t.NAMES[0]])
+        self.check('Q',3,'result',query=t.NAMES[1],results=[t.NAMES[0]])
 
-    def test_search_excludes_contact_and_duplicate(self):
+    def test_search_excludes_contacts_and_uses_first_group(self):
         self.check('Q',3,'no_section',heading='联系人')
-        self.check('Q',3,'multiple',results=[t.NAMES[1]]*2)
-        self.check('Q',5,'no_match',results=[t.NAMES[1],t.NAMES[2]])
+        self.check('Q',3,'result',results=[t.NAMES[1]]*2)
+        self.check('Q',5,'result',results=[t.NAMES[1],t.NAMES[2]])
         result = self.check('Q',5,'result',results=[t.NAMES[1],t.NAMES[2],t.NAMES[0]])
-        self.assertEqual(result['y'],249)
-        self.check('Q',5,'name_count',results=['北极星测试群12'])
+        self.assertEqual(result['y'],121)
+        self.check('Q',5,'result',results=['北极星测试群12'])
 
     def test_title_and_draft(self):
         self.check('L',0,'title',wrong=3)

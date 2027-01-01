@@ -13,12 +13,23 @@ GRACE = 90
 COUNTERS = ("sent", "waiting", "failed", "missing", "mismatch", "duplicate")
 RETRY = (45, 120)
 WORK_RETRY = (30, 45, 60)
+DAILY_RETRY = (45, 120)
 
 
 def formal_work(task):
     work = task.get("work_reminder") or {}
     return (task.get("origin") == "工作提醒" and work.get("formal") is True
             and work.get("is_test") is False and not task.get("trial"))
+
+
+def daily_report(task):
+    return (task.get("origin") == "内部" and task.get("room") == 4
+            and task.get("kind") == "进货日报" and "report33" in task and not task.get("trial"))
+
+
+def lookup_alert(task):
+    return formal_work(task) or daily_report(task)
+
 
 INCIDENTS = {"missing": "进货漏发", "mismatch": "进货差异", "duplicate": "疑似重复",
              "failed": "进货未送达"}
@@ -106,6 +117,15 @@ def retry(db,row,task,op):
         except ValueError:
             return False
         delays = WORK_RETRY
+    elif daily_report(task):
+        try:
+            p.check_binding(db, task)
+            verify_report(db, row, task)
+            check(p.cfg(db, "device", {}).get("ops33"))
+            check(task.get("center31", dict(room=4, group=p.center.CENTER, revision=0)) == p.center.target(db))
+        except ValueError:
+            return False
+        delays = DAILY_RETRY
     elif task.get("origin") == "自动" and task.get("receipt") and p.cfg(db,"device",{}).get("ops33"):
         delays = RETRY
     else:

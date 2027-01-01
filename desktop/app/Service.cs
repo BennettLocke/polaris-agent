@@ -145,7 +145,7 @@ sealed class Service28 : IDisposable {
 #if !QA28
             SetThreadExecutionState(0x80000003);
 #endif
-            misses=lastGroup=0;lastSwitch=0;faults=0;live.Restart();logged=-1;lastReading=good=0;degraded=samples=peak=0;Launch();
+            misses=healthyReads=lastGroup=0;lastSwitch=0;faults=0;live.Restart();logged=-1;lastReading=good=0;degraded=samples=peak=0;Launch();
         }catch{Stop(true);throw;}
     }
     internal static string Pending {get{return Path.Combine(Host.Root,"delivery.pending");}}
@@ -205,7 +205,7 @@ sealed class Service28 : IDisposable {
     }
     readonly Stopwatch live=new Stopwatch();
     long logged=-1,good=0,lastReading=0;
-    int samples=0,degraded=0,peak=0,misses=0,lastGroup=0;
+    int samples=0,degraded=0,peak=0,misses=0,healthyReads=0,lastGroup=0;
     string watched="";
     long lastSwitch,wireStale=-1,badAt=-1;
     string symptom="";
@@ -235,18 +235,25 @@ sealed class Service28 : IDisposable {
         string wire=network==null||now-network.at>18?"stale":network.state;
         int mb=(int)(worker.WorkingSet64/1048576);
         peak=Math.Max(peak,mb);
-        if(fresh&&p.dry!=lastReading){lastReading=p.dry;good=seconds;}
+        if(fresh&&p.dry!=lastReading){
+            if(p.dry<lastReading)healthyReads=0;
+            else if(++healthyReads>=2)misses=0;
+            lastReading=p.dry;good=seconds;
+        }
         if(fresh&&p.at!=watched){
             watched=p.at;
             // A fresh sidebar-only sample is a healthy idle reader after login.
             if(phase=="navigation_idle"){good=seconds;misses=0;}
-            if(p.target>0&&p.target!=lastGroup){
+            if(p.target>0&&p.target!=250&&p.target!=lastGroup){
                 lastGroup=p.target;lastSwitch=seconds;misses=0;
             }
-            if(phase=="defer"&&!String.IsNullOrEmpty(issue)&&issue!="input")misses++;
+            if(phase=="defer"&&p.target!=250&&!String.IsNullOrEmpty(issue)&&issue!="input"){
+                healthyReads=0;misses++;
+            }
         }
         bool slow=seconds-good>=75||age.Elapsed.TotalSeconds>40||misses>=2;
         bool fault=slow||wire=="offline"||wire=="stale"||phase=="recover";
+        if(!fault)degraded=0;
         int pending=Directory.GetFiles(Lab.Run,"receipt22-*.json").Length;
         string quarantine=Path.Combine(Lab.Run,"quarantine22");
         string problem=Symptom(issue,wire);

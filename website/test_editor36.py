@@ -171,6 +171,24 @@ class Editor(unittest.TestCase):
                 self.assertFalse(alerts.tick(db, api, now))
                 api.card.assert_called_once()
 
+    def test_verification_failures_are_distinct_and_never_resubmitted(self):
+        job = self.queue()
+        for op in ("take", "submit"):
+            self.assertTrue(self.b(op, job).json["ok"])
+        with p.store(self.path+".orders") as db:
+            request = {k: job[k] for k in ("id", "room", "tag")}
+            for failure, reason in p.DELIVERY_FAILURES.items():
+                with self.subTest(failure=failure):
+                    db.execute("SAVEPOINT submitted")
+                    ack = p.device(db, dict(request, op="uncertain", failure=failure), None)
+                    self.assertEqual(ack["isolated"], job["id"])
+                    with self.assertRaises(ValueError):
+                        p.device(db, dict(request, op="submit"), None)
+                    row = db.execute("SELECT state,reason FROM jobs WHERE id=?", (job["id"],)).fetchone()
+                    self.assertEqual(tuple(row), ("review", reason))
+                    db.execute("ROLLBACK TO submitted")
+                    db.execute("RELEASE submitted")
+
     def test_red_alert_immediate_review_and_dedup(self):
         job = self.queue()
         for op in ("take", "submit"):

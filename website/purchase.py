@@ -634,7 +634,7 @@ def transition(db, row, state, reason=""):
         alerts.close(db, row["id"], clock())
     if state == "review" and row["grant_at"]:
         alerts.isolate(db, row["id"], "delivery", clock())
-    elif state == "lookup_failed" and assurance.formal_work(json.loads(row["data"])):
+    elif state == "lookup_failed" and assurance.lookup_alert(json.loads(row["data"])):
         alerts.isolate(db, row["id"], "lookup", clock())
     log(db, row["id"], state)
     center.transition(db,row,state)
@@ -654,7 +654,19 @@ RETRY_REASONS = {
 DELIVERY_FAILURES = {
     "red_alert": "企微出现红色发送失败标记，需人工核对",
     "editor_not_empty": "提交后输入框未清空，需人工核对",
-    "window_changed": "提交后窗口或焦点变化，需人工核对",
+    "window_changed": "提交后窗口变化，需人工核对",
+    "editor_focus_lost": "提交后输入焦点丢失，需人工核对",
+    "title_mismatch": "提交后群标题不符，需人工核对",
+    "editor_busy": "提交后回车键仍按下，需人工核对",
+    "menu_open": "提交后菜单打开，需人工核对",
+    "ime_composing": "提交后输入法仍在组词，需人工核对",
+    "observer_error": "提交后观察器状态异常，需人工核对",
+    "reader_error": "提交后读取器异常，需人工核对",
+    "ticket_mismatch": "提交后任务凭证不符，需人工核对",
+    "alert_unchanged": "提交后旧失败标记未变化，需人工核对",
+    "input_changed": "提交后检测到键鼠操作，需人工核对",
+    "editor_changed": "提交后输入框位置或内容变化，需人工核对",
+    "receipt_error": "提交后回执异常，需人工核对",
     "submit_timeout": "提交后核验超时，需人工核对",
 }
 REVIEW_REASONS = {

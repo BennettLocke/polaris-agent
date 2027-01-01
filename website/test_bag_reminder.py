@@ -101,6 +101,9 @@ class BagReminder(unittest.TestCase):
                 for _ in range(2):
                     p.assurance.deliver_reports(db, now)
                 self.assertEqual(db.execute("SELECT count(*) FROM jobs WHERE ord='daily-1'").fetchone()[0], 1)
+            daily = self.poll_b(ops33=True).json["job"]
+            self.assertEqual(daily["kind"], "进货日报")
+            self.assertTrue(self.b("missing", daily).json["deferred"])
             caps = dict(editor36=True, bagSilkscreenReminder=True, reminderCycle=True)
             self.b(**caps)
             fetch = Mock(return_value=summary())

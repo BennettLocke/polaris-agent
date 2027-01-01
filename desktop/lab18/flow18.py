@@ -332,10 +332,23 @@ def serve(link, *, factory=Live, archive="Lab18Archive", inspect_action=None):
                     reply(rooms.authorize(g))
                     continue
                 if op == ord("X") and hasattr(rooms, "report_fault"):
-                    if d in (7, 8, 11, 12, 13, 14):
-                        reason = {11: "red_alert", 12: "editor_not_empty", 13: "window_changed",
-                                  14: "submit_timeout"}.get(d)
-                        reply(rooms.finish_delivery(g, d == 8, reason))
+                    failures = {
+                        11: "red_alert", 12: "editor_not_empty", 13: "window_changed", 14: "submit_timeout",
+                        17: "editor_focus_lost",
+                        18: "title_mismatch",
+                        19: "editor_busy",
+                        20: "menu_open",
+                        21: "ime_composing",
+                        22: "observer_error",
+                        23: "reader_error",
+                        24: "ticket_mismatch",
+                        25: "alert_unchanged",
+                        26: "input_changed",
+                        27: "editor_changed",
+                        28: "receipt_error",
+                    }
+                    if d in (7, 8) or d in failures:
+                        reply(rooms.finish_delivery(g, d == 8, failures.get(d)))
                     else:
                         reply(rooms.report_fault(g, d))
                     continue
