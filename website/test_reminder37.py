@@ -201,10 +201,7 @@ class Reminder37Tests(unittest.TestCase):
             assert self.poll_b().json["job"] is None
             self.b(editor36=True, qianniu=True)
             assert self.b("qianniu", eventId="a"*64, result="success").json["ok"]
-            next_job = self.b(editor36=True, qianniu=True).json["job"]
-            assert next_job["room"] == 4 and "qianniu" in next_job
-            for op in ("take", "submit", "confirmed"):
-                assert self.b(op, next_job).json["ok"]
+            self.assertIsNone(self.b(editor36=True, qianniu=True).json["job"])
             now += 31
             self.set_time(now)
             snap = self.get()
@@ -643,6 +640,8 @@ class Reminder37Tests(unittest.TestCase):
         r37.tick(self.orders_path, t0 + 240, fetcher=broken_fetch)
         run = self.get()["workReminder"]["runs"][0]
         self.assertEqual((run["status"], run["attempts"]), ("erp_failed", 3))
+        with p.store(self.orders_path) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM wecom_alert_outbox").fetchone())
         self.assertIn("超时", run["error"])
         self.assertEqual(run["jobId"], "")
         self.assertEqual(self.get()["jobs"], [])

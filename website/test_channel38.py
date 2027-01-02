@@ -440,6 +440,8 @@ class Channel38Tests(unittest.TestCase):
                 ch38.tick(self.orders_path, now=p.clock())
 
         # ZERO jobs enqueued to the group!
+        with p.store(self.orders_path) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM wecom_alert_outbox").fetchone())
         self.assertIsNone(self.poll_b(channel38=True).json["job"])
         runs = {r["id"]: r for r in self.get()["channel38"]["runs"]}
         for tok, _, _, expected_err in scenarios:

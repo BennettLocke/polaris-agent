@@ -40,22 +40,18 @@ class Chassis19(unittest.TestCase):
         self.assertEqual(p.render(new), new["text"])
         self.assertEqual({x["data"]["ref"] for x in self.get()["jobs"]}, {"9999","10000","10001"})
 
-    def test_daily_rollback_independent_ticks(self):
+    def test_independent_ticks_without_daily_delivery(self):
         called = []
-        def broken(db, now):
-            p.put(db, "shouldRollback", True)
-            raise RuntimeError("injected")
         def record(name):
             return lambda path, now: called.append(name)
-        with patch.object(p.assurance, "deliver_reports", broken), \
-             patch.object(p.assurance, "reconcile_period"), \
+        with patch.object(p.assurance, "reconcile_period"), \
              patch.object(p.reminder, "tick", record("uv")), \
              patch.object(p.qianniu_print, "tick", record("print")), \
              patch.object(p.bag_reminder, "tick", record("bag")):
             p.assurance.run_once(self.orders_path, None, p.clock())
         self.assertCountEqual(called, ["uv", "print", "bag"])
         with p.store(self.orders_path) as db:
-            self.assertIsNone(p.cfg(db, "shouldRollback"))
+            self.assertIsNone(db.execute("SELECT 1 FROM reports33").fetchone())
 
     def test_duplicate_multiple_and_isolation_replay(self):
         first = self.queue()

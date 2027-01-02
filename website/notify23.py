@@ -1,4 +1,4 @@
-"""Event-specific notices and a bounded two-message rehearsal in the Polaris outbox."""
+"""Historical center records, supplier rehearsals and purchase exception handling."""
 import json
 from datetime import datetime, timezone, timedelta
 import purchase as p
@@ -83,10 +83,7 @@ def event_job(job, kind, style, number, at):
 
 
 def append(db, job, batch, order, actor, until, now=None):
-    if (job.get("room")==4 and not job.get("trial") and not job.get("manual")
-        and (group(db)!=CENTER or p.cfg(db,"device",{}).get("ops31"))):
-        job=dict(job,center31=target(db))
-        job["text"]=render(job)
+    check(job["room"] != 4, "通知中心已停发")
     key=p.secrets.token_hex(16)
     if now is None: now=p.clock()
     db.execute("""INSERT INTO jobs(id,batch,ord,rev,state,created,until,updated,data,actor)
@@ -118,44 +115,11 @@ def summary(parts,style,number,at):
     return out
 
 
-def emit(db, parent, kind):
-    job=json.loads(parent["data"])
-    if "receipt" not in job or job["kind"]!="进货" or (job["room"] not in (1,2,3) and "supplier" not in job):
-        return
-    if job.get("manual") or (job.get("trial") and (kind!="sent" or session(db).get("batch")!=parent["batch"])):
-        return
-    cfg=config(db)
-    if not cfg.get(kind if kind in ("posted","sent") else "issue"):
-        return
-    parts=None
-    if kind=="sent" and job.get("origin")=="自动" and job.get("batch29"):
-        parts=completed(db,parent)
-        if not parts or any(x["state"] not in ("confirmed","verified") for x in parts):return
-        parent=parts[0]
-    if db.execute("SELECT 1 FROM notice23 WHERE parent=? AND event=?",(parent["id"],kind)).fetchone():
-        return
-    now=p.clock()
-    try:
-        args=(cfg["style"],p.cfg(db,"seq",2200)+1,now)
-        child=summary(parts,*args) if parts else event_job(job,kind,*args)
-        key=append(db,child,parent["batch"],parent["ord"],0,
-            parent["until"] if job.get("trial") else now+1800,now)
-        reason=""
-    except (KeyError,TypeError,ValueError,ArithmeticError):
-        key=None
-        reason="内部模板字段过长或数据不完整，未发送"
-    db.execute("INSERT INTO notice23 VALUES(?,?,?,?,?)",(parent["id"],kind,key,reason,now))
-
-
 def transition(db,row,state):
     if "duty" in json.loads(row["data"]):
         p.duty.transition(db,row,state)
         return
     after_state(db,row,state)
-    if state in ("confirmed","verified"):
-        emit(db,row,"sent")
-    elif state in ("review","expired","unsent"):
-        emit(db,row,"review" if state=="review" else "failed")
     tick(db)
 
 
@@ -351,11 +315,8 @@ def register(db,key,reason,d,job=None,alert=True):
                         VALUES(?,?,?,?,?,?)""",(key,now,now,reason,p.enc(d),job)).rowcount:
         return
     p.log(db,key,"fault-"+reason)
-    n=p.cfg(db,"seq",2200)+1
-    if alert and config(db)["issue"]:
-        msg=card(reason,d,False,n)
-        token=append(db,msg,p.secrets.token_hex(8),"异常"+str(n),0,now+1800,now)
-        db.execute("UPDATE fault232 SET alert=? WHERE code=?",(token,key))
+    if alert and key.startswith("item-"):
+        p.wecom_alert.enqueue(db, key, "进货资料异常", reason, d, now)
 
 
 def inspect_receipt(db,row,vs,routes):
@@ -401,20 +362,28 @@ def recovered(db):
 
 def after_state(db,row,state):
     task=json.loads(row["data"])
-    if state in ("review","unsent","expired","lookup_failed"):
+    if state in ("review","unsent","expired","lookup_failed","failed"):
         reason={"review":"发送待核对","unsent":"确认未发送","expired":"通知已过期"}.get(state)
-        if not reason:
-            reason=db.execute("SELECT reason FROM jobs WHERE id=?",(row["id"],)).fetchone()[0]
+        detail_reason=db.execute("SELECT reason FROM jobs WHERE id=?",(row["id"],)).fetchone()[0]
+        reason=reason or detail_reason or "进货通知未发送成功"
         detail = job_detail(task)
-        if state == "review" and db.execute("SELECT reason FROM jobs WHERE id=?", (row["id"],)).fetchone()[0] == p.DRAFT_SKIPPED:
+        if state == "review" and detail_reason == p.DRAFT_SKIPPED:
             reason = p.DRAFT_SKIPPED
             group = next((task[k]["group"] for k in ("work_reminder", "channel_reply", "supplier", "center31")
                           if k in task), None)
             group = group or (TARGETS[task["room"]-1] if 1 <= task["room"] <= len(TARGETS) else str(task["room"]))
             detail.update(title=group + " · " + task["text"].splitlines()[0][:80], group=group)
-        register(db,"task-"+row["id"],reason,detail,job=row["id"],
-                 alert=state=="lookup_failed" and task["room"]!=4 and not task.get("trial")
-                 and not p.assurance.lookup_alert(task))
+        register(db,"task-"+row["id"],reason,detail,job=row["id"],alert=False)
+        if (task["kind"] == "进货" and task["room"] != 4 and not task.get("trial")
+                and not task.get("manual")):
+            stage = state if state in ("review", "lookup_failed") else "failed"
+            title = {"review": "进货通知待人工核对", "lookup_failed": "进货通知未找到目标群",
+                     "failed": "进货通知未发送成功"}[stage]
+            group = task.get("supplier", {}).get("group")
+            if not group and task["room"] in (1, 2, 3):
+                group = ROOMS[task["room"]-1]
+            p.wecom_alert.enqueue(db, f"task-{row['id']}-{stage}", title, detail_reason or reason,
+                                  dict(detail, group=group, doc=row["ord"]), p.clock())
         if task.get("trial") and session(db).get("batch")==row["batch"]:
             stop(db)
     if state=="unsent":
@@ -477,6 +446,7 @@ def run_manual(db,b,vs,actor):
     token=p.digest([planned,p.cfg(db,"revision",1),config(db),p.cfg(db,"paused",False)])
     if b["op"]=="manualPreview":
         return dict(token=token,parts=[dict(text=t["text"],room=t["room"],ref=t["ref"]) for t in planned])
+    check(planned[0]["room"] != 4, "通知中心已停发，仅可预览")
     check(b["token"]==token and not session(db),"预览已过期或已有测试正在执行")
     check(p.cfg(db,"paused"),"请先暂停普通队列")
     check(not db.execute("SELECT 1 FROM jobs WHERE state IN ('reserved','submitted','review')").fetchone(),"请先核实在途或未回读的任务")
@@ -488,9 +458,6 @@ def run_manual(db,b,vs,actor):
     for t in planned:
         key=append(db,t,batch,"手测"+t["ref"],actor,end)
         checks[key]=p.digest(dict(t,id=key,config=p.cfg(db,"revision",1)))
-        if t["manual"]=="fault":
-            register(db,"demo-"+key,t["alert"]["reason"],dict(job_detail(t),title=t["alert"]["product"],warehouse="百鑫"),alert=False)
-            db.execute("UPDATE fault232 SET alert=? WHERE code=?",(key,"demo-"+key))
     first=planned[0]
     p.put(db,"pilot23",dict(batch=batch,until=end,room=TARGETS[first["room"]-1],ref=first["ref"],
           checks=checks,count=len(planned),manual=b["mode"],gap=b["gap"]))
@@ -616,6 +583,4 @@ def handle(path,tr,b,actor):
         db.execute("INSERT INTO resend VALUES(?,?,?,?,?,?,?,?)",
                    (key,item,r["job"],r["code"],row["ts"],p.enc(m.profiles(db)[str(row["vendor"])]),actor,now))
         p.log(db,key,"resend-"+r["code"],actor)
-        if formal:
-            emit(db,db.execute("SELECT * FROM jobs WHERE id=?",(key,)).fetchone(),"posted")
         return dict(ok=True,job=key)

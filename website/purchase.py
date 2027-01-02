@@ -14,6 +14,7 @@ from pathlib import Path
 from flask import g, request, jsonify
 import preview
 import feishu_alert as alerts
+import wecom_alert
 
 if not Path(__file__).with_name("contract22.py").is_file():
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "desktop/lab22"))
@@ -91,6 +92,8 @@ def store(path):
             insights.init(db)
             insights.migrate_staff(db)
             alerts.init(db)
+            wecom_alert.init(db)
+            db.execute("CREATE TABLE IF NOT EXISTS qianniu_events(id TEXT PRIMARY KEY, result TEXT NOT NULL)")
             reminder.init(db)
             bag_reminder.init(db)
             qianniu_print.init(db)
@@ -722,23 +725,17 @@ def editor_event(db, row, b, incident, now):
 
 
 def qianniu_event(db, b):
-    # store() holds BEGIN IMMEDIATE. Never pass through configurable center.target.
     device_info = cfg(db, "device", {})
     check(device_info.get("qianniu") and device_info["station"] == b["station"])
     event = dict(eventId=b["eventId"], result=b["result"])
-    task = dict(kind="内部通知", room=4, origin="内部", vendor=0, priority=1, qianniu=event)
-    task["text"] = render(task)
+    # Preserve schema validation and the stable jobId returned to existing desktops.
+    render(dict(kind="内部通知", room=4, origin="内部", vendor=0, priority=1, qianniu=event))
     key = digest(["qianniu", b["station"], event["eventId"]])[:32]
     old = db.execute("SELECT data FROM jobs WHERE id=?", (key,)).fetchone()
     if old:
         check(json.loads(old["data"]).get("qianniu") == event)
-    else:
-        now = clock()
-        task.update(id=key, config=cfg(db, "revision", 1), ref=str(int(key[:8], 16) % 9000 + 1000))
-        db.execute("""INSERT INTO jobs(id,batch,ord,rev,state,created,until,updated,data,actor)
-                      VALUES(?,?,?,1,'queued',?,?,?,?,0)""",
-                   (key, key, "qianniu-" + key, now, now + 86400, now, enc(task)))
-        log(db, key, "queued", 0)
+    db.execute("INSERT OR IGNORE INTO qianniu_events VALUES(?,?)", (key, event["result"]))
+    check(db.execute("SELECT result FROM qianniu_events WHERE id=?", (key,)).fetchone()[0] == event["result"])
     return dict(ok=True, eventId=event["eventId"], jobId=key)
 
 
@@ -829,6 +826,8 @@ def apply_device(db, b, snapshot):
         task = json.loads(row["data"])
         check(task["room"] == b["room"] and b["tag"] == digest(task), "任务版本不一致")
         state = row["state"]
+        if task["room"] == 4 and op in ("checkTake", "take", "checkSubmit", "submit"):
+            return dict(ok=False, reason="paused")
         incident = db.execute("SELECT * FROM editor36 WHERE job=?", (row["id"],)).fetchone()
         if op in ("checkTake", "take", "checkSubmit", "submit") and row["grant_at"] != 0:
             raise ValueError("已授权，禁止重复发送")
@@ -897,6 +896,7 @@ def apply_device(db, b, snapshot):
     if op == "poll":
         wide_refs = tuple(map(int, b.get("client_version", "0").split("."))) >= (0,37,19)
         row = db.execute("""SELECT * FROM jobs WHERE state='queued' AND grant_at=0
+            AND json_extract(data,'$.room')<>4
             AND ((? IS NULL AND COALESCE(json_extract(data,'$.trial'),0)=0) OR batch=?)
             AND NOT EXISTS(SELECT 1 FROM retries33 WHERE id=jobs.id AND due>?)
             AND NOT EXISTS(SELECT 1 FROM editor36 WHERE job=jobs.id AND (due>? OR NOT ? OR station<>?))
@@ -915,8 +915,8 @@ def apply_device(db, b, snapshot):
              b.get("supplier30") is True, b.get("cards29") is True, b.get("ops31") is True,
              wide_refs, b.get("ops33") is True,b.get("qianniuPrintReminder") is True,b.get("reminderCycle") is True,b.get("bagSilkscreenReminder") is True,b.get("channel38") is True,b.get("qianniu") is True)).fetchone()
         if not row:
-            has_pending = bool(db.execute("SELECT 1 FROM jobs WHERE state IN ('queued','reserved','submitted')").fetchone())
-            if has_pending and db.execute("""SELECT 1 FROM jobs WHERE state='queued' AND (
+            has_pending = bool(db.execute("SELECT 1 FROM jobs WHERE json_extract(data,'$.room')<>4 AND state IN ('queued','reserved','submitted')").fetchone())
+            if has_pending and db.execute("""SELECT 1 FROM jobs WHERE state='queued' AND json_extract(data,'$.room')<>4 AND (
                    (json_type(data,'$.supplier') IS NOT NULL AND NOT ?) OR
                    (json_type(data,'$.more') IS NOT NULL AND NOT ?) OR
                    (json_type(data,'$.center31') IS NOT NULL AND NOT ?) OR
@@ -1091,16 +1091,8 @@ def device_status(db, heartbeat, latest, vendors):
         except ValueError:
             status = "待核实"
     add("群路由", "千牛待打印快递清单", printing["target_group"] or "未绑定", status)
-    switches = center.config(db)
-    labels = [label for k, label in (("sent","送达"),("posted","入库"),("issue","异常")) if switches[k]]
-    try:
-        center.target(db)
-        internal = "已开启" if enabled else "暂停"
-    except ValueError:
-        internal = "待核实"
-    add("群路由", "内部通知", center.group(db) + (" · " + "、".join(labels) if labels else ""),
-        internal if labels else "已关闭")
-    add("群路由", "千牛转接提醒", CENTER, capability("qianniu"))
+    add("群路由", "内部通知", center.group(db), "已关闭")
+    add("群路由", "千牛转接提醒", CENTER, "已关闭")
     for key, profile in parallel.profiles(db).items():
         status = "已关闭"
         if profile.get("pending"):

@@ -214,7 +214,6 @@ def reconcile(db,day,rows,now):
     report=dict.fromkeys(COUNTERS,0)
     report.update(day=day_label(day))
     notices=set()
-    new=[]
     excluded=0
     for key in sorted(set(lines)|set(runs)):
         row=lines.get(key)
@@ -260,43 +259,10 @@ def reconcile(db,day,rows,now):
         code="audit-%s-%s"%(key,status)
         if not db.execute("SELECT 1 FROM fault232 WHERE code=?",(code,)).fetchone():
             p.center.register(db,code,INCIDENTS[status],dict(d,ref=d["doc"]),alert=False)
-            new.append(key)
+            p.wecom_alert.enqueue(db, code, "进货对账异常", INCIDENTS[status], d, now)
     body=dict(report,excluded=excluded,notices=len(notices),total=sum(report[k] for k in COUNTERS))
     db.execute("INSERT OR REPLACE INTO audit33 VALUES(?,?,?)",(day,now,p.enc(body)))
-    if new and p.center.config(db)["issue"]:
-        queue_report(db,"audit-"+str(day)+"-"+str(new[0])+"-"+str(now),"进货核对提醒",report,now)
     return report
-
-
-def queue_report(db,code,kind,counts,now):
-    if db.execute("SELECT 1 FROM reports33 WHERE code=?",(code,)).fetchone():
-        return
-    # Defer until a capable device is available. Old workstations keep processing orders.
-    db.execute("INSERT INTO reports33 VALUES(?,NULL,?,?)",
-               (code,p.enc(dict(kind=kind,report33=counts)),now))
-
-
-def deliver_reports(db,now):
-    device=p.cfg(db,"device",{})
-    if (not device.get("ops33") or now-device["at"]>22 or p.cfg(db,"paused",False)
-            or p.center.session(db)):
-        return
-    for r in db.execute("SELECT * FROM reports33 WHERE job IS NULL AND created>? ORDER BY created",(now-12*3600,)):
-        task=json.loads(r["payload"])
-        if task["kind"]=="进货核对提醒":
-            latest=db.execute("SELECT body FROM audit33 WHERE day=?",(int(r["code"].split("-")[1]),)).fetchone()
-            if latest:
-                body=json.loads(latest["body"])
-                if not any(body[k] for k in INCIDENTS):
-                    db.execute("UPDATE reports33 SET job='skipped-'||code WHERE code=?",(r["code"],))
-                    continue
-        if not report_enabled(db,task):
-            db.execute("UPDATE reports33 SET job='skipped-'||code WHERE code=?",(r["code"],))
-            continue
-        seq=p.cfg(db,"seq",2200)+1
-        task.update(room=4,items=[],ref=str(seq),vendor=0,priority=9,format="内部",origin="内部")
-        key=p.center.append(db,task,p.secrets.token_hex(8),r["code"],0,now+1800,now)
-        db.execute("UPDATE reports33 SET job=? WHERE code=?",(key,r["code"]))
 
 
 def report_enabled(db,task):
@@ -410,9 +376,7 @@ def snapshot(db):
 def reconcile_period(path,tr,day,now):
     rows=p.parallel.read(tr,period=(day,min(day+DAY,now+1)))
     with p.store(path) as db:
-        report=reconcile(db,day,rows,now)
-        if day<midnight(now) and p.cfg(db,"daily33",True):
-            queue_report(db,"daily-"+str(day),"进货日报",report,now)
+        reconcile(db,day,rows,now)
         p.put(db,"auditPulse33",now)
 
 
@@ -425,11 +389,6 @@ def run_once(path,tr,now):
         monitor(db,now)
         last=db.execute("SELECT checked FROM audit33 WHERE day=?",(day,)).fetchone()
         yesterday=db.execute("SELECT checked FROM audit33 WHERE day=?",(day-DAY,)).fetchone()
-    try:
-        with p.store(path) as db:
-            deliver_reports(db,now)
-    except Exception as ex:
-        print("reports33", type(ex).__name__, flush=True)
     try:
         p.qianniu_print.tick(path, now)
     except Exception as ex:
