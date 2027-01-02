@@ -427,23 +427,11 @@ function Reconciliation({data}:{data:Data}){
   </article>
 }
 
-function Internal({data,busy,save}:PanelProps){
-  const r=data.center.rules;
-  const [f,set]=useState({...r,group:data.center.group,daily:data.assurance?.daily??true});
-  useEffect(()=>set({...r,group:data.center.group,daily:data.assurance?.daily??true}),[r.revision,data.center.group,data.assurance?.daily]);
-  const options=Array.from(new Set(["北极星通知中心",data.center.group,...data.discovery.groups.filter(x=>x.mode==="客户群").map(x=>x.name)]));
-  const a="厂家：示例厂家，送至百鑫",b="商品：刻度半斤红色3件";
-  return <article><h3>内部通知</h3><div className="o-pair"><div className="o-stack">
-    <label>接收群<select value={f.group} onChange={e=>set({...f,group:e.target.value})}>{options.map(n=><option key={n}>{n}</option>)}</select></label>
-    <small>仅选择已核实的内部工作群。该群也将接收值班提醒，不参与下班回复。</small>
-    {(["sent","posted","issue"] as const).map((k,i)=><label className="o-check" key={k}><input type="checkbox" checked={f[k]} onChange={e=>set({...f,[k]:e.target.checked})}/>{["进货通知已发送","新进货已入库","异常与待核对提醒"][i]}</label>)}
-    <label className="o-check"><input type="checkbox" checked={f.daily} onChange={e=>set({...f,daily:e.target.checked})}/>每天 09:00 汇总前一天的进货对账</label>
-    <small>按北京时间统计，日报只发到内部群。{data.assurance?.last?.state?"最近一次　"+when25(data.assurance.last.updated)+"　"+label(data.assurance.last.state):""}</small>
-    <label>通知模板<select value={f.style} onChange={e=>set({...f,style:e.target.value})}><option>厂家优先</option><option>商品优先</option></select></label>
-    <button disabled={busy} className="primary" onClick={()=>save({op:"center23",...f},"已保存内部通知",f.group===data.center.group?undefined:"请确认「"+f.group+"」是内部工作群。保存后该群会收到厂家、商品和客户跟进信息，原内部群将停止接收。")}>保存内部通知</button>
-  </div><div><h4>消息预览</h4><pre>{["进货通知已发送",...(f.style==="厂家优先"?[a,b]:[b,a]),"编号2207原单2206 16:25"].join("\n")}</pre>
-    <small>同一批进货全部确认送达后，汇总提醒一次。</small>
-    {data.center.errors.slice(0,3).map(e=><p key={e.ref+e.created}>{e.ref}　{e.reason}</p>)}</div></div></article>
+function Internal({data}:PanelProps){
+  return <article><h3>内部通知已停发</h3>
+    <p>B 机不再向通知中心发送消息。进货异常由服务端推送至企微库存群，飞书超时告警保留。</p>
+    <small>历史接收群　{data.center.group}　{data.assurance?.last?.state?"上次日报　"+when25(data.assurance.last.updated)+"　"+label(data.assurance.last.state):""}</small>
+    {data.center.errors.slice(0,3).map(e=><p key={e.ref+e.created}>{e.ref}　{e.reason}</p>)}</article>
 }
 
 function Duty({data,busy,save}:PanelProps){
@@ -460,7 +448,7 @@ function Duty({data,busy,save}:PanelProps){
       <label>回复话术<select value={form.style} onChange={e=>set({...form,style:e.target.value})}><option value="standard">标准</option><option value="short">简短</option></select></label>
       <button className="primary" disabled={busy} onClick={()=>save({op:"dutySave",revision:form.revision,enabled:form.enabled,start:form.start,end:form.end,rooms:form.rooms,style:form.style,skip:skip.trim()?skip.trim().split(/[，,\s]+/):[]},"值班设置已保存")}>保存值班设置</button>
     </div><div><h4>回复预览</h4><pre>{["晚上　"+t.night,"凌晨　"+t.dawn,"早上　"+t.morning].join("\n\n")}</pre>
-    <small>确认新消息后等待 {d.wait} 秒。无人接手时先通知内部群，核实后再回复原群，每群每晚最多一次。</small></div></div>
+    <small>内部值班提醒已停发，新消息不会触发自动回复，请人工接手。</small></div></div>
     </article>
     {data.learning35&&<StaffList saved={data.learning35} busy={busy} save={save}/>}
     {data.channel38&&<Channel38Panel data={data} ch={data.channel38} busy={busy} save={save}/>}

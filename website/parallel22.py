@@ -547,8 +547,6 @@ def insert(db, row, job, mode, user, batch, reason=""):
         )
         p.put(db, "seq", int(job["ref"]))
         p.log(db, key, "queued", user)
-        if mode=="自动":
-            p.center.emit(db,db.execute("SELECT * FROM jobs WHERE id=?",(key,)).fetchone(),"posted")
     db.execute(
         "INSERT INTO parallel_run(item,created,mode,detail,job,reason) VALUES(?,?,?,?,?,?)",
         (row["id"], now, mode, p.enc(row), key, reason),
@@ -710,8 +708,6 @@ def scan(path, transaction):
         active = [v for v in profiles(db).values() if v["mode"] != "off"]
         if initialize and p.cfg(db,"faultFloor232") is None:
             p.put(db,"faultFloor232",dict(floor=upper,since=p.clock()))
-        if not active and not p.center.config(db)["issue"]:
-            return
         base = p.cfg(db, "revision", 1)
         floor = min([v["floor"] for v in active]+[p.cfg(db,"faultFloor232")["floor"]])
         cursor = max(floor, p.cfg(db, "cursor22", floor))
@@ -747,6 +743,7 @@ def run(transaction):
     threading.Thread(target=work, name="parallel-purchase", daemon=True).start()
     p.assurance.start(path, transaction)
     p.channel38.start(path)
+    p.wecom_alert.start(path)
 
 
 OPS = {"supplier31","bind30", "proof", "route", "samples", "simulate", "replay", "report", "mark"}

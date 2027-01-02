@@ -92,9 +92,13 @@ class Purchases(unittest.TestCase):
         self.assertIsNone(self.b().json["job"])
         self.move24(1)
         self.assertTrue(self.b("dutyCheck",**self.body24).json["ok"])
-        job=self.b().json["job"]
-        self.assertEqual((job["room"],job["kind"]),(4,"值班提醒"))
-        return job
+        self.assertIsNone(self.b().json["job"])
+        self.assertEqual(self.get()["duty"]["rows"]["1"]["state"],"已停止")
+
+    def alerts(self):
+        import json
+        with p.store(self.path+".orders") as db:
+            return [json.loads(r[0]) for r in db.execute("SELECT payload FROM wecom_alert_outbox")]
 
     def discover25(self):
         self.schedule24()
@@ -118,7 +122,7 @@ class Purchases(unittest.TestCase):
         self.c.application.config["RELEASES"] = lambda: {"a":dict(version="0.9.0"), "b":dict(version="0.37.1")}
         with patch.dict(os.environ, POLARIS_STABLE_MANIFEST=self.path+".manifest"):
             self.assertEqual(self.get()["device"]["client_version"],"0.37.0")
-            for version in ("0.37.1","0.38.2"):
+            for version in ("0.37.1","0.37.21","0.38.2"):
                 res = self.c.post("/api/polaris-agent/purchase",
                     json=dict(op="poll", worker="0.25.1", station=self.sid, editor36=True, qianniu=True),
                     headers={"Authorization":"Bearer "+self.key, "X-Polaris-Client":version})
@@ -127,7 +131,7 @@ class Purchases(unittest.TestCase):
                 self.assertEqual(d["client_version"],version)
                 self.assertEqual(d["latest_release_version"],"0.37.1")
                 self.assertEqual(d["online_status"],"online")
-                self.assertTrue(any(r["name"]=="千牛转接提醒" and r["state"]=="已开启" for r in d["active_rules"]))
+                self.assertTrue(any(r["name"]=="千牛转接提醒" and r["state"]=="已关闭" for r in d["active_rules"]))
             with open(self.path+".manifest","w") as f:
                 f.write(p.enc(dict(channel="stable",version="0.40.0")))
             with console.transaction(self.path) as q:
@@ -413,16 +417,10 @@ class Purchases(unittest.TestCase):
         self.assertTrue(self.b("dutyNew",**b6).json["ok"])
         self.move24(30)
         self.assertTrue(self.b("dutyCheck",**b5).json["ok"])
-        notice=self.b().json["job"]
-        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,notice).json["ok"])
-        self.move24(31)
-        self.assertTrue(self.b("dutyCheck",**b5).json["ok"])
-        reply=self.b().json["job"]
-        self.assertEqual(reply["room"],5)
+        self.assertIsNone(self.b().json["job"])
         self.assertTrue(self.post("staff35",revision=2,add=["夜班客服"]).json["ok"])
-        self.assertNotEqual(self.b("take",reply).status_code,200)
         snap=self.get()
-        self.assertEqual(snap["jobs"][0]["state"],"cancelled")
+        self.assertFalse(snap["jobs"])
         self.assertEqual(snap["duty"]["rows"]["6"]["state"],"值班已结束")
         self.assertEqual({g["room"]:g["revision"] for g in snap["discovery"]["groups"] if g["room"]>4},{5:4,6:4})
 
@@ -479,18 +477,9 @@ class Purchases(unittest.TestCase):
         self.assertEqual(self.b("dutyNew",**self.body25).status_code,200)
         self.move24(30)
         self.assertEqual(self.b("dutyCheck",**self.body25).status_code,200)
-        notice=self.b().json["job"]
-        self.assertEqual(notice["room"],4)
-        self.assertIn("研发星光群",notice["text"])
-        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,notice).json["ok"])
-        self.move24(31)
-        self.b("dutyCheck",**self.body25)
-        reply=self.b().json["job"]
-        self.assertEqual(reply["room"],5)
-        self.assertIn("明天",reply["text"])
+        self.assertIsNone(self.b().json["job"])
         self.assertTrue(self.post("group25",**self.r25).json["ok"])
-        self.assertNotEqual(self.b("take",reply).status_code,200)
-        self.assertEqual(self.get()["jobs"][0]["state"],"cancelled")
+        self.assertFalse(self.get()["jobs"])
         self.assertEqual(self.b("dutyNew",**self.body24).status_code,200)
 
     def test_new_group_shift_without_setup_and_staff_takeover(self):
@@ -504,19 +493,13 @@ class Purchases(unittest.TestCase):
         self.assertTrue(self.b("dutyStop",**dict(self.body25,room=6)).json["ok"])
         self.move24(1)
         self.assertTrue(self.b("dutyCheck",**self.body25).json["ok"])
-        for room in (4,5):
-            job=self.b(current=room,desk="ready").json["job"]
-            self.assertEqual(job["room"],room)
-            for op in ("take","submit","confirmed"):
-                self.assertTrue(self.b(op,job).json["ok"])
-            self.move24(31)
-            if room==4:self.assertTrue(self.b("dutyCheck",**self.body25).json["ok"])
+        self.assertIsNone(self.b().json["job"])
         self.move24(5*3600)
         self.assertTrue(self.b("dutyNew",**dict(self.body25,anchor="b"*32)).json["ok"])
         rows=self.get()["duty"]["rows"]
-        self.assertEqual(rows["5"]["state"],"已回复")
+        self.assertEqual(rows["5"]["state"],"已停止")
         self.assertNotIn("7",rows)
-        self.assertEqual(len(self.get()["jobs"]),2)
+        self.assertFalse(self.get()["jobs"])
         self.assertIsNone(self.b().json["job"])
 
     def test_directory_refresh_keeps_customer_and_staff(self):
@@ -551,21 +534,12 @@ class Purchases(unittest.TestCase):
         self.assertEqual(self.b("scan25",**dict(self.rScan,events=[["青竹包装","列表",True,"有未读"]])).status_code,409)
 
     def test_duty_handoff_and_one_only(self):
-        job=self.new24()
+        self.new24()
         self.assertTrue(self.b("dutyCheck",**self.body24).json["ok"])
-        self.assertEqual(len(self.get()["jobs"]),1)
-        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,job).json["ok"])
-        self.move24(31)
-        self.assertIsNone(self.b().json["job"])
-        self.assertTrue(self.b("dutyCheck",**self.body24).json["ok"])
-        reply=self.b().json["job"]
-        self.assertEqual(reply["room"],1)
-        self.assertIn("明天",reply["text"])
-        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,reply).json["ok"])
         self.move24(15000)
         self.assertTrue(self.b("dutyNew",**dict(self.body24,anchor="b"*32)).json["ok"])
-        self.assertEqual(self.get()["duty"]["rows"]["1"]["state"],"已回复")
-        self.assertEqual(len(self.get()["jobs"]),2)
+        self.assertEqual(self.get()["duty"]["rows"]["1"]["state"],"已停止")
+        self.assertFalse(self.get()["jobs"])
 
     def test_duty_time_boundary(self):
         self.schedule24("2026-12-21 19:59")
@@ -581,19 +555,12 @@ class Purchases(unittest.TestCase):
         self.assertFalse(self.get()["duty"]["active"])
 
     def test_duty_stop_beats_send(self):
-        job=self.new24()
+        self.schedule24()
+        self.assertTrue(self.b("dutyNew",**self.body24).json["ok"])
         self.assertTrue(self.b("dutyStop",**self.body24).json["ok"])
-        self.assertEqual(self.b("take",job).status_code,409)
-        self.assertIsNone(self.b().json["job"])
-        self.assertEqual(self.get()["jobs"][0]["state"],"cancelled")
-
-    def test_duty_internal_uncertain(self):
-        job=self.new24()
-        for op in ("take","submit","uncertain"):self.b(op,job)
-        self.assertEqual(self.get()["duty"]["rows"]["1"]["state"],"待人工核对")
-        self.post("verified",id=job["id"])
-        self.b("dutyCheck",**self.body24)
-        self.assertEqual(len(self.get()["jobs"]),1)
+        self.move24(30)
+        self.assertTrue(self.b("dutyCheck",**self.body24).json["ok"])
+        self.assertFalse(self.get()["jobs"])
 
     def test_duty_simulation_scope_expiry(self):
         self.schedule24("2026-12-21 12:01")
@@ -612,7 +579,7 @@ class Purchases(unittest.TestCase):
         s=self.get()
         self.assertFalse(s["paused"])
         self.assertFalse(s["duty"]["active"])
-        self.assertEqual(s["jobs"][0]["state"],"cancelled")
+        self.assertFalse(s["jobs"])
 
     def test_duty_closed_date_and_bad_input(self):
         self.schedule24()
@@ -840,18 +807,10 @@ class Purchases(unittest.TestCase):
         self.assertEqual(len(self.get()["jobs"]),1)
         for _ in range(2):
             self.assertTrue(self.b("confirmed",job).json["ok"])
-        self.assertEqual(len(self.get()["jobs"]),2)
-        self.assertFalse(self.b().json["ok"])
-        with patch.object(p,"clock",return_value=p.clock()+31):
-            child=self.b().json["job"]
-            self.assertEqual(child["room"],4)
-            self.assertEqual(child["event"]["source"],job["ref"])
-            self.assertEqual(self.b("take",child,room=1).status_code,409)
-            for op in ("take","submit","confirmed"):
-                self.assertTrue(self.b(op,child).json["ok"])
-            self.assertFalse(self.get()["center"]["trial"])
-            self.assertEqual(len(self.get()["jobs"]),2)
-            self.assertEqual(self.b().json["reason"],"paused")
+        self.assertEqual(len(self.get()["jobs"]),1)
+        self.assertFalse(self.get()["center"]["trial"])
+        self.assertEqual(self.b().json["reason"],"paused")
+        self.assertFalse(self.alerts())
 
     def test_trial_cancel_and_ordinary_queue(self):
         self.begin_trial()
@@ -878,15 +837,11 @@ class Purchases(unittest.TestCase):
         item=self.b().json["job"]
         for op in ("take","submit","uncertain","uncertain"):
             self.assertTrue(self.b(op,item).json["ok"])
-        self.assertEqual(len(self.get()["jobs"]),2)
-        self.assertEqual(self.get()["jobs"][0]["data"]["event"]["type"],"review")
+        self.assertEqual(len(self.get()["jobs"]),1)
         self.assertTrue(self.b("confirmed",item).json["review"])
-        self.assertEqual(self.get()["jobs"][0]["data"]["event"]["type"],"review")
         self.assertEqual(self.post("verified", id=item["id"]).status_code, 200)
-        self.assertEqual(self.get()["jobs"][0]["data"]["event"]["type"],"sent")
-        with patch.object(p,"clock",return_value=p.clock()+31):
-            self.assertFalse(self.b().json["ok"])
-            self.assertEqual(self.b().json["job"]["event"]["type"],"sent")
+        self.assertEqual([x["title"] for x in self.alerts()],["进货通知待人工核对"])
+        self.assertEqual(len(self.get()["jobs"]),1)
 
     def test_trial_unknown_does_not_report_success(self):
         job=self.begin_trial()
@@ -901,8 +856,8 @@ class Purchases(unittest.TestCase):
         self.run_scan()
         self.run_scan()
         jobs=self.get()["jobs"]
-        self.assertEqual(len(jobs),4)
-        self.assertEqual([x["data"]["event"]["type"] for x in jobs if x["data"]["room"]==4],["posted","posted"])
+        self.assertEqual(len(jobs),2)
+        self.assertTrue(all(x["data"]["room"]!=4 for x in jobs))
         self.assertEqual(self.post("route",**dict(self.setting,group="北极星通知中心",base=2)).status_code,400)
 
 
@@ -958,33 +913,28 @@ class Purchases(unittest.TestCase):
             self.assertIn(reason,r.json["parts"][0]["text"])
         self.assertFalse(self.get()["jobs"])
 
-    def test_manual_internal(self):
-        job=self.manual("internal")
-        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,job).json["ok"])
-        self.assertEqual(len(self.get()["jobs"]),1)
-
-    def test_demo_and_resolve(self):
-        job=self.manual()
-        self.assertEqual(job["room"],4)
-        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,job).json["ok"])
-        c=self.get()["center"]["cases"][0]
-        self.assertEqual(c["delivery"],"confirmed")
-        for i,status in enumerate((200,400)):
-            self.assertEqual(self.post("caseAction",id=c["id"],revision=1,state="已处理").status_code,status)
-        self.assertEqual(self.get()["center"]["openCount"],0)
-
+    def test_manual_room4_preview_only(self):
+        self.setup_pilot()
+        self.post("pause",value=True)
+        self.b()
+        for mode in ("internal","fault","search"):
+            args=dict(mode=mode,room=4,count=3,gap=30,reason="未找到厂家")
+            token=self.post("manualPreview",**args).json["token"]
+            self.assertEqual(self.post("manualStart",token=token,**args).status_code,400)
+        self.assertFalse(self.get()["jobs"])
+        self.assertFalse(self.get()["center"]["trial"])
+        self.assertFalse(self.alerts())
     def test_unbound_and_repair(self):
         self.setup_pilot()
         self.rows=[dict(self.rows[0],vendor=0,issue="厂家归属有冲突或缺失")]
         self.post("center23",revision=0,sent=True,issue=True,posted=False,style="厂家优先")
         self.run_scan()
         self.run_scan()
-        self.assertEqual(len(self.get()["jobs"]),1)
+        self.assertFalse(self.get()["jobs"])
         c=self.get()["center"]["cases"][0]
         self.assertEqual(c["reason"],"未找到厂家")
-        task=self.b().json["job"]
-        self.assertEqual(task["room"],4)
-        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,task).json["ok"])
+        self.assertEqual(len(self.alerts()),1)
+        self.assertIn("未找到厂家",self.alerts()[0]["lines"][1])
         body=dict(id=c["id"],revision=c["revision"])
         self.assertEqual(self.post("casePreview",**body).status_code,400)
         self.rows[0].update(vendor=5,issue="")
@@ -993,7 +943,7 @@ class Purchases(unittest.TestCase):
         self.assertEqual(self.post("caseRetry",token=proof["token"],**body).status_code,200)
         self.run_scan()
         self.assertEqual(self.post("caseRetry",token=proof["token"],**body).status_code,400)
-        self.assertEqual(len(self.get()["jobs"]),2)
+        self.assertEqual(len(self.get()["jobs"]),1)
 
     def test_missed_duplicate_and_offline(self):
         self.setup_pilot()
@@ -1010,8 +960,9 @@ class Purchases(unittest.TestCase):
             p.center.check_connection(db)
         self.b()
         self.b()
-        self.assertEqual(len(self.get()["jobs"]),3)
-        self.assertEqual(self.get()["center"]["openCount"],3)
+        self.assertFalse(self.get()["jobs"])
+        self.assertEqual(len(self.alerts()),2)
+        self.assertEqual(self.get()["center"]["openCount"],2)
 
     def test_unverified_grant_not_retryable(self):
         self.setup_pilot()
@@ -1057,7 +1008,8 @@ class Purchases(unittest.TestCase):
         case=self.get()["center"]["cases"][0]
         self.assertEqual(case["reason"],"搜索结果不确定")
         self.assertTrue(case["retry"])
-        self.assertEqual(self.b().json["job"]["room"],4)
+        self.assertIsNone(self.b().json["job"])
+        self.assertEqual(self.alerts()[0]["title"],"进货通知未找到目标群")
         key=dict(id=case["id"],revision=case["revision"])
         preview=self.post("casePreview",**key).json
         self.rows[0]["color"]="黄色"
@@ -1066,7 +1018,7 @@ class Purchases(unittest.TestCase):
         self.assertIn("黄色",proof["parts"][0]["text"])
         self.assertTrue(self.post("caseRetry",token=proof["token"],**key).json["ok"])
         self.run_scan()
-        self.assertEqual([j["state"] for j in self.get()["jobs"]],["queued","cancelled","lookup_failed"])
+        self.assertEqual([j["state"] for j in self.get()["jobs"]],["queued","lookup_failed"])
         self.assertEqual(self.get()["center"]["openCount"],0)
         new=self.b().json["job"]
         self.assertNotEqual(job["id"],new["id"])
@@ -1084,18 +1036,9 @@ class Purchases(unittest.TestCase):
         self.rows[0]["vendor"]=5
         self.run_scan()
         self.assertEqual(self.post("casePreview",**args).status_code,400)
-        self.assertEqual([j["state"] for j in self.get()["jobs"]],["cancelled"])
+        self.assertFalse(self.get()["jobs"])
         self.assertIsNone(self.b().json["job"])
 
-    def test_simulated_alert_never_escalates_to_live_alert(self):
-        job=self.manual(count=3)
-        self.assertTrue(self.b("missing",job).json["ok"])
-        s=self.get()
-        self.assertEqual(len(s["jobs"]),3)
-        self.assertTrue(all(t["data"]["room"]==4 and t["data"]["trial"] for t in s["jobs"]))
-        self.assertFalse(s["center"]["trial"])
-        self.assertFalse(any(c["retry"] for c in s["center"]["cases"]))
-        self.assertTrue(s["paused"])
 
     def grouped29(self,warehouse="百鑫仓库"):
         self.setup_pilot()
@@ -1167,7 +1110,8 @@ class Purchases(unittest.TestCase):
         self.run_scan()
         case=self.get()["center"]["cases"][0]
         self.assertEqual(case["reason"],"厂家群待核实")
-        self.assertIn("厂家群待核实",self.poll30()["job"]["text"])
+        self.assertIsNone(self.poll30()["job"])
+        self.assertIn("厂家群待核实",self.alerts()[0]["lines"][1])
         key=dict(id="item-1000747",revision=case["revision"])
         self.assertEqual(self.post("casePreview",**key).json["error"],"厂家群待核实")
         self.move24(3601)
@@ -1279,11 +1223,9 @@ class Purchases(unittest.TestCase):
         self.assertEqual(self.post("bind30",base=3,vendor=5,group="其他群").status_code,400)
         for op in ("take","submit","confirmed","confirmed"):self.assertTrue(self.b(op,job).json["ok"])
         self.move24(31)
-        card=self.poll30()["job"]
-        self.assertEqual(card["room"],4)
-        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,card).json["ok"])
+        self.assertIsNone(self.poll30()["job"])
         self.run_scan()
-        self.assertEqual(len(self.get()["jobs"]),2)
+        self.assertEqual(len(self.get()["jobs"]),1)
         self.assertEqual([x["group"] for x in self.post("report",date="2026-12-21").json["rows"]],["研发星光群"]*2)
         self.assertEqual(self.post("simulate",ids=[11]).status_code,400)
         self.assertTrue(self.post("bind30",base=3,vendor=5,group="").json["ok"])
@@ -1317,6 +1259,7 @@ class Purchases(unittest.TestCase):
         self.assertEqual(self.audit33()["mismatch"],1)
         self.run_scan()
         self.assertEqual(self.get()["center"]["openCount"],1)
+        self.assertEqual([x["lines"][1] for x in self.alerts()],["原因：进货差异"])
         self.assertEqual(sum(x["data"]["kind"]=="进货" for x in self.get()["jobs"]),1)
 
     def test33_first_boot_keeps_early_receipt_when_supplier_is_rebound(self):
@@ -1337,6 +1280,17 @@ class Purchases(unittest.TestCase):
         self.assertEqual(self.audit33()["mismatch"],0)
         self.assertEqual(len(self.get()["jobs"]),1)
 
+    def test33_failed_delivery_without_prior_case(self):
+        self.schedule24("2026-12-22 12:30")
+        self.setup_pilot()
+        self.rows=self.rows[:1]
+        self.run_scan()
+        with p.store(self.path+".orders") as db:
+            db.execute("UPDATE jobs SET state='cancelled'")
+        for _ in range(2):
+            self.assertEqual(self.audit33()["failed"],1)
+        self.assertEqual([x["lines"][1] for x in self.alerts()],["原因：进货未送达"])
+
     def test33_missing_and_repeated_line_check(self):
         self.schedule24("2026-12-22 12:30")
         self.setup_pilot()
@@ -1345,6 +1299,7 @@ class Purchases(unittest.TestCase):
         self.assertEqual(self.audit33()["missing"],2)
         self.audit33()
         self.assertEqual(self.get()["center"]["openCount"],2)
+        self.assertEqual([x["lines"][1] for x in self.alerts()],["原因：进货漏发"]*2)
         self.assertFalse(self.get()["jobs"])
         self.run_scan()
         with p.store(self.path+".orders") as db:
@@ -1365,8 +1320,7 @@ class Purchases(unittest.TestCase):
         task=self.poll33()["job"]
         for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,task).json["ok"])
         self.assertEqual(self.audit33()["sent"],1)
-        with p.store(self.path+".orders") as db:
-            p.assurance.deliver_reports(db,p.clock())
+        self.assertEqual(len(self.alerts()),1)
         self.assertEqual(self.get()["center"]["openCount"],0)
         self.assertEqual(len(self.get()["jobs"]),1)
 
@@ -1420,7 +1374,7 @@ class Purchases(unittest.TestCase):
         self.assertFalse(self.b("take",task).json["ok"])
         self.assertEqual(self.get()["jobs"][-1]["state"],"review")
 
-    def test33_daily_is_once_in_internal_group_and_never_before_install(self):
+    def test33_daily_reconciles_without_sending(self):
         self.schedule24("2026-12-22 08:59")
         self.setup_pilot()
         self.rows=[]
@@ -1441,16 +1395,10 @@ class Purchases(unittest.TestCase):
         self.assertFalse(self.get()["jobs"])  # stale desktop heartbeat
         self.poll33()
         tick()
-        self.assertEqual(len(self.get()["jobs"]),1)
-        self.assertIsNone(self.poll31()["job"])
-        job=self.poll33()["job"]
-        self.assertEqual((job["room"],job["kind"],job["report33"]["day"]),(4,"进货日报","2026-12-22"))
-        self.assertNotIn("测试",job["text"])
-        for op in ("take","submit","confirmed","confirmed"):
-            self.assertTrue(self.b(op,job).json["ok"])
-        tick()
-        self.assertEqual(self.get()["assurance"]["last"]["state"],"confirmed")
-        self.assertEqual(len(self.get()["jobs"]),1)
+        self.assertFalse(self.get()["jobs"])
+        self.assertTrue(self.get()["assurance"]["reports"])
+        with p.store(self.path+".orders") as db:
+            self.assertIsNone(db.execute("SELECT * FROM reports33").fetchone())
 
     def test33_daily_lookup_retries_are_independent_and_alert_once(self):
         from unittest.mock import Mock
@@ -1459,21 +1407,29 @@ class Purchases(unittest.TestCase):
         self.poll33()
         report=dict(day="2026-12-21",sent=2,waiting=0,failed=0,missing=0,mismatch=0,duplicate=0)
         with p.store(self.path+".orders") as db:
-            p.assurance.queue_report(db,"daily-1","进货日报",report,p.clock())
-            p.assurance.deliver_reports(db,p.clock())
-        job=self.poll33()["job"]
+            # Old deployment left this daily report queued. Never offer it to a new poll.
+            task=dict(id="a"*32,room=4,items=[],ref="2201",kind="进货日报",origin="内部",
+                      vendor=0,priority=9,format="内部",report33=report,center31=p.center.target(db),config=p.cfg(db,"revision",1))
+            task["text"]=p.render(task)
+            db.execute("INSERT INTO reports33 VALUES(?,?,?,?)",
+                       ("daily-1",task["id"],p.enc(dict(kind="进货日报",report33=report)),p.clock()))
+            db.execute("INSERT INTO jobs(id,ord,state,created,updated,until,data) VALUES(?,?,'queued',?,?,?,?)",
+                       (task["id"],"daily-1",p.clock(),p.clock(),p.clock()+1800,p.enc(task)))
+        job=dict(task,tag=p.digest(task))
+        self.assertIsNone(self.poll33()["job"])
+        self.assertFalse(self.b("take",job).json["ok"])
         for i, delay in enumerate((45,120)):
             event=str(i)*32
             for _ in range(2):
                 self.assertTrue(self.b("missing",job,eventId=event).json.get("deferred"))
             self.assertIsNone(self.poll33()["job"])
-            self.assertEqual(self.b("take",job).status_code,409)
+            self.assertFalse(self.b("take",job).json["ok"])
             with p.store(self.path+".orders") as db:
                 self.assertFalse(db.execute("SELECT * FROM feishu_incidents WHERE job=?",(job["id"],)).fetchone())
                 row=db.execute("SELECT * FROM retries33 WHERE id=?",(job["id"],)).fetchone()
                 self.assertEqual((row["attempts"],row["due"]),(i+1,p.clock()+delay))
             self.move24(delay)
-            self.assertEqual(self.poll33()["job"]["id"],job["id"])
+            self.assertIsNone(self.poll33()["job"])
         for _ in range(2):
             self.assertTrue(self.b("missing",job,eventId="f"*32).json["ok"])
         with p.store(self.path+".orders") as db:
@@ -1498,8 +1454,6 @@ class Purchases(unittest.TestCase):
             style="厂家优先",group="北极星通知中心",daily=False).json["ok"])
         report=dict(day="2026-12-22",sent=2,waiting=0,failed=0,missing=0,mismatch=0,duplicate=0)
         with p.store(self.path+".orders") as db:
-            p.assurance.queue_report(db,"daily-1","进货日报",report,p.clock())
-            p.assurance.deliver_reports(db,p.clock())
             self.assertIsNone(db.execute("SELECT * FROM jobs").fetchone())
             card=dict(room=4,items=[],ref="2201",kind="进货日报",center31=p.center.target(db),report33=report)
             p.render(card)
@@ -1610,13 +1564,8 @@ class Purchases(unittest.TestCase):
         self.assertTrue(self.b("dutyNew",**self.body24).json["ok"])
         self.move24(30)
         self.assertTrue(self.b("dutyCheck",**self.body24).json["ok"])
-        self.assertEqual(self.b().json["reason"],"upgrade")
-        card=self.poll31()["job"]
-        self.assertEqual(card["center31"]["room"],5)
-        self.assertIn("编号",card["text"])
-        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,card).json["ok"])
-        self.assertEqual(self.poll31()["duty"]["rows"]["1"]["state"],"待回群复核")
-        self.assertEqual(self.get()["today"]["sent"],1)
+        self.assertIsNone(self.poll31()["job"])
+        self.assertEqual(self.get()["duty"]["rows"]["1"]["state"],"已停止")
 
     def test_ops31_exception_cannot_follow_group_change_or_leave_center(self):
         self.discover25()
@@ -1626,15 +1575,9 @@ class Purchases(unittest.TestCase):
         self.assertTrue(self.post("center23",revision=0,group="研发星光群",**rules).json["ok"])
         with p.store(self.path+".orders") as db:
             p.center.register(db,"no-route","未找到厂家",dict(title="刻度半斤"))
-        job=self.poll31()["job"]
-        self.assertEqual(job["center31"]["group"],"研发星光群")
-        self.assertEqual(job["kind"],"异常提醒")
-        self.assertTrue(job["text"].endswith("编号"+job["ref"]+"请核对"))
-        self.assertEqual(self.post("center23",revision=1,group="北极星通知中心",**rules).status_code,400)
-        for stage in ("take","submit","confirmed"):
-            self.assertTrue(self.b(stage,job).json["ok"])
+        self.assertIsNone(self.poll31()["job"])
         self.assertTrue(self.post("center23",revision=1,group="北极星通知中心",**rules).json["ok"])
-        self.assertEqual(self.get()["jobs"][0]["data"]["center31"]["group"],"研发星光群")
+        self.assertEqual(self.get()["center"]["openCount"],1)
         self.assertEqual(self.poll31()["duty"]["directory"]["5"][1],"客户群")
 
     def test_ops31_old_binding_unchanged_and_internal_receipt(self):
@@ -1651,10 +1594,7 @@ class Purchases(unittest.TestCase):
         self.assertIn("请勿备货",job["text"])
         for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,job).json["ok"])
         self.move24(31)
-        internal=self.poll31()["job"]
-        self.assertEqual(internal["center31"]["group"],"研发星光群")
-        self.assertIn("编号",internal["text"])
-        for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,internal).json["ok"])
+        self.assertIsNone(self.poll31()["job"])
 
     def test_supplier30_unknown_stale_or_reserved(self):
         self.setup_pilot()
@@ -1680,13 +1620,8 @@ class Purchases(unittest.TestCase):
         self.assertEqual([r["state"] for r in self.post("report").json["rows"]],["confirmed","confirmed"])
         self.assertEqual(self.post("simulate",ids=[12]).status_code,400)
         jobs=self.get()["jobs"]
-        self.assertEqual(len(jobs),2)
-        self.assertIn("茶礼半斤红色1件、黄色1件",jobs[0]["data"]["text"])
-        with patch.object(p,"clock",return_value=p.clock()+35):
-            card=self.poll29()["job"]
-            self.assertEqual(card["room"],4)
-            for op in ("take","submit","confirmed"):self.assertTrue(self.b(op,card).json["ok"])
-        self.assertEqual(len(self.get()["jobs"]),2)
+        self.assertEqual(len(self.get()["jobs"]),1)
+        self.assertFalse(self.alerts())
 
     def test_changed_secondary_line_blocks_entire_card(self):
         job=self.grouped29()
@@ -1704,10 +1639,10 @@ class Purchases(unittest.TestCase):
         with patch.object(p,"clock",return_value=p.clock()+35):
             job2=self.poll29()["job"]
             for op in ("take","submit","confirmed","confirmed"):self.assertTrue(self.b(op,job2).json["ok"])
-        self.assertEqual(len(self.get()["jobs"]),3)
-        self.assertIn("厂家通知2条",self.get()["jobs"][0]["data"]["text"])
+        self.assertEqual(len(self.get()["jobs"]),2)
+        self.assertFalse(self.alerts())
         with patch.object(p,"clock",return_value=p.clock()+70):
-            self.assertEqual(self.poll29()["job"]["room"],4)
+            self.assertIsNone(self.poll29()["job"])
 
     def test_no_half_written_job_close_to_expiry(self):
         job=self.grouped29()

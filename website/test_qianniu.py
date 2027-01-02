@@ -1,4 +1,4 @@
-"""Server-side tests for Qianniu g=4 locked notification channel in website/purchase.py."""
+"""Server-side tests for Qianniu upload acknowledgements in website/purchase.py."""
 
 import unittest
 
@@ -38,22 +38,11 @@ class QianniuChannelTests(unittest.TestCase):
         self.assertEqual(ok.json["eventId"], ev)
         job_id = ok.json["jobId"]
 
-        # Older client without qianniu=True does NOT receive the qianniu job
-        legacy = self.b("poll", editor36=True)
-        self.assertEqual(legacy.status_code, 200)
-        self.assertIsNone(legacy.json["job"])
-        self.assertTrue(legacy.json["hasPending"])
-
-        # Capable client receives the locked g=4 job
-        polled = self.poll_b(qianniu=True)
-        self.assertEqual(polled.status_code, 200)
-        job = polled.json["job"]
-        self.assertEqual(job["id"], job_id)
-        self.assertEqual(job["room"], 4)
-        self.assertEqual(job["kind"], "内部通知")
-        self.assertEqual(job["text"], "淘宝有客户咨询 已经转入您的千牛")
-        self.assertNotIn("center31", job)
-        self.assertEqual(job["qianniu"], {"eventId": ev, "result": "success"})
+        self.assertEqual(len(job_id),32)
+        for capable in (True, False):
+            response=self.poll_b(qianniu=capable)
+            self.assertIsNone(response.json["job"])
+            self.assertFalse(response.json["hasPending"])
 
     def test_idempotency_conflict_and_schema_rejection(self):
         self.assertEqual(self.poll_b(qianniu=True).status_code, 200)
@@ -66,7 +55,8 @@ class QianniuChannelTests(unittest.TestCase):
         self.assertEqual(again.json["jobId"], first.json["jobId"])
         with p.store(self.path + ".orders") as db:
             count = db.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
-        self.assertEqual(count, 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM qianniu_events").fetchone()[0], 1)
+        self.assertEqual(count, 0)
 
         # Re-uploading same eventId with a different result fails closed (409)
         conflict = self.b("qianniu", eventId=ev, result="success")
@@ -90,7 +80,7 @@ class QianniuChannelTests(unittest.TestCase):
             res = self.b("qianniu", **payload)
             self.assertEqual(res.status_code, 400, payload)
 
-    def test_hardcoded_g4_ignores_dynamic_center_redirect_and_full_delivery_lifecycle(self):
+    def test_dynamic_center_cannot_reenable_delivery(self):
         self.discover25()
         self.assertEqual(self.poll_b(qianniu=True, ops31=True).status_code, 200)
         rev = self.get()["center"]["rules"]["revision"]
@@ -108,39 +98,25 @@ class QianniuChannelTests(unittest.TestCase):
         with p.store(self.path + ".orders") as db:
             self.assertEqual(p.center.target(db)["room"], 5)
 
-        # Upload a qianniu failure alert — must STILL be hardcoded to room=4, never redirected!
-        ev = "d" * 64
-        res = self.b("qianniu", eventId=ev, result="unknown")
+        res = self.b("qianniu", eventId="d"*64, result="unknown")
         self.assertEqual(res.status_code, 200, res.data)
-        polled = self.poll_b(qianniu=True, ops31=True)
-        self.assertEqual(polled.status_code, 200)
-        job = polled.json["job"]
-        self.assertEqual(job["room"], 4)
-        self.assertNotIn("center31", job)
-        self.assertEqual(job["text"], "淘宝有客户咨询，转接失败或未确认，请手动接管")
+        self.assertIsNone(self.poll_b(qianniu=True, ops31=True).json["job"])
+        self.assertFalse(self.get()["jobs"])
 
-        # Complete full Lab22 device transaction: checkTake -> take -> checkSubmit -> submit -> confirmed
-        for op in ("checkTake", "take", "checkSubmit", "submit", "confirmed"):
-            step = self.b(op, job)
-            self.assertEqual(step.status_code, 200, (op, step.data))
-            self.assertTrue(step.json["ok"], (op, step.json))
-
-        snap = self.get()
-        self.assertEqual(len(snap["jobs"]), 1)
-        self.assertEqual(snap["jobs"][0]["state"], "confirmed")
-        self.assertEqual(snap["jobs"][0]["data"]["room"], 4)
-
-    def test_uncertain_delivery_transitions_to_review_cleanly(self):
-        self.assertEqual(self.poll_b(qianniu=True).status_code, 200)
-        ev = "e" * 64
-        self.assertEqual(self.b("qianniu", eventId=ev, result="success").status_code, 200)
-        job = self.poll_b(qianniu=True).json["job"]
-        for op in ("checkTake", "take", "checkSubmit", "submit", "uncertain"):
-            step = self.b(op, job)
-            self.assertEqual(step.status_code, 200, (op, step.data))
-            self.assertTrue(step.json["ok"], (op, step.json))
-        snap = self.get()
-        self.assertEqual(snap["jobs"][0]["state"], "review")
+    def test_legacy_event_conflict_and_late_receipt(self):
+        self.poll_b()
+        event = dict(eventId="e"*64, result="success")
+        key = p.digest(["qianniu", self.sid, event["eventId"]])[:32]
+        task = dict(id=key, kind="内部通知", room=4, origin="内部", vendor=0, priority=1,
+                    ref="2201", config=1, qianniu=event)
+        task["text"] = p.render(task)
+        with p.store(self.path+".orders") as db:
+            db.execute("INSERT INTO jobs(id,state,data,updated,grant_at) VALUES(?,'submitted',?,?,?)",
+                       (key,p.enc(task),p.clock(),p.clock()))
+        self.assertEqual(self.b("qianniu", **event).json["jobId"], key)
+        self.assertEqual(self.b("qianniu",eventId=event["eventId"],result="unknown").status_code,409)
+        self.assertTrue(self.b("confirmed",dict(task,tag=p.digest(task))).json["ok"])
+        self.assertEqual(self.get()["jobs"][0]["state"],"confirmed")
 
 
 if __name__ == "__main__":

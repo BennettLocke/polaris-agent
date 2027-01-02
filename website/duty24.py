@@ -144,18 +144,16 @@ def tick(db):
 
 def enqueue(db,g,r,phase):
     no=p.cfg(db,"seq",2200)+1
-    internal=phase=="notice"
-    kind="值班提醒" if internal else "下班回复"
-    field="alert" if internal else "reply"
-    task=dict(room=4 if internal else g,kind=kind,origin="值班",vendor=0,items=[],ref=str(no),
+    kind="下班回复"
+    task=dict(room=g,kind=kind,origin="值班",vendor=0,items=[],ref=str(no),
               priority=3,format="值班",duty=dict(room=g,anchor=r["anchor"],window=r["window"],phase=phase,
               style=settings(db)["style"]))
     if g>4:
         task["duty"].update(group=p.discovery.catalog(db)[str(g)]["name"],revision=r["revision"])
     task["text"]=render(task)
-    r[field]=p.center.append(db,task,r["batch"],kind+str(no),0,min(p.clock()+300,r["due"]+600))
-    r[field+"Ref"]=str(no)
-    r["state"]="待内部回读" if internal else "待原群回读"
+    r["reply"]=p.center.append(db,task,r["batch"],kind+str(no),0,min(p.clock()+300,r["due"]+600))
+    r["replyRef"]=str(no)
+    r["state"]="待原群回读"
     r["phase"]=phase
     r["spent"]=True
     update(db,g,r)
@@ -186,7 +184,9 @@ def signal(db,b):
         else:
             check(op=="dutyCheck" and r["due"]<=now<r["due"]+600)
             if r["state"]=="等待人工":
-                enqueue(db,g,r,"notice")
+                # The reply requires a confirmed internal notice. Never bypass that gate.
+                r.update(state="已停止", spent=True)
+                update(db,g,r)
             elif r["state"]=="待回群复核":
                 enqueue(db,g,r,phase)
     return dict(ok=True)

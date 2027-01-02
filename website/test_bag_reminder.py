@@ -96,14 +96,7 @@ class BagReminder(unittest.TestCase):
             self.assertTrue(self.b("unresolved", a).json["deferred"])
             self.poll_b(ops33=True)
             with p.store(self.orders_path) as db:
-                counts = dict(day="2026-12-25", sent=2, waiting=0, failed=0, missing=0, mismatch=0, duplicate=0)
-                p.assurance.queue_report(db, "daily-1", "进货日报", counts, now)
-                for _ in range(2):
-                    p.assurance.deliver_reports(db, now)
-                self.assertEqual(db.execute("SELECT count(*) FROM jobs WHERE ord='daily-1'").fetchone()[0], 1)
-            daily = self.poll_b(ops33=True).json["job"]
-            self.assertEqual(daily["kind"], "进货日报")
-            self.assertTrue(self.b("missing", daily).json["deferred"])
+                self.assertIsNone(db.execute("SELECT 1 FROM jobs WHERE json_extract(data,'$.room')=4").fetchone())
             caps = dict(editor36=True, bagSilkscreenReminder=True, reminderCycle=True)
             self.b(**caps)
             fetch = Mock(return_value=summary())
@@ -146,6 +139,8 @@ class BagReminder(unittest.TestCase):
         with patch.object(bag, "fetch_summary", return_value=bad):
             self.assertEqual(self.post("bagReminderTest", revision=1, slot="night").status_code, 400)
         self.assertEqual(self.get()["bagReminder"]["runs"][0]["status"], "erp_failed")
+        with p.store(self.orders_path) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM wecom_alert_outbox").fetchone())
         with patch.object(bag, "fetch_summary", return_value=summary()):
             result = self.post("bagReminderTest", revision=1, slot="night").json
         self.assertTrue(result["queued"])
@@ -179,6 +174,8 @@ class BagReminder(unittest.TestCase):
             bag.tick(self.orders_path, now + delay, fetch)
         self.assertEqual(fetch.call_count, 3)
         self.assertEqual(self.get()["bagReminder"]["runs"][0]["status"], "erp_failed")
+        with p.store(self.orders_path) as db:
+            self.assertIsNone(db.execute("SELECT 1 FROM wecom_alert_outbox").fetchone())
 
     def test_erp(self):
         env = dict(POLARIS_ERP_BASE_URL="https://example.invalid", SJAGENT_AGENT_READ_TOKEN="secret")
