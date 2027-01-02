@@ -20,6 +20,8 @@ def test_send_recovery_transaction(tmp_path):
     transaction = send.replace("Task.Delay(", "Delay(").replace(
         "Environment.TickCount", "Now"
     ).replace("Cursor.Position", "cursor")
+    station = (ROOT / "desktop/sendtest/StationDesktop.cs").read_text("utf8")
+    compare = station[station.index("    protected static bool SameEntry"):station.index("    protected void CheckObserver")]
     driver = tmp_path / "Run.cs"
     driver.write_text(r"""
 using System;
@@ -32,7 +34,17 @@ static class Service28 {public static string Pending="pending";}
 static class Lab {
     public static int Now;
     public static uint Tick(){return (uint)Now;}
-    public static void Log(string key,object data){}
+    public static int traces;
+    public static void Log(string key,object data){
+        if(key!="editor-check")return;
+        string json=new System.Web.Script.Serialization.JavaScriptSerializer().Serialize(data);
+        string[] fields={"at","g","round","retry","branch","before","draft","observed","mask","changed","diff","latest","latestMask"};
+        if(data.GetType().GetProperties().Any(p=>!fields.Contains(p.Name)||
+            !(p.PropertyType==typeof(int)||p.PropertyType==typeof(int?)||p.PropertyType==typeof(int[])||p.Name=="branch"))||
+            json.Contains("abc")||json.Contains("def")||json.Contains("aaaa")||json.Length>512)
+            throw new Exception("sensitive diagnostic");
+        Console.WriteLine(json);traces++;
+    }
 }
 static class PurchaseFormat {public static bool ForRoom(string s,int g){return true;}}
 """ + delivery + r"""
@@ -40,7 +52,8 @@ class Observer {
     class Frame {
         public int ambiguous=0,retry=0,group=4,fresh=0,source=7,x=1,y=1;
         public string ticket=new string('a',32),reply="abc",state,vCode="",query="";
-        public int title=1,entry=3,layoutMask=15;
+        public int title=1,layoutMask=15;public int? entry=3;
+        public bool retryClear=true;
     }
     class Ledger {
         public bool conflict;
@@ -56,7 +69,7 @@ class Observer {
     Screen bound=new Screen();
     Ledger ledger=new Ledger();
     int active=4,head=1,chat=2,entry=3;
-    byte[] title={1},body={2};
+    byte[] title={1},body={2},blank=new byte[320];
     string preview,scenario;
     Point cursor=new Point(0,0);
     InputGuard guard=new InputGuard();
@@ -84,6 +97,7 @@ class Observer {
     IntPtr FocusedControl(){return new IntPtr(1);}
     void EditorReady(IntPtr e){
         CheckNow();
+        if(checks==1&&retryWait&&scenario=="interrupted")throw new InvalidOperationException("input");
         if(sends>0&&(scenario=="menu_open"||scenario=="ime_composing"||scenario=="editor_focus_lost"))
             throw new InvalidOperationException(scenario);
         if(Flash("focus"))throw new InvalidOperationException("editor_focus_lost");
@@ -92,12 +106,19 @@ class Observer {
     void PauseIme(IntPtr e,ref IntPtr i){}
     IntPtr ImmGetDefaultIMEWnd(IntPtr e){return IntPtr.Zero;}
     void ImeCommand(IntPtr e,int k,int v,out IntPtr z){z=IntPtr.Zero;}
-    int BoundsOf(int x){return x;}
+    int BoundsOf(int? x){return x.Value;}
     void Press(Point p,int e,IntPtr z){}
     bool Same(Bitmap b,bool checkChat=true){return scenario!="dirty"||sends==0;}
-    bool SameEntry(byte[] a,byte[] b,int width){return a.SequenceEqual(b);}
+    static int[] Edges(int x){return new[]{x,0,x+4,20};}
+""" + compare + r"""
     bool Changed(){return scenario=="chatter" || sends>0 && (scenario=="before"||scenario=="received"||(scenario=="retained"&&sends>1));}
     byte[] Pixels(Bitmap b,int field){
+        if(field==3){
+            byte[] pixels=new byte[320];
+            if(sends>0&&(scenario=="dirty"||scenario=="pixel"&&checks==1))
+                pixels[0]=pixels[12]=1;
+            return pixels;
+        }
         bool wrong=field==1&&(Flash("title")||scenario=="wrong"&&roundTwo&&checks==1);
         return new[]{(byte)(wrong||field==2&&Changed()?9:field)};
     }
@@ -115,6 +136,7 @@ class Observer {
         var answer=new Frame{group=active,ticket=selectedTicket};
         if(op=='G')answer.state="authorized";
         else if(op=='X')answer.state=d==8?"confirmed":scenario=="offline"?"deferred":"isolated";
+        else if(op=='H'&&d==13){answer.state="geometry";}
         else if(op=='H'&&d==9){
             answer.state="clean";
             if(scenario=="layout")answer.layoutMask=3;
@@ -122,7 +144,15 @@ class Observer {
             checks++;
             if(scenario=="timeout"&&op=='V')Now+=14000;
             answer.state=op=='H'?"clean":"received";
-            if(" title foreground focus wrong ".Contains(" "+scenario+" ")){
+            if(" rect pixel offset interrupted risk busyRetry deadline vOffset badMask rectTwice ".Contains(" "+scenario+" ")){
+                if(scenario=="deadline"&&checks==2)Now+=7000;
+                if(scenario=="risk")answer.retryClear=false;
+                if(scenario=="badMask")answer.layoutMask=7;
+                if(scenario=="rectTwice"&&checks==2)answer.entry++;
+                if(scenario=="offset"||scenario=="vOffset"&&op=='V'||
+                   checks==1&&scenario!="pixel"&&scenario!="vOffset")answer.entry++;
+                if(scenario=="busyRetry"&&checks==2)answer.state="busy";
+            }else if(" title foreground focus wrong ".Contains(" "+scenario+" ")){
                 blips=0;
             }else if(scenario=="transient"){
                 if(checks==1)answer.state="busy";
@@ -149,7 +179,9 @@ class Observer {
         if(scenario!="before"&&sends==1)cursor.X+=10;
         return count;
     }
+    bool retryWait;
     Task Delay(int ms){
+        if(ms==160)retryWait=true;
         Now+=ms;
         if(ms==900&&sends>0)roundTwo=true;
         if(scenario=="before"&&ms==260)cursor.X+=10;
@@ -158,7 +190,7 @@ class Observer {
     }
     void Run(string mode,bool success,bool isolate){
         Service28.Pending=mode+".pending";
-        scenario=mode;Lab.Now=0;
+        scenario=mode;Lab.Now=0;Lab.traces=0;
         Require(!Quiet(),"startup");Now=2999;
         Require(!Quiet()&&!guard.SendIdle(Now),"startup too early");
         Now=3001;Require(Quiet()&&guard.SendIdle(Now),"idle");
@@ -183,7 +215,17 @@ class Observer {
         if(mode=="editor_focus_lost")Require(isolationCode==17,"focus");
         if(mode=="menu_open")Require(isolationCode==20,"menu");
         if(mode=="ime_composing")Require(isolationCode==21,"ime");
-        if(mode=="dirty")Require(isolationCode==27,"editor");
+        if(mode=="dirty"||mode=="offset")Require(isolationCode==27&&checks==3&&Lab.traces==3,"editor");
+        if(mode=="rect"||mode=="pixel")Require(checks==3&&Lab.traces==2&&retryWait,"retry");
+        if(mode=="rectTwice")Require(checks==4&&Lab.traces==3,"second retry");
+        if(mode=="badMask")Require(checks==1&&isolationCode==27,"mask");
+        if(mode=="risk")Require(checks==1&&isolationCode==27,"first icon");
+        if(mode=="vOffset")Require(checks==2&&isolationCode==27,"V replay");
+        if(mode=="interrupted")Require(isolationCode==26,"input");
+        if(mode=="busyRetry"||mode=="stuck")Require(isolationCode==12,"residue");
+        if(mode=="red")Require(isolationCode==11,"red");
+        if(mode=="timeout"||mode=="deadline")Require(isolationCode==14,"timeout");
+        Console.WriteLine("RESULT "+mode+" code="+isolationCode+" sends="+sends+" confirmed="+confirmed);
         if(mode=="lost")Require(isolationCode==13,"window");
         if(mode=="received")Require(checks==2&&Now-firstSend>=5000,"readback");
         if(mode=="late"||mode=="flash"||mode=="transient")Require(checks==3,"resample");
@@ -205,16 +247,21 @@ class Observer {
         }
     }
     static void Main(){try{
-        foreach(string mode in new[]{"before","received","flash","chatter","transient","title","foreground","focus"})new Observer().Run(mode,true,false);
-        foreach(string mode in new[]{"observer","editor_focus_lost","menu_open","ime_composing","wrong","red","retained","timeout","late","dirty","stuck","moving","layout","lost"})new Observer().Run(mode,false,true);
+        var a=new byte[4*4*74];var b=new byte[a.Length];
+        for(int n=0;n<72;n++)b[n*16]=1;
+        if(!SameEntry(a,b,4))throw new Exception("72 rejected");
+        b[72*16]=1;
+        if(SameEntry(a,b,4))throw new Exception("73 accepted");
+        foreach(string mode in new[]{"rect","pixel","rectTwice","before","received","flash","chatter","transient","title","foreground","focus"})new Observer().Run(mode,true,false);
+        foreach(string mode in new[]{"offset","badMask","interrupted","risk","busyRetry","deadline","vOffset","observer","editor_focus_lost","menu_open","ime_composing","wrong","red","retained","timeout","late","dirty","stuck","moving","layout","lost"})new Observer().Run(mode,false,true);
         foreach(string mode in new[]{"offline","predraft","once","clip"})new Observer().Run(mode,false,false);
         }catch(Exception e){Console.WriteLine(e.Message);Environment.Exit(1);}
     }
-""" + transaction.replace("entry.Width", "400"), encoding="utf8")
+""" + transaction.replace("entry.Width", "4"), encoding="utf8")
     compiler = Path(os.environ["WINDIR"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
     exe = tmp_path / "Run.exe"
     subprocess.run([str(compiler), "/nologo", "/warn:0", "/codepage:65001", "/define:LAB22;UNIFIED",
-                    "/r:System.Drawing.dll", f"/out:{exe}", str(driver),
+                    "/r:System.Drawing.dll", "/r:System.Web.Extensions.dll", f"/out:{exe}", str(driver),
                     str(ROOT / "desktop/lab18/Guard18.cs")], check=True, cwd=tmp_path)
     subprocess.run([str(exe)], check=True, cwd=tmp_path, timeout=15)
 

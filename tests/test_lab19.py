@@ -699,3 +699,16 @@ def test_preexisting_failure_mark_cannot_confirm_or_blame_new_send(delivery):
     assert uv.verify()["state"] == "resample"
     assert uv.verify() == dict(state="failed", vCode="alert_unchanged")
     assert not uv.app.receipts
+
+
+def test_editor_resample_requires_clear_alert_and_readonly_geometry(delivery):
+    uv = delivery
+    uv.px[181:292, 215:495] = (255, 221, 175)
+    assert uv.first()["retryClear"] is True
+    failure_icon(uv.px, 190, 225)
+    assert uv.first()["retryClear"] is False
+    sample = uv.app.alert_sample
+    probe = uv.app.editor_gate(uv.frame, 1, 13)
+    assert probe == dict(state="geometry", layoutMask=15, entry=uv.composer.return_value[1])
+    assert uv.app.alert_sample is sample and uv.app.stage == "V"
+    assert uv.verify() == dict(state="failed", vCode="red_alert")

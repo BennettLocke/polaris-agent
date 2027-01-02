@@ -133,6 +133,7 @@ sealed partial class Observer : StationDesktop {
 #if LAB22
         public int rows,candidate,sweep,rescue,ambiguous,independent;
         public int layoutMask=-1;
+        public bool retryClear;
         public string query,finger;
 #endif
         public int own;
