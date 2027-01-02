@@ -56,15 +56,26 @@ abstract class StationDesktop : Form {
             return buf;
         }finally{bmp.UnlockBits(data);}
     }
+    protected static int[] Edges(Rectangle box){
+        return new[]{box.Left,box.Top,box.Right,box.Bottom};
+    }
     protected static bool SameEntry(byte[] a,byte[] b,int width){
+        int changed;int[] box;
+        return SameEntry(a,b,width,out changed,out box);
+    }
+    protected static bool SameEntry(byte[] a,byte[] b,int width,out int changed,out int[] box){
+        changed=0;box=null;
         if(a.Length!=b.Length||width<=0)return false;
         // Ignore a blinking insertion caret only, never an added character or selection.
-        int first=width,last=-1,changed=0;
+        int first=width,last=-1,top=-1,bottom=-1;
         for(int i=0;i<a.Length;i+=4){
             if(a[i]==b[i]&&a[i+1]==b[i+1]&&a[i+2]==b[i+2])continue;
             int x=(i/4)%width;
+            bottom=(i/4)/width;
+            if(top<0)top=bottom;
             first=Math.Min(first,x);last=Math.Max(last,x);changed++;
         }
+        if(changed>0)box=new[]{first,top,last+1,bottom+1};
         return last-first<=2&&changed<=72;
     }
     protected void CheckObserver(){

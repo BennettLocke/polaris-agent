@@ -1464,14 +1464,23 @@ class PurchaseRooms(flow21.KnowledgeRooms):
             if hit:
                 return dict(hit, state="bounce_return", dest=g, chat=frame.physical(geo.chat))
             return {"state": "waiting"}
+        if mode == 13:
+            # Geometry only. Never consume the offer or update the alert history.
+            geo, mask = adaptive.locate(frame.pixels)
+            entry = None
+            if geo and mask == 15 and frame.dpi == 96:
+                _, entry, _ = composer(frame.pixels, geo, self.ocr, "")
+            return dict(state="geometry", layoutMask=mask,
+                        entry=frame.physical(entry) if entry else None)
         if mode in (9, 10):
             geo, mask = adaptive.locate(frame.pixels)
             if mask != 15 or not geo or frame.dpi != 96:
-                return {"state": "layout" if mode == 10 else "revoked"}
+                return {"state": "layout", "layoutMask": mask} if mode == 10 else {"state": "revoked"}
             if not self.guard(frame, g):
                 return {"state": "title" if mode == 10 else "revoked"}
             state, entry, _ = composer(frame.pixels, geo, self.ocr, "")
             ticket = ""
+            decision = None
             if mode == 10:
                 if (not self.purchase or self.stage != "V" or actual_room(self.purchase) != g
                         or not self.offer or self.offer[:2] != (g, self.purchase["id"])
@@ -1479,10 +1488,11 @@ class PurchaseRooms(flow21.KnowledgeRooms):
                     return {"state": "revoked"}
                 ticket = self.purchase["id"]
                 if state == "empty" and entry:
-                    self.observe_alert(frame.pixels, geo.chat, first=True)
+                    decision = self.observe_alert(frame.pixels, geo.chat, first=True)
             if state == "empty" and entry:
                 return {"state": "clean", "group": g, "ticket": ticket, "layoutMask": mask, "entry": frame.physical(entry),
-                            "title": frame.physical(geo.title)}
+                        "title": frame.physical(geo.title),
+                        "retryClear": decision == "clear"}
             if mode == 9 and entry and state in ("draft", "composer", "button", "ready"):
                 return dict(state="busy", vCode="editor_not_empty", group=g, layoutMask=mask,
                             entry=frame.physical(entry), title=frame.physical(geo.title))

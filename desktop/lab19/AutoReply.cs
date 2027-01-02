@@ -573,7 +573,7 @@ sealed partial class Observer {
                 Require(b!=null&&title.SequenceEqual(Pixels(b,head)),"title");
                 draft=Pixels(b,entry);
             }
-            await Inspect(v,'D');
+            var draftCheck=await Inspect(v,'D');
             await WaitForIdle(beforeDeadline,"before-grant");
             CheckObserver();EditorReady(editor);
             Require(CurrentSource(v),"revoked");
@@ -616,9 +616,9 @@ sealed partial class Observer {
             }
             preview="";Update("verifying","已触发发送，正在核对输入框和失败标记");
             // A mark first visible on V needs one more independently guarded frame.
-            int busyFrames=0;
+            int busyFrames=0,editorRetries=0;
             for(int i=0;i<3;i++){
-                await Task.Delay(i==0?(busyFrames==0?450:180):i==1?900:250);
+                await Task.Delay(i==0?(editorRetries>0?160:busyFrames==0?450:180):i==1?900:250);
                 var timer=System.Diagnostics.Stopwatch.StartNew();
                 string code="reader_error";
                 try{
@@ -635,22 +635,60 @@ sealed partial class Observer {
                         Require(Front(),"window_changed");
                         EditorReady(editor);
 #if LAB22
-                        if(i==0&&check.state=="busy"&&busyFrames<2&&Now+180<deadline){
+                        if(i==0&&editorRetries==0&&check.state=="busy"&&busyFrames<2&&Now+180<deadline){
                             busyFrames++;
                             code="observing";
                             i--;
                             continue;
+                        }
+                        if(check.state=="layout"||check.state=="size"||i==0&&check.state=="clean"&&check.layoutMask!=15){
+                            Lab.Log("editor-check",new{at=Lab.Now,g=active,round=i+1,retry=editorRetries,
+                                branch=check.state=="size"?"size":"layout",mask=check.layoutMask,
+                                before=Edges(entry),draft=Edges(BoundsOf(draftCheck.entry))});
+                            throw new InvalidOperationException("editor_changed");
                         }
 #endif
                         if(!(i==0?check.state=="clean":check.state=="received"||i==1&&check.state=="resample"))
                             throw new InvalidOperationException(DeliveryAttempt.VerificationCode(check.state,check.vCode));
                         Require(check.group==active&&check.ticket==v.ticket,"ticket_mismatch");
                         Require(BoundsOf(check.title)==head,"title_mismatch");
-                        Require(BoundsOf(check.entry)==entry,"editor_changed");
+                        var observed=BoundsOf(check.entry);
                         using(var latest=bound.Paint(3)){
                             Require(latest!=null,"window_changed");
                             Require(title.SequenceEqual(Pixels(latest,head)),"title_mismatch");
-                            Require(Same(latest,false),"editor_changed");
+                            int changed;int[] diff;
+                            bool matches=SameEntry(blank,Pixels(latest,entry),entry.Width,out changed,out diff);
+                            // The title was checked above. Compare only against the original blank.
+                            string branch=observed!=entry?"rect_mismatch":!matches?"pixel_mismatch":null;
+#if LAB22
+                            if(branch!=null||i==0&&editorRetries>0){
+                                // Probe this exact bitmap without modifying the H/V red-mark samples.
+                                Frame probe=null;
+                                try{
+                                    if(Now<deadline)probe=await Call('H',active,13,latest);
+                                    if(branch==null&&(probe==null||probe.state!="geometry"||probe.layoutMask!=15||
+                                        probe.entry==null||BoundsOf(probe.entry)!=entry))branch="rect_mismatch";
+                                }finally{
+                                    Lab.Log("editor-check",new{at=Lab.Now,g=active,round=i+1,retry=editorRetries,
+                                        branch=branch??"matched",before=Edges(entry),draft=Edges(BoundsOf(draftCheck.entry)),
+                                        observed=Edges(observed),mask=check.layoutMask,changed,diff,
+                                        latest=probe==null||probe.state!="geometry"?null:probe.entry,
+                                        latestMask=probe==null?-1:probe.layoutMask});
+                                }
+                                Require(Now<deadline,"submit_timeout");
+                                VerificationObserver();
+                                Require(Front(),"window_changed");
+                                EditorReady(editor);
+                                if(branch!=null&&i==0&&check.layoutMask==15&&check.retryClear&&
+                                   editorRetries<2&&Now+160<deadline){
+                                    editorRetries++;
+                                    code="observing";
+                                    i--;
+                                    continue;
+                                }
+                            }
+#endif
+                            Require(branch==null,"editor_changed");
                         }
                         if(i==0||check.state=="resample"){code="observing";continue;}
 #if LAB22
